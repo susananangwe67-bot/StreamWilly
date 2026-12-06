@@ -33,72 +33,11 @@ import {
   type ScreenSide,
 } from '../utils/playerGestures';
 import { formatTimecode } from '../utils/youtubeFilter';
-
-declare global {
-  interface Window {
-    YT?: {
-      Player: new (
-        elementId: string,
-        options: {
-          videoId: string;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onReady?: (event: { target: YTPlayerInstance }) => void;
-            onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
-            onError?: () => void;
-          };
-        }
-      ) => YTPlayerInstance;
-      PlayerState?: {
-        ENDED: number;
-        PLAYING: number;
-        PAUSED: number;
-      };
-    };
-    onYouTubeIframeAPIReady?: () => void;
-    AndroidInterface?: {
-      setLandscape?: (enabled: boolean) => void;
-    };
-  }
-}
-
-interface YTPlayerInstance {
-  playVideo: () => void;
-  pauseVideo: () => void;
-  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
-  getCurrentTime: () => number;
-  getDuration: () => number;
-  setVolume: (volume: number) => void;
-  mute: () => void;
-  unMute: () => void;
-  destroy: () => void;
-}
-
-let ytApiPromise: Promise<void> | null = null;
-
-function loadYouTubeIframeAPI(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve();
-  if (window.YT && window.YT.Player) return Promise.resolve();
-  if (ytApiPromise) return ytApiPromise;
-
-  ytApiPromise = new Promise<void>((resolve) => {
-    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
-    const prevReady = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      if (prevReady) prevReady();
-      resolve();
-    };
-    if (!existing) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      document.head.appendChild(tag);
-    }
-    window.setTimeout(() => resolve(), 3000);
-  });
-
-  return ytApiPromise;
-}
+import {
+  PRIVACY_EMBED_HOST,
+  loadYouTubeIframeAPI,
+  type YTPlayerInstance,
+} from '../utils/ytApiLoader';
 
 interface YouTubePlayerFrameProps {
   youtubeId: string;
@@ -297,6 +236,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       }
 
       playerRef.current = new window.YT.Player(playerDomId, {
+        host: PRIVACY_EMBED_HOST,
         videoId: youtubeId,
         playerVars: {
           autoplay: 1,
@@ -709,14 +649,30 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           />
         </div>
 
-        {/* Portrait tap-to-play/pause invisible shield so custom controls below manage playback cleanly */}
+        {/* Portrait tap-to-play/pause shield + clean StreamWilly poster cover when idle/paused */}
         {!landscapeActive && (
           <button
             type="button"
             onClick={handleTogglePlay}
             aria-label={isPlaying ? 'Pause video' : 'Play video'}
-            className="absolute inset-0 z-[15] bg-transparent cursor-pointer"
-          />
+            className="absolute inset-0 z-[15] bg-transparent cursor-pointer flex items-center justify-center"
+          >
+            {!isPlaying && !embedUnavailable && (
+              <div className="absolute inset-0 bg-black flex items-center justify-center">
+                {posterUrl && (
+                  <img
+                    src={posterUrl}
+                    alt={title}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 w-full h-full object-cover opacity-55"
+                  />
+                )}
+                <span className="relative z-10 w-14 h-14 rounded-full bg-[#E50914]/95 hover:bg-[#E50914] text-white flex items-center justify-center shadow-2xl border border-white/20">
+                  <Play className="w-6 h-6 fill-current ml-0.5" />
+                </span>
+              </div>
+            )}
+          </button>
         )}
 
         {/* Landscape Gesture Capture Overlay (Swipe Left=Brightness, Right=Volume, Double-tap -10/+10, Tap=Toggle Controls) */}
@@ -794,11 +750,23 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         )}
 
         {embedUnavailable && (
-          <div className="absolute inset-0 z-10 pointer-events-none bg-neutral-950/95 flex flex-col items-center justify-center p-4 text-center">
-            <p className="text-sm font-semibold text-white">
-              YouTube playback unavailable for this video ID
-            </p>
-            <p className="text-xs text-neutral-400 mt-1">Video ID: {youtubeId}</p>
+          <div className="absolute inset-0 z-20 pointer-events-none bg-black flex flex-col items-center justify-center p-4 text-center overflow-hidden">
+            {posterUrl && (
+              <img
+                src={posterUrl}
+                alt={title}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-35"
+              />
+            )}
+            <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/80 border border-white/10">
+              <p className="text-sm font-semibold text-white">
+                Video stream temporarily unavailable
+              </p>
+              <p className="text-xs text-neutral-400 mt-1">
+                Please check your connection or try another title.
+              </p>
+            </div>
           </div>
         )}
 

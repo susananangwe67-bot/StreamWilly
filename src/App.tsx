@@ -40,6 +40,7 @@ const STORAGE_WATCH_LATER = 'streamwilly_watch_later_v1';
 const STORAGE_CONTINUE = 'streamwilly_continue_watching_v1';
 const STORAGE_REMINDERS = 'streamwilly_reminders_v1';
 const STORAGE_VIEWER_ID = 'streamwilly_viewer_id_v1';
+const STORAGE_VIEWER_NAME = 'streamwilly_viewer_name_v1';
 const STORAGE_REQUESTED_TRAILERS = 'streamwilly_requested_trailers_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
@@ -81,10 +82,32 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   const [browserViewerId] = useState<string>(() => getOrCreateBrowserViewerId());
+  const [customViewerName, setCustomViewerName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_VIEWER_NAME) || '';
+    } catch {
+      return '';
+    }
+  });
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
 
   const viewerId = firebaseUser?.uid || browserViewerId;
-  const viewerName = firebaseUser?.displayName || 'StreamWilly Viewer';
+  const viewerName = firebaseUser?.displayName || customViewerName || 'StreamWilly Viewer';
+
+  const handleUpdateViewerName = (name: string) => {
+    const clean = name.trim().slice(0, 40);
+    setCustomViewerName(clean);
+    try {
+      if (clean) {
+        localStorage.setItem(STORAGE_VIEWER_NAME, clean);
+      } else {
+        localStorage.removeItem(STORAGE_VIEWER_NAME);
+      }
+    } catch {
+      // ignore
+    }
+    showToast(clean ? `Display name saved: ${clean}` : 'Display name reset');
+  };
 
   const [selectedCategory, setSelectedCategory] = useState<CategoryKey>('All');
   const [watchLaterIds, setWatchLaterIds] = useState<string[]>(() =>
@@ -115,8 +138,11 @@ export default function App() {
   >(null);
 
   useEffect(() => {
-    const unsub = subscribeFirebaseAuth((user) => {
+    const unsub = subscribeFirebaseAuth((user, _ready, redirectError) => {
       setFirebaseUser(user);
+      if (redirectError) {
+        setToast(redirectError);
+      }
     });
     return unsub;
   }, []);
@@ -355,8 +381,10 @@ export default function App() {
             <ProfileView
               firebaseUser={firebaseUser}
               viewerId={viewerId}
+              viewerName={viewerName}
               watchLaterCount={watchLaterIds.length}
               subscribedToChannel={subscribedToChannel}
+              onUpdateViewerName={handleUpdateViewerName}
               onOpenSettings={() => navigateTo({ kind: 'settings' })}
               onOpenWatchLater={() => navigateTo({ kind: 'soon' })}
               onOpenAdmin={() => navigateTo({ kind: 'admin' })}
@@ -372,6 +400,7 @@ export default function App() {
               onBack={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onOpenFeedback={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onOpenAdmin={() => navigateTo({ kind: 'admin' })}
+              onShowToast={showToast}
               onChangeVideoQuality={(q) => {
                 setVideoQuality(q);
                 showToast(`Video quality set to ${q}`);
@@ -456,7 +485,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold shadow-lg whitespace-nowrap"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold shadow-lg text-center leading-snug"
         >
           {toast}
         </div>

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -17,6 +18,8 @@ import type {
 import { DEFAULT_AD_CONFIG } from '../utils/adsEngine';
 
 export interface PersistentStore {
+  adminSessionSecret?: string;
+  adminPasswordHash?: string;
   movies: MovieItem[];
   series: SeriesItem[];
   trailers: AdminTrailer[];
@@ -539,6 +542,7 @@ function createSeedStore(): PersistentStore {
     subscriptions: [],
     feedback: [],
     requests: [],
+    adminSessionSecret: crypto.randomBytes(32).toString('hex'),
     stats: {
       baseSubscribers: 1240,
       baseViews: 4200000,
@@ -559,7 +563,16 @@ export function loadStore(): PersistentStore {
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistentStore>;
     const seeded = createSeedStore();
-    return {
+    const resolvedSecret =
+      typeof parsed.adminSessionSecret === 'string' && parsed.adminSessionSecret.length >= 32
+        ? parsed.adminSessionSecret
+        : crypto.randomBytes(32).toString('hex');
+    const loaded: PersistentStore = {
+      adminSessionSecret: resolvedSecret,
+      adminPasswordHash:
+        typeof parsed.adminPasswordHash === 'string' && parsed.adminPasswordHash.startsWith('scrypt:')
+          ? parsed.adminPasswordHash
+          : undefined,
       movies:
         Array.isArray(parsed.movies) && parsed.movies.length > 0
           ? parsed.movies
@@ -586,6 +599,10 @@ export function loadStore(): PersistentStore {
       requests: Array.isArray(parsed.requests) ? parsed.requests : [],
       stats: parsed.stats || seeded.stats,
     };
+    if (!parsed.adminSessionSecret) {
+      fs.writeFileSync(STORE_PATH, JSON.stringify(loaded, null, 2), 'utf8');
+    }
+    return loaded;
   } catch {
     const seeded = createSeedStore();
     fs.writeFileSync(STORE_PATH, JSON.stringify(seeded, null, 2), 'utf8');

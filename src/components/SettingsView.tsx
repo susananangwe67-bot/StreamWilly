@@ -13,7 +13,12 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { signInWithGooglePopup, signOutFirebase } from '../firebase';
+import {
+  isOwnerAdminEmail,
+  isRunningInIframe,
+  signInWithGooglePopup,
+  signOutFirebase,
+} from '../firebase';
 import { PWAInstallSettingsCard } from './PWAInstallControls';
 
 interface SettingsViewProps {
@@ -23,6 +28,7 @@ interface SettingsViewProps {
   onBack: () => void;
   onOpenFeedback: () => void;
   onOpenAdmin: () => void;
+  onShowToast: (msg: string) => void;
   onChangeVideoQuality: (q: string) => void;
   onChangeLanguage: (lang: string) => void;
   onLogout: () => void;
@@ -35,6 +41,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onBack,
   onOpenFeedback,
   onOpenAdmin,
+  onShowToast,
   onChangeVideoQuality,
   onChangeLanguage,
   onLogout,
@@ -42,6 +49,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [activeSheet, setActiveSheet] = useState<
     null | 'account' | 'quality' | 'language' | 'help' | 'logout'
   >(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const versionTapCountRef = React.useRef(0);
+  const versionTapTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (versionTapTimerRef.current) {
+        window.clearTimeout(versionTapTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSecretOwnerTap = () => {
+    if (versionTapTimerRef.current) {
+      window.clearTimeout(versionTapTimerRef.current);
+      versionTapTimerRef.current = null;
+    }
+    versionTapCountRef.current += 1;
+    if (versionTapCountRef.current >= 5) {
+      versionTapCountRef.current = 0;
+      onOpenAdmin();
+      return;
+    }
+    versionTapTimerRef.current = window.setTimeout(() => {
+      versionTapCountRef.current = 0;
+      versionTapTimerRef.current = null;
+    }, 2500);
+  };
 
   const qualities = [
     'Auto (Recommended)',
@@ -110,7 +145,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              void signInWithGooglePopup().catch(() => {});
+              setAuthError(null);
+              void signInWithGooglePopup()
+                .then((u) => onShowToast(`Signed in as ${u.displayName || u.email}`))
+                .catch((err: unknown) => {
+                  const msg =
+                    err instanceof Error && err.message
+                      ? err.message
+                      : 'Google Sign-In could not open here.';
+                  setAuthError(msg);
+                });
             }}
             className="shrink-0 px-3 py-2 rounded-xl bg-white text-black text-xs font-bold"
           >
@@ -118,6 +162,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         )}
       </section>
+
+      {authError && (
+        <div
+          role="alert"
+          className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed space-y-2"
+        >
+          <p>{authError}</p>
+          {isRunningInIframe() && typeof window !== 'undefined' && (
+            <a
+              href={window.location.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-white text-black text-[11px] font-bold"
+            >
+              Open in Browser Tab
+            </a>
+          )}
+        </div>
+      )}
 
       {/* PWA Install Card */}
       <PWAInstallSettingsCard />
@@ -213,24 +276,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenAdmin}
-          className="w-full min-h-[60px] rounded-2xl bg-[#141414] hover:bg-[#1B1B1E] border border-white/10 px-4 flex items-center justify-between gap-3 transition-colors"
-        >
-          <div className="flex items-center gap-3.5">
-            <span className="w-10 h-10 rounded-xl bg-[#591318] text-[#ff6b72] flex items-center justify-center shrink-0">
-              <Shield className="w-5 h-5" />
-            </span>
-            <span className="text-sm sm:text-base font-semibold text-white">
-              Admin Panel
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-neutral-400">Protected</span>
-            <ChevronRight className="w-4 h-4 text-neutral-500" />
-          </div>
-        </button>
+        {isOwnerAdminEmail(firebaseUser?.email) && (
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="w-full min-h-[60px] rounded-2xl bg-[#141414] hover:bg-[#1B1B1E] border border-white/10 px-4 flex items-center justify-between gap-3 transition-colors"
+          >
+            <div className="flex items-center gap-3.5">
+              <span className="w-10 h-10 rounded-xl bg-[#591318] text-[#ff6b72] flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5" />
+              </span>
+              <span className="text-sm sm:text-base font-semibold text-white">
+                Admin Panel
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-neutral-400">Owner Only</span>
+              <ChevronRight className="w-4 h-4 text-neutral-500" />
+            </div>
+          </button>
+        )}
 
         <button
           type="button"
@@ -249,9 +314,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </button>
       </div>
 
-      {/* Version Footer */}
+      {/* Version Footer (5 quick taps opens private owner Admin gate) */}
       <footer className="pt-4 text-center text-xs text-neutral-500">
-        StreamWilly v2.4.1 · Privacy · Terms
+        <button
+          type="button"
+          onClick={handleSecretOwnerTap}
+          className="text-xs text-neutral-500 hover:text-neutral-400 focus:outline-none"
+        >
+          StreamWilly v2.4.1
+        </button>
+        {' · Privacy · Terms'}
       </footer>
 
       {/* Contextual Bottom Sheet Modal */}
@@ -304,7 +376,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     onClick={() => {
                       setActiveSheet(null);
-                      void signInWithGooglePopup().catch(() => {});
+                      setAuthError(null);
+                      void signInWithGooglePopup()
+                        .then((u) => onShowToast(`Signed in as ${u.displayName || u.email}`))
+                        .catch((err: unknown) => {
+                          const msg =
+                            err instanceof Error && err.message
+                              ? err.message
+                              : 'Google Sign-In could not open here.';
+                          setAuthError(msg);
+                        });
                     }}
                     className="w-full min-h-[42px] rounded-xl bg-[#E50914] text-white text-xs font-semibold"
                   >

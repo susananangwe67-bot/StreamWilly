@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -26,7 +30,23 @@ import type { FeedbackCategory } from './types/streamwilly';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {});
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function isRunningInIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export const OWNER_ADMIN_EMAIL = 'susananangwe67@gmail.com';
+
+export function isOwnerAdminEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -91,17 +111,84 @@ async function testConnection() {
 }
 void testConnection();
 
+function mapGoogleAuthError(err: unknown, inIframe: boolean): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    (inIframe && code === 'auth/cancelled-popup-request')
+  ) {
+    return new Error(
+      inIframe
+        ? 'Google Sign-In popup is blocked inside Preview. Tap "Open in Browser Tab" below or open from the ⋯ menu.'
+        : 'Google Sign-In popup was blocked. Please allow popups for this site and try again.'
+    );
+  }
+
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return new Error(
+      `Domain "${host}" is not authorized for Google Sign-In yet. Open the AI Studio app URL or add it in Firebase Console → Authentication → Authorized domains.`
+    );
+  }
+
+  if (code === 'auth/popup-closed-by-user') {
+    return new Error('Google Sign-In window was closed before finishing.');
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return new Error('Google Sign-In provider is not enabled in Firebase Authentication.');
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return new Error('Network error reaching Google Sign-In. Check your internet connection.');
+  }
+
+  return new Error(
+    err instanceof Error && err.message
+      ? err.message
+      : 'Google Sign-In could not open here. Try opening the app in a Chrome tab.'
+  );
+}
+
 export function subscribeFirebaseAuth(
-  callback: (user: User | null, ready: boolean) => void
+  callback: (user: User | null, ready: boolean, redirectError?: string) => void
 ): () => void {
+  void getRedirectResult(auth).catch((err: unknown) => {
+    callback(auth.currentUser, true, mapGoogleAuthError(err, isRunningInIframe()).message);
+  });
   return onAuthStateChanged(auth, (user) => {
     callback(user, true);
   });
 }
 
 export async function signInWithGooglePopup(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  const inIframe = isRunningInIframe();
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+
+    if (
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment') &&
+      !inIframe
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      throw new Error('Redirecting to Google Sign-In...');
+    }
+
+    throw mapGoogleAuthError(err, inIframe);
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {

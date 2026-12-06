@@ -73,16 +73,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
         error?: string;
       };
       if (!resp.ok) {
-        setYtError(data.error || 'Failed to search YouTube.');
+        setYtError(data.error || 'Failed to search extended catalog.');
       } else if (!data.configured) {
-        setYtError(
-          'YouTube Data API v3 key is not configured on the server; showing catalog matches.'
-        );
+        setYtError('Showing StreamWilly library matches.');
       } else {
         setYtResults(data.results || []);
       }
     } catch {
-      setYtError('Unable to reach YouTube search proxy.');
+      setYtError('Unable to reach extended search right now.');
     } finally {
       setYtSearching(false);
     }
@@ -121,7 +119,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             className="min-h-[46px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
           >
             {ytSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-            <span>YouTube</span>
+            <span>More</span>
           </button>
         )}
       </form>
@@ -152,7 +150,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {ytResults.length > 0 && (
         <section className="space-y-3">
           <h2 className="font-display text-base font-bold text-white">
-            YouTube Full-Length Results (&gt;40m)
+            More Full-Length Titles (&gt;40m)
           </h2>
           <div className="flex flex-wrap gap-3">
             {ytResults.map((movie) => (

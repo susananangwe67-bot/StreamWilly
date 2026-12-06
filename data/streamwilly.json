@@ -1,4 +1,5 @@
 {
+  "adminSessionSecret": "1da350c95a6166b77587dcf31e4e0c59c13bd6d71eaa3fdac7f11ae4c3da90e4",
   "movies": [
     {
       "id": "mov-extraction-3",
@@ -21,7 +22,7 @@
       "approved": true,
       "frontPage": true,
       "trending": true,
-      "views": 842103,
+      "views": 842108,
       "uploadedAt": "2h ago",
       "cast": [
         {

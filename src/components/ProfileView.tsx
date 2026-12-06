@@ -12,6 +12,8 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import {
+  isOwnerAdminEmail,
+  isRunningInIframe,
   signInWithGooglePopup,
   signOutFirebase,
   syncFeedbackToFirestore,
@@ -21,8 +23,10 @@ import type { FeedbackCategory } from '../types/streamwilly';
 interface ProfileViewProps {
   firebaseUser: FirebaseUser | null;
   viewerId: string;
+  viewerName: string;
   watchLaterCount: number;
   subscribedToChannel: boolean;
+  onUpdateViewerName: (name: string) => void;
   onOpenSettings: () => void;
   onOpenWatchLater: () => void;
   onOpenAdmin: () => void;
@@ -32,20 +36,26 @@ interface ProfileViewProps {
 export const ProfileView: React.FC<ProfileViewProps> = ({
   firebaseUser,
   viewerId,
+  viewerName,
   watchLaterCount,
   subscribedToChannel,
+  onUpdateViewerName,
   onOpenSettings,
   onOpenWatchLater,
   onOpenAdmin,
   onShowToast,
 }) => {
   const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [displayNameDraft, setDisplayNameDraft] = useState(
+    viewerName === 'StreamWilly Viewer' ? '' : viewerName
+  );
 
   // Feedback state
   const [feedbackCategory, setFeedbackCategory] =
     useState<FeedbackCategory>('suggestion');
   const [feedbackName, setFeedbackName] = useState(
-    firebaseUser?.displayName || ''
+    firebaseUser?.displayName || (viewerName === 'StreamWilly Viewer' ? '' : viewerName)
   );
   const [feedbackMessage, setFeedbackMessage] = useState('');
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
@@ -54,11 +64,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const handleGoogleSignIn = async () => {
     setAuthBusy(true);
+    setAuthError(null);
     try {
       const user = await signInWithGooglePopup();
       onShowToast(`Signed in as ${user.displayName || user.email}`);
-    } catch {
-      onShowToast('Sign-in was cancelled or unavailable.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Google Sign-In could not open here.';
+      setAuthError(msg);
     } finally {
       setAuthBusy(false);
     }
@@ -161,13 +176,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
             <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-bold text-white truncate">
-                {firebaseUser?.displayName || 'StreamWilly Viewer'}
+                {firebaseUser?.displayName || viewerName || 'StreamWilly Viewer'}
               </h2>
               <p className="text-xs text-neutral-400 truncate">
                 {firebaseUser?.email ||
                   (subscribedToChannel
                     ? 'Subscribed to @StreamWilly · Free'
-                    : 'Sign in with Google to sync likes & comments')}
+                    : 'Sign in with Google or set your viewer name')}
               </p>
             </div>
           </div>
@@ -194,10 +209,59 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
           )}
         </div>
+
+        {authError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2.5 text-xs text-amber-200 leading-relaxed space-y-2"
+          >
+            <p>{authError}</p>
+            {isRunningInIframe() && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-white text-black text-[11px] font-bold"
+              >
+                Open in Browser Tab
+              </a>
+            )}
+          </div>
+        )}
+
+        {!firebaseUser && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateViewerName(displayNameDraft);
+            }}
+            className="flex items-center gap-2 pt-1 border-t border-white/10"
+          >
+            <input
+              type="text"
+              value={displayNameDraft}
+              onChange={(e) => setDisplayNameDraft(e.target.value)}
+              placeholder="Set your Viewer Name (for Comments & Requests)"
+              maxLength={40}
+              aria-label="Viewer Display Name"
+              className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs text-white"
+            />
+            <button
+              type="submit"
+              className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white shrink-0"
+            >
+              Save
+            </button>
+          </form>
+        )}
       </section>
 
-      {/* Library & Settings Shortcuts (NO Downloads, NO Chats/Inbox) */}
-      <section className="grid grid-cols-3 gap-2.5">
+      {/* Library & Settings Shortcuts (Admin hidden from regular users) */}
+      <section
+        className={`grid gap-2.5 ${
+          isOwnerAdminEmail(firebaseUser?.email) ? 'grid-cols-3' : 'grid-cols-2'
+        }`}
+      >
         <button
           type="button"
           onClick={onOpenWatchLater}
@@ -220,15 +284,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <p className="text-[11px] text-neutral-400">Quality &amp; App</p>
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenAdmin}
-          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1"
-        >
-          <Shield className="w-4 h-4 text-[#E50914]" />
-          <p className="text-xs font-bold text-white">Admin</p>
-          <p className="text-[11px] text-neutral-400">Protected</p>
-        </button>
+        {isOwnerAdminEmail(firebaseUser?.email) && (
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1"
+          >
+            <Shield className="w-4 h-4 text-[#E50914]" />
+            <p className="text-xs font-bold text-white">Admin</p>
+            <p className="text-[11px] text-neutral-400">Owner Only</p>
+          </button>
+        )}
       </section>
 
       {/* Send Feedback to Admin */}

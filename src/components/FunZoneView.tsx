@@ -1,15 +1,213 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Film,
+  Pause,
+  Play,
   Send,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { syncRequestToFirestore } from '../firebase';
 import type { AdminTrailer } from '../types/streamwilly';
+import {
+  PRIVACY_EMBED_HOST,
+  loadYouTubeIframeAPI,
+  type YTPlayerInstance,
+} from '../utils/ytApiLoader';
+
+interface FunZoneTrailerPlayerProps {
+  videoId: string;
+  title: string;
+  posterUrl: string;
+  muted: boolean;
+}
+
+const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
+  videoId,
+  title,
+  posterUrl,
+  muted,
+}) => {
+  const domId = `sw-fz-${useId().replace(/:/g, '')}`;
+  const playerRef = useRef<YTPlayerInstance | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setIsPlaying(false);
+    setProgress(0);
+    setUnavailable(false);
+
+    loadYouTubeIframeAPI().then(() => {
+      if (!active || !window.YT || !window.YT.Player) return;
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        playerRef.current = null;
+      }
+
+      playerRef.current = new window.YT.Player(domId, {
+        host: PRIVACY_EMBED_HOST,
+        videoId,
+        playerVars: {
+          autoplay: 0,
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+          controls: 0,
+          iv_load_policy: 3,
+          disablekb: 1,
+          fs: 0,
+        },
+        events: {
+          onReady: (ev) => {
+            if (!active) return;
+            try {
+              if (muted) ev.target.mute();
+              else ev.target.unMute();
+            } catch {
+              // ignore
+            }
+          },
+          onStateChange: (ev) => {
+            if (!active) return;
+            if (ev.data === 1) setIsPlaying(true);
+            else if (ev.data === 2 || ev.data === 0) setIsPlaying(false);
+          },
+          onError: () => {
+            if (active) setUnavailable(true);
+          },
+        },
+      });
+    });
+
+    const interval = window.setInterval(() => {
+      const p = playerRef.current;
+      if (!p || typeof p.getCurrentTime !== 'function') return;
+      try {
+        const cur = p.getCurrentTime() || 0;
+        const dur = p.getDuration() || 0;
+        if (dur > 0) {
+          setProgress(Math.min(100, Math.max(0, (cur / dur) * 100)));
+        }
+      } catch {
+        // ignore
+      }
+    }, 500);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        playerRef.current = null;
+      }
+    };
+  }, [videoId, domId]);
+
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      if (muted) p.mute();
+      else p.unMute();
+    } catch {
+      // ignore
+    }
+  }, [muted]);
+
+  const handleTogglePlay = () => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      if (isPlaying) {
+        p.pauseVideo();
+      } else {
+        if (muted) p.mute();
+        else p.unMute();
+        p.playVideo();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
+      <div id={domId} className="w-full h-full object-cover" title={title} />
+
+      {/* StreamWilly custom tap shield + poster overlay when idle/paused (no YouTube logos/buttons) */}
+      <button
+        type="button"
+        onClick={handleTogglePlay}
+        aria-label={isPlaying ? `Pause ${title}` : `Play ${title}`}
+        className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center bg-transparent"
+      >
+        {!isPlaying && !unavailable && (
+          <div className="absolute inset-0 bg-black flex items-center justify-center">
+            <img
+              src={posterUrl}
+              alt={title}
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-70"
+            />
+            <span className="relative z-10 w-14 h-14 rounded-full bg-[#E50914] hover:bg-[#c80812] text-white flex items-center justify-center shadow-2xl border border-white/20">
+              <Play className="w-6 h-6 fill-current ml-0.5" />
+            </span>
+          </div>
+        )}
+      </button>
+
+      {isPlaying && (
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 z-20">
+          <div className="px-3 pb-2 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 text-[10px] font-semibold text-white/90">
+              <Pause className="w-3 h-3" />
+              <span>Tap to pause</span>
+            </span>
+          </div>
+          <div className="w-full h-1 bg-white/20">
+            <div
+              className="h-full bg-[#E50914] transition-all duration-300"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {unavailable && (
+        <div className="absolute inset-0 z-20 bg-black flex flex-col items-center justify-center p-4 text-center overflow-hidden">
+          <img
+            src={posterUrl}
+            alt={title}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover opacity-35"
+          />
+          <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/80 border border-white/10">
+            <p className="text-sm font-semibold text-white">
+              Trailer temporarily unavailable
+            </p>
+            <p className="text-xs text-neutral-400 mt-1">
+              Tap Request below to ask Admin for the full release.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface FunZoneViewProps {
   trailers: AdminTrailer[];
@@ -156,28 +354,25 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                   </div>
                 </div>
 
-                {/* Centered 16:9 YouTube Trailer Player */}
+                {/* Centered 16:9 StreamWilly Trailer Player (No YouTube UI or branding) */}
                 <div className="relative z-20 w-full px-3">
-                  <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
-                    {isActiveSlide ? (
-                      <iframe
-                        src={`https://www.youtube.com/embed/${encodeURIComponent(
-                          trailer.youtubeId
-                        )}?autoplay=0&mute=${muted ? 1 : 0}&controls=1&playsinline=1&rel=0&modestbranding=1`}
-                        title={trailer.title}
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                        allowFullScreen
-                        className="w-full h-full border-0"
-                      />
-                    ) : (
+                  {isActiveSlide ? (
+                    <FunZoneTrailerPlayer
+                      videoId={trailer.youtubeId}
+                      title={trailer.title}
+                      posterUrl={trailer.posterUrl}
+                      muted={muted}
+                    />
+                  ) : (
+                    <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
                       <img
                         src={trailer.posterUrl}
                         alt={trailer.title}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Bottom Info + Mandatory "Request This Movie/Series" Button */}

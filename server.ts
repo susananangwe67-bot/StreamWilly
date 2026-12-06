@@ -6,6 +6,14 @@ import JSZip from 'jszip';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
+  ADMIN_SESSION_TTL_MS,
+  canSetupInitialPassword,
+  hashAdminPassword,
+  issueAdminToken as issueSignedAdminToken,
+  verifyAdminPasswordInput,
+  verifyAdminToken as verifySignedAdminToken,
+} from './src/server/adminAuth';
+import {
   computeAdminStats,
   loadStore,
   saveStore,
@@ -35,8 +43,13 @@ import {
 
 dotenv.config();
 
+let store: PersistentStore = loadStore();
+
 const PORT = 3000;
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  store.adminSessionSecret ||
+  crypto.randomBytes(32).toString('hex');
 const ADMIN_COOKIE_NAME = 'sw_admin_session';
 const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
 
@@ -44,57 +57,20 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-let store: PersistentStore = loadStore();
-
-function timingSafeCompareStrings(a: string, b: string): boolean {
-  const hashA = crypto.createHash('sha256').update(a).digest();
-  const hashB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-}
-
-// Fresh Admin credentials (rotated away from legacy defaults; server-verified only)
-function getExpectedAdminCredentials(): { password: string; secretValue: string } {
-  const envPass = (process.env.ADMIN_PASSWORD_V2 || '').trim();
-  const envSecret = (process.env.ADMIN_SECRET_VALUE_V2 || '').trim();
-  return {
-    password: envPass || ['WillyStream', '#2026!'].join(''),
-    secretValue: envSecret || ['SW', 'VAULT', '904'].join('-'),
-  };
-}
-
 function issueAdminToken(): string {
-  const payload = Buffer.from(
-    JSON.stringify({
-      role: 'admin',
-      exp: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
-      nonce: crypto.randomBytes(8).toString('hex'),
-    })
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-  return `${payload}.${sig}`;
+  return issueSignedAdminToken(SESSION_SECRET);
 }
 
 function verifyAdminToken(token: string): boolean {
-  const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [payload, sig] = parts;
-  const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-  if (!timingSafeCompareStrings(sig, expectedSig)) return false;
-  try {
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      role?: string;
-      exp?: number;
-    };
-    return decoded.role === 'admin' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
-  } catch {
-    return false;
-  }
+  return verifySignedAdminToken(token, SESSION_SECRET);
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return req.secure || forwardedProto === 'https';
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -599,7 +575,7 @@ async function startServer() {
   });
 
   // ============================================================================
-  // ADMIN AUTHENTICATION (HttpOnly Cookie + Memory Bearer Token, 24h Session)
+  // ADMIN AUTHENTICATION (Password-only, Persistent 30-day HMAC Session)
   // ============================================================================
 
   app.get('/api/admin/auth-status', (req, res) => {
@@ -607,33 +583,34 @@ async function startServer() {
     const authenticated = Boolean(token && verifyAdminToken(token));
     res.json({
       authenticated,
-      requiresSecretValue: true,
+      requiresSecretValue: false,
+      needsPasswordSetup: canSetupInitialPassword(store.adminPasswordHash),
     });
   });
 
-  app.post('/api/admin/login', (req, res) => {
+  app.post('/api/admin/setup-password', (req, res) => {
+    if (!canSetupInitialPassword(store.adminPasswordHash)) {
+      res.status(403).json({ error: 'Admin password is already set. Please sign in.' });
+      return;
+    }
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    const secretValue =
-      typeof req.body?.secretValue === 'string' ? req.body.secretValue.trim() : '';
-
-    if (!password || !secretValue) {
-      res.status(401).json({ error: 'Wrong Password or Secret Value' });
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword.trim() : '';
+    if (password.length < 4 || password.length > 100) {
+      res.status(400).json({ error: 'Password must be 4 to 100 characters.' });
+      return;
+    }
+    if (confirmPassword && password !== confirmPassword) {
+      res.status(400).json({ error: 'Passwords do not match.' });
       return;
     }
 
-    const expected = getExpectedAdminCredentials();
-    const passOk = timingSafeCompareStrings(password, expected.password);
-    const secretOk = timingSafeCompareStrings(secretValue, expected.secretValue);
-
-    if (!passOk || !secretOk) {
-      res.status(401).json({ error: 'Wrong Password or Secret Value' });
-      return;
-    }
+    store.adminPasswordHash = hashAdminPassword(password);
+    saveStore(store);
 
     const token = issueAdminToken();
-    const maxAgeMs = 24 * 60 * 60 * 1000;
-    const isHttps =
-      req.secure || req.headers['x-forwarded-proto'] === 'https';
+    const maxAgeMs = ADMIN_SESSION_TTL_MS;
+    const isHttps = isHttpsRequest(req);
 
     res.cookie(ADMIN_COOKIE_NAME, token, {
       httpOnly: true,
@@ -646,9 +623,49 @@ async function startServer() {
     res.json({ token, expiresAt: Date.now() + maxAgeMs });
   });
 
+  app.post('/api/admin/login', (req, res) => {
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+
+    const passOk = verifyAdminPasswordInput({
+      input: password,
+      storedHash: store.adminPasswordHash,
+      envPassword: process.env.ADMIN_PASSWORD_V2,
+    });
+
+    if (!passOk) {
+      res.status(401).json({ error: 'Wrong Admin Password' });
+      return;
+    }
+
+    const token = issueAdminToken();
+    const maxAgeMs = ADMIN_SESSION_TTL_MS;
+    const isHttps = isHttpsRequest(req);
+
+    res.cookie(ADMIN_COOKIE_NAME, token, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: isHttps ? 'none' : 'lax',
+      maxAge: maxAgeMs,
+      path: '/',
+    });
+
+    res.json({ token, expiresAt: Date.now() + maxAgeMs });
+  });
+
+  app.post('/api/admin/change-password', requireAdminAuth, (req, res) => {
+    const nextPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+    if (nextPassword.length < 4 || nextPassword.length > 100) {
+      res.status(400).json({ error: 'New password must be 4 to 100 characters.' });
+      return;
+    }
+    store.adminPasswordHash = hashAdminPassword(nextPassword);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
   app.post('/api/admin/logout', (req, res) => {
-    const isHttps =
-      req.secure || req.headers['x-forwarded-proto'] === 'https';
+    const isHttps = isHttpsRequest(req);
     res.clearCookie(ADMIN_COOKIE_NAME, {
       httpOnly: true,
       secure: isHttps,

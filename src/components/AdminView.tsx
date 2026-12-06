@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clapperboard,
   Eye,
+  EyeOff,
   FileArchive,
   Film,
   Inbox,
@@ -54,17 +55,68 @@ function formatCompactViews(views: number): string {
   return String(views);
 }
 
+const STORAGE_ADMIN_SESSION = 'streamwilly_admin_session_v2';
+
+function readStoredAdminToken(): string | null {
+  try {
+    const lsVal = localStorage.getItem(STORAGE_ADMIN_SESSION);
+    if (lsVal && lsVal.includes('.')) return lsVal;
+  } catch {
+    // ignore
+  }
+  try {
+    const ssVal = sessionStorage.getItem(STORAGE_ADMIN_SESSION);
+    if (ssVal && ssVal.includes('.')) {
+      try {
+        localStorage.setItem(STORAGE_ADMIN_SESSION, ssVal);
+      } catch {
+        // ignore
+      }
+      return ssVal;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeStoredAdminToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(STORAGE_ADMIN_SESSION, token);
+    } else {
+      localStorage.removeItem(STORAGE_ADMIN_SESSION);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (token) {
+      sessionStorage.setItem(STORAGE_ADMIN_SESSION, token);
+    } else {
+      sessionStorage.removeItem(STORAGE_ADMIN_SESSION);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export const AdminView: React.FC<AdminViewProps> = ({
   onExitAdmin,
   onCatalogMutated,
 }) => {
-  // Server-backed HttpOnly cookie session + optional memory Bearer token
+  // Server-verified HMAC session persisted in localStorage + HttpOnly cookie
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [memoryToken, setMemoryToken] = useState<string | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(() =>
+    readStoredAdminToken()
+  );
 
   const [passwordInput, setPasswordInput] = useState('');
-  const [secretInput, setSecretInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
+  const [showSetupForm, setShowSetupForm] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
@@ -81,6 +133,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [ytConfigured, setYtConfigured] = useState(false);
   const [tmdbConfigured, setTmdbConfigured] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -135,10 +189,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     (json = false): HeadersInit => {
       const headers: Record<string, string> = {};
       if (json) headers['Content-Type'] = 'application/json';
-      if (memoryToken) headers.Authorization = `Bearer ${memoryToken}`;
+      const activeToken = sessionToken || readStoredAdminToken();
+      if (activeToken) headers.Authorization = `Bearer ${activeToken}`;
       return headers;
     },
-    [memoryToken]
+    [sessionToken]
   );
 
   const flashSuccess = (msg: string) => {
@@ -156,10 +211,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
     await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' }).catch(
       () => {}
     );
-    setMemoryToken(null);
+    writeStoredAdminToken(null);
+    setSessionToken(null);
     setAuthenticated(false);
     setPasswordInput('');
-    setSecretInput('');
     setAuthError(null);
   }, []);
 
@@ -169,8 +224,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       headers: buildAuthHeaders(false),
     });
     if (resp.status === 401) {
+      writeStoredAdminToken(null);
       setAuthenticated(false);
-      setMemoryToken(null);
+      setSessionToken(null);
       return;
     }
     if (!resp.ok) return;
@@ -197,12 +253,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/auth-status', { credentials: 'include' })
-      .then((r) => r.json())
-      .then((d: { authenticated?: boolean }) => {
-        if (!active) return;
+    const saved = readStoredAdminToken();
+    const headers: Record<string, string> = {};
+    if (saved) headers.Authorization = `Bearer ${saved}`;
+
+    fetch('/api/admin/auth-status', { credentials: 'include', headers })
+      .then(async (r) => {
+        if (!r.ok) return null;
+        return (await r.json()) as {
+          authenticated?: boolean;
+          needsPasswordSetup?: boolean;
+        };
+      })
+      .then((d) => {
+        if (!active || !d) return;
+        const setupNeeded = Boolean(d.needsPasswordSetup);
+        setNeedsPasswordSetup(setupNeeded);
+        setShowSetupForm(setupNeeded);
         if (d.authenticated) {
           setAuthenticated(true);
+        } else if (saved) {
+          writeStoredAdminToken(null);
+          setSessionToken(null);
         }
       })
       .catch(() => {})
@@ -231,22 +303,98 @@ export const AdminView: React.FC<AdminViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           password: passwordInput,
-          secretValue: secretInput,
         }),
       });
       const data = (await resp.json()) as { token?: string; error?: string };
       if (!resp.ok || !data.token) {
-        setAuthError(data.error || 'Wrong Password or Secret Value');
+        setAuthError(data.error || 'Wrong Admin Password');
       } else {
-        setMemoryToken(data.token);
+        writeStoredAdminToken(data.token);
+        setSessionToken(data.token);
         setPasswordInput('');
-        setSecretInput('');
         setAuthenticated(true);
       }
     } catch {
-      setAuthError('Wrong Password or Secret Value');
+      setAuthError('Wrong Admin Password');
     } finally {
       setAuthSubmitting(false);
+    }
+  };
+
+  const handleSetupPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const clean = passwordInput.trim();
+    const confirm = confirmPasswordInput.trim();
+    if (clean.length < 4) {
+      setAuthError('Password must be at least 4 characters.');
+      return;
+    }
+    if (clean !== confirm) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const resp = await fetch('/api/admin/setup-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          password: clean,
+          confirmPassword: confirm,
+        }),
+      });
+      const data = (await resp.json()) as { token?: string; error?: string };
+      if (!resp.ok || !data.token) {
+        setAuthError(data.error || 'Could not save new password.');
+        if (resp.status === 403) {
+          setNeedsPasswordSetup(false);
+          setShowSetupForm(false);
+        }
+      } else {
+        writeStoredAdminToken(data.token);
+        setSessionToken(data.token);
+        setPasswordInput('');
+        setConfirmPasswordInput('');
+        setNeedsPasswordSetup(false);
+        setShowSetupForm(false);
+        setAuthenticated(true);
+        flashSuccess('New Admin password saved! Your login will stay remembered.');
+      }
+    } catch {
+      setAuthError('Network error saving password.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newAdminPassword.trim();
+    if (clean.length < 4) {
+      flashError('New password must be at least 4 characters.');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      const resp = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({ newPassword: clean }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      if (!resp.ok) {
+        flashError(data.error || 'Could not update password.');
+        return;
+      }
+      setNewAdminPassword('');
+      flashSuccess('Admin password updated and saved permanently.');
+    } catch {
+      flashError('Network error updating password.');
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -674,7 +822,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     );
   }
 
-  // Auth Gate Screen (Password + Secret Value)
+  // Auth Gate Screen (Password-Only, Remembered Persistently)
   if (!authenticated) {
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex flex-col items-center justify-center p-4">
@@ -691,52 +839,72 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <div className="space-y-1">
             <h1 className="font-display text-xl font-bold text-white flex items-center gap-2">
               <Lock className="w-5 h-5 text-[#E50914]" />
-              <span>Admin Sign In</span>
+              <span>{showSetupForm ? 'Set New Admin Password' : 'Admin Sign In'}</span>
             </h1>
             <p className="text-xs text-neutral-400">
-              Enter your Admin Password and Secret Value to manage Movies, Series, Trailers, Requests, and Feedback.
+              {showSetupForm
+                ? 'Choose your new Admin Password below (4+ characters). Once saved, your login stays remembered until you tap Logout.'
+                : 'Enter your Admin Password to manage Movies, Series, Trailers, Requests, and Feedback. Your login stays remembered until you tap Logout.'}
             </p>
           </div>
 
-          <form onSubmit={handleAuthSubmit} className="space-y-3">
+          <form
+            onSubmit={showSetupForm ? handleSetupPasswordSubmit : handleAuthSubmit}
+            className="space-y-3"
+          >
             <div>
               <label
                 htmlFor="admin-password"
                 className="block text-[11px] font-semibold text-neutral-300 mb-1"
               >
-                Admin Password
-              </label>
-              <input
-                id="admin-password"
-                type="password"
-                required
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Enter Admin Password"
-                className="w-full min-h-[46px] px-4 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="admin-secret"
-                className="block text-[11px] font-semibold text-neutral-300 mb-1"
-              >
-                Secret Value
+                {showSetupForm ? 'New Admin Password' : 'Admin Password'}
               </label>
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  id="admin-secret"
-                  type="password"
+                  id="admin-password"
+                  type={showPassword ? 'text' : 'password'}
                   required
-                  value={secretInput}
-                  onChange={(e) => setSecretInput(e.target.value)}
-                  placeholder="Enter Secret Value"
-                  className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
+                  minLength={showSetupForm ? 4 : 1}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder={showSetupForm ? 'Type your new password (min 4 chars)' : 'Enter Admin Password'}
+                  className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] rounded-lg hover:bg-white/10 flex items-center justify-center text-neutral-400"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
+
+            {showSetupForm && (
+              <div>
+                <label
+                  htmlFor="admin-password-confirm"
+                  className="block text-[11px] font-semibold text-neutral-300 mb-1"
+                >
+                  Confirm New Password
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="admin-password-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={4}
+                    value={confirmPasswordInput}
+                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                    placeholder="Repeat your new password"
+                    className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
+                  />
+                </div>
+              </div>
+            )}
 
             {authError && (
               <p
@@ -752,9 +920,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
               disabled={authSubmitting}
               className="w-full min-h-[46px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold transition-colors"
             >
-              {authSubmitting ? 'Verifying...' : 'Unlock Admin Panel'}
+              {authSubmitting
+                ? 'Saving...'
+                : showSetupForm
+                ? 'Save Password & Unlock'
+                : 'Unlock Admin Panel'}
             </button>
           </form>
+
+          {needsPasswordSetup && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError(null);
+                setShowSetupForm((v) => !v);
+              }}
+              className="w-full text-center text-xs font-medium text-neutral-400 hover:text-white py-1"
+            >
+              {showSetupForm
+                ? 'Already have an Admin Password? Sign In'
+                : 'Need to set a new Admin Password? Create it here'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -1714,6 +1901,38 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   ))}
                 </div>
               )}
+            </section>
+
+            {/* Admin Security: Password-Only Login Management */}
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#E50914]" />
+                <h2 className="font-display text-base font-bold text-white">
+                  Admin Password (Password-Only Login)
+                </h2>
+              </div>
+              <p className="text-xs text-neutral-400">
+                No Secret Key is required anymore. Your login stays remembered across reloads and restarts until you click LOGOUT.
+              </p>
+              <form onSubmit={handleChangeAdminPassword} className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="password"
+                  minLength={4}
+                  maxLength={100}
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  placeholder="Set new Admin Password (min 4 chars)"
+                  aria-label="New Admin Password"
+                  className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
+                >
+                  {savingPassword ? 'Saving...' : 'Update Password'}
+                </button>
+              </form>
             </section>
 
             {/* Code Export & API Status */}
