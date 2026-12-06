@@ -1,0 +1,6 @@
+{
+  "name": "StreamWilly",
+  "description": "Mobile-first streaming app for full-length worldwide movies and series powered by YouTube Data API v3.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
