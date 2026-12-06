@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const SHELL_CACHE = `streamwilly-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `streamwilly-runtime-${CACHE_VERSION}`;
 
@@ -55,7 +55,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) {
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/uploads/') ||
+    url.pathname.startsWith('/_aistudio') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
     return;
   }
 
@@ -84,7 +91,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell & static assets: cache-first / stale-while-revalidate
+  // App shell & static assets: cache-first / stale-while-revalidate with guaranteed Response
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)
@@ -98,7 +105,14 @@ self.addEventListener('fetch', (event) => {
           }
           return networkRes;
         })
-        .catch(() => cached);
+        .catch(
+          () =>
+            cached ||
+            new Response('', {
+              status: 504,
+              statusText: 'Gateway Timeout',
+            })
+        );
 
       return cached || networkFetch;
     })

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, ChevronRight, Info, Play, Search, User } from 'lucide-react';
+import { ChevronRight, Info, Play, Search, User } from 'lucide-react';
 import type {
   AdConfig,
   CategoryKey,
@@ -28,10 +28,8 @@ interface HomeViewProps {
   adConfig: AdConfig;
   selectedCategory: CategoryKey;
   continueWatching: ContinueWatchingEntry | null;
-  unreadNotificationCount: number;
   onSelectCategory: (cat: CategoryKey) => void;
   onOpenSearch: () => void;
-  onOpenNotifications: () => void;
   onOpenProfile: () => void;
   onSelectMovie: (movie: MovieItem) => void;
   onSelectSeries: (series: SeriesItem, resumeEpisodeId?: string) => void;
@@ -44,10 +42,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   adConfig,
   selectedCategory,
   continueWatching,
-  unreadNotificationCount,
   onSelectCategory,
   onOpenSearch,
-  onOpenNotifications,
   onOpenProfile,
   onSelectMovie,
   onSelectSeries,
@@ -137,20 +133,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
           >
             <Search className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenNotifications}
-            aria-label="Open notifications"
-            className="relative min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
-          >
-            <Bell className="w-5 h-5" />
-            {unreadNotificationCount > 0 && (
-              <span
-                aria-label={`${unreadNotificationCount} unread notifications`}
-                className="absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full bg-[#E50914] ring-2 ring-[#0A0A0A]"
-              />
-            )}
           </button>
           <button
             type="button"

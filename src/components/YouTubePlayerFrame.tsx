@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Lock,
   Maximize2,
@@ -8,6 +8,7 @@ import {
   RotateCcw,
   RotateCw,
   Smartphone,
+  Sun,
   Unlock,
   Volume2,
   VolumeX,
@@ -22,6 +23,15 @@ import {
   reduceRotateClick,
   type LandscapeState,
 } from '../utils/landscapeLogic';
+import {
+  AUTO_HIDE_CONTROLS_MS,
+  DEFAULT_BRIGHTNESS,
+  applyVerticalSwipeGesture,
+  computeVerticalSwipeUpDelta,
+  evaluateDoubleTapSeek,
+  mapPointerToStageCoords,
+  type ScreenSide,
+} from '../utils/playerGestures';
 import { formatTimecode } from '../utils/youtubeFilter';
 
 declare global {
@@ -102,10 +112,15 @@ interface YouTubePlayerFrameProps {
 }
 
 /**
- * YouTube IFrame Player API component with:
- * - Portrait small player with controls below video (zero ad overlays)
- * - Automatic & manual Rotate/Lock Fullscreen Landscape mode (Android Chrome + WebView)
- * - Full-screen cover fill (no black bars) with volume, timeline, 10s skip, rotate, lock, and exit controls
+ * 100% YouTube / VidMate-style Video Player:
+ * - Zero ad overlays on top of video
+ * - Portrait mode: clean video + timeline/transport/Rotate/Fullscreen controls below
+ * - Fullscreen Landscape mode: 100vw x 100dvh object-cover fill (zero black bars)
+ *   - Controls auto-hide after 3 seconds leaving ONLY the video; tap screen to toggle
+ *   - Swipe UP/DOWN on RIGHT half = Volume (0-100%)
+ *   - Swipe UP/DOWN on LEFT half = Brightness (30-130%)
+ *   - Double-tap RIGHT half = Forward +10s; Double-tap LEFT half = Back -10s
+ *   - Works on Android Chrome & WebView even when system auto-rotate is OFF
  */
 export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   youtubeId,
@@ -120,6 +135,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const reactId = useId().replace(/:/g, '');
   const playerDomId = `yt-player-${reactId}`;
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -127,6 +143,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const [duration, setDuration] = useState(fallbackDurationSeconds);
   const [volume, setVolume] = useState(85);
   const [muted, setMuted] = useState(false);
+  const [brightness, setBrightness] = useState(DEFAULT_BRIGHTNESS);
   const [embedUnavailable, setEmbedUnavailable] = useState(false);
 
   const [viewport, setViewport] = useState(() => ({
@@ -142,6 +159,28 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   );
 
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [gestureHud, setGestureHud] = useState<{
+    kind: 'brightness' | 'volume';
+    value: number;
+  } | null>(null);
+  const [doubleTapFeedback, setDoubleTapFeedback] = useState<{
+    side: ScreenSide;
+    delta: -10 | 10;
+  } | null>(null);
+
+  const hideTimerRef = useRef<number | null>(null);
+  const tapTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; side: ScreenSide } | null>(null);
+  const pointerGestureRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    side: ScreenSide;
+    startBrightness: number;
+    startVolume: number;
+    stageHeight: number;
+    moved: boolean;
+  } | null>(null);
 
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
@@ -156,6 +195,22 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     viewport.width,
     viewport.height
   );
+
+  const scheduleAutoHide = useCallback(() => {
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (!landscapeActive) return;
+    hideTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, AUTO_HIDE_CONTROLS_MS);
+  }, [landscapeActive]);
+
+  const revealControlsTemporarily = useCallback(() => {
+    setControlsVisible(true);
+    scheduleAutoHide();
+  }, [scheduleAutoHide]);
 
   // Sync orientation changes & resize events (Android Chrome, WebView, Mobile Emulators)
   useEffect(() => {
@@ -178,27 +233,40 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     };
   }, []);
 
-  // Notify parent views & lock body scroll while in fullscreen landscape
+  // Notify parent views & manage 3s auto-hide + body lock when in landscape
   useEffect(() => {
     onLandscapeChangeRef.current?.(landscapeActive);
     if (landscapeActive) {
       document.body.dataset.landscape = 'true';
       document.body.style.overflow = 'hidden';
       setControlsVisible(true);
+      scheduleAutoHide();
     } else {
       delete document.body.dataset.landscape;
       document.body.style.overflow = '';
+      if (hideTimerRef.current) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      setGestureHud(null);
+      setDoubleTapFeedback(null);
     }
     return () => {
       delete document.body.dataset.landscape;
       document.body.style.overflow = '';
+      if (hideTimerRef.current) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
     };
-  }, [landscapeActive]);
+  }, [landscapeActive, scheduleAutoHide]);
 
-  // Cleanup orientation lock on unmount
+  // Cleanup orientation lock & timers on unmount
   useEffect(() => {
     return () => {
       onLandscapeChangeRef.current?.(false);
+      if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       try {
         window.screen?.orientation?.unlock?.();
       } catch {
@@ -208,7 +276,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     };
   }, []);
 
-  // Initialize YouTube IFrame Player API
+  // Initialize YouTube IFrame Player API with clean YouTube-controlled UI (controls: 0 so gestures work reliably)
   useEffect(() => {
     let active = true;
     setEmbedUnavailable(false);
@@ -235,7 +303,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           playsinline: 1,
           rel: 0,
           modestbranding: 1,
-          controls: 1,
+          controls: 0,
+          iv_load_policy: 3,
+          disablekb: 1,
           fs: 0,
           start: Math.floor(initialStartSeconds),
         },
@@ -306,7 +376,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           await el.requestFullscreen();
         }
       } catch {
-        // WebView / iOS / automated browser fallback handles via CSS rotation
+        // Fallback CSS rotation covers Android WebView / automated browser
       }
 
       try {
@@ -342,6 +412,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     const next = reduceLockToggle(landscapeState);
     setLandscapeState(next);
     void tryNativeOrientationLock(isLandscapeActive(next));
+    revealControlsTemporarily();
   };
 
   const handleExitFullscreen = () => {
@@ -371,6 +442,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     } else {
       setIsPlaying((prev) => !prev);
     }
+    if (landscapeActive) revealControlsTemporarily();
   };
 
   const handleSeekBy = (delta: number) => {
@@ -381,6 +453,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       p.seekTo(nextTime, true);
     }
     onProgressRef.current?.(nextTime, duration);
+    if (landscapeActive) revealControlsTemporarily();
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -391,10 +464,10 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       p.seekTo(nextTime, true);
     }
     onProgressRef.current?.(nextTime, duration);
+    if (landscapeActive) revealControlsTemporarily();
   };
 
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const nextVol = Number(e.target.value);
+  const applyVolumeValue = (nextVol: number) => {
     setVolume(nextVol);
     setMuted(nextVol === 0);
     const p = playerRef.current;
@@ -406,6 +479,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         p.setVolume(nextVol);
       }
     }
+  };
+
+  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    applyVolumeValue(Number(e.target.value));
+    if (landscapeActive) revealControlsTemporarily();
   };
 
   const handleToggleMute = () => {
@@ -420,6 +498,123 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         p.setVolume?.(volume > 0 ? volume : 80);
       }
     }
+    if (landscapeActive) revealControlsTemporarily();
+  };
+
+  // VidMate / YouTube Landscape Gesture Handlers
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!landscapeActive) return;
+    const rectEl = wrapperRef.current?.getBoundingClientRect();
+    if (!rectEl) return;
+
+    const mapped = mapPointerToStageCoords({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: {
+        left: rectEl.left,
+        top: rectEl.top,
+        width: rectEl.width,
+        height: rectEl.height,
+      },
+      cssRotated: cssRotateActive,
+    });
+
+    const stageH = cssRotateActive ? rectEl.width : rectEl.height;
+
+    pointerGestureRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      side: mapped.side,
+      startBrightness: brightness,
+      startVolume: muted ? 0 : volume,
+      stageHeight: Math.max(200, stageH),
+      moved: false,
+    };
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore unsupported capture
+    }
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const gesture = pointerGestureRef.current;
+    if (!landscapeActive || !gesture || gesture.pointerId !== e.pointerId) return;
+
+    const swipeUpPx = computeVerticalSwipeUpDelta({
+      deltaClientX: e.clientX - gesture.startClientX,
+      deltaClientY: e.clientY - gesture.startClientY,
+      cssRotated: cssRotateActive,
+    });
+
+    if (!gesture.moved && Math.abs(swipeUpPx) < 12) return;
+    gesture.moved = true;
+
+    const result = applyVerticalSwipeGesture({
+      side: gesture.side,
+      swipeUpPixels: swipeUpPx,
+      startBrightness: gesture.startBrightness,
+      startVolume: gesture.startVolume,
+      stageHeight: gesture.stageHeight,
+    });
+
+    if (result.target === 'brightness') {
+      setBrightness(result.nextBrightness);
+      setGestureHud({ kind: 'brightness', value: result.nextBrightness });
+    } else {
+      applyVolumeValue(result.nextVolume);
+      setGestureHud({ kind: 'volume', value: result.nextVolume });
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const gesture = pointerGestureRef.current;
+    pointerGestureRef.current = null;
+    if (!landscapeActive || !gesture || gesture.pointerId !== e.pointerId) return;
+
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    if (gesture.moved) {
+      window.setTimeout(() => setGestureHud(null), 900);
+      return;
+    }
+
+    // Single tap vs Double tap detection
+    const now = Date.now();
+    const prevTap = lastTapRef.current;
+    if (prevTap && prevTap.side === gesture.side && now - prevTap.time < 280) {
+      lastTapRef.current = null;
+      if (tapTimerRef.current) {
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      const delta = evaluateDoubleTapSeek(gesture.side);
+      handleSeekBy(delta);
+      setDoubleTapFeedback({ side: gesture.side, delta });
+      window.setTimeout(() => setDoubleTapFeedback(null), 750);
+      return;
+    }
+
+    lastTapRef.current = { time: now, side: gesture.side };
+    if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = window.setTimeout(() => {
+      setControlsVisible((visible) => {
+        const next = !visible;
+        if (next) {
+          scheduleAutoHide();
+        } else if (hideTimerRef.current) {
+          window.clearTimeout(hideTimerRef.current);
+          hideTimerRef.current = null;
+        }
+        return next;
+      });
+    }, 240);
   };
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
@@ -430,14 +625,13 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const coverVideoWidth = Math.max(landscapeWidth, landscapeHeight * (16 / 9));
   const coverVideoHeight = Math.max(landscapeHeight, landscapeWidth * (9 / 16));
 
-  // Unified single-tree return so rotating between portrait and landscape NEVER unmounts the YouTube iframe
   return (
     <div
       ref={wrapperRef}
       data-testid={landscapeActive ? 'landscape-player-root' : 'portrait-player-root'}
       data-css-rotated={landscapeActive && cssRotateActive ? 'true' : 'false'}
       data-rotation-locked={landscapeState.rotationLocked ? 'true' : 'false'}
-      onClick={landscapeActive ? () => setControlsVisible((v) => !v) : undefined}
+      data-controls-visible={controlsVisible ? 'true' : 'false'}
       style={
         landscapeActive
           ? {
@@ -457,8 +651,10 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     >
       {/* Inner Stage: Portrait 16:9 OR Landscape Full-Bleed (rotates 90deg if device stayed portrait) */}
       <div
-        style={
-          landscapeActive && cssRotateActive
+        ref={stageRef}
+        style={{
+          filter: `brightness(${brightness}%)`,
+          ...(landscapeActive && cssRotateActive
             ? {
                 position: 'absolute',
                 top: '50%',
@@ -467,8 +663,8 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                 height: `${viewport.width}px`,
                 transform: 'translate(-50%, -50%) rotate(90deg)',
               }
-            : undefined
-        }
+            : {}),
+        }}
         className={
           landscapeActive
             ? cssRotateActive
@@ -513,8 +709,92 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           />
         </div>
 
+        {/* Portrait tap-to-play/pause invisible shield so custom controls below manage playback cleanly */}
+        {!landscapeActive && (
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            aria-label={isPlaying ? 'Pause video' : 'Play video'}
+            className="absolute inset-0 z-[15] bg-transparent cursor-pointer"
+          />
+        )}
+
+        {/* Landscape Gesture Capture Overlay (Swipe Left=Brightness, Right=Volume, Double-tap -10/+10, Tap=Toggle Controls) */}
+        {landscapeActive && (
+          <div
+            data-testid="landscape-gesture-layer"
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handleStagePointerUp}
+            onPointerCancel={() => {
+              pointerGestureRef.current = null;
+              setGestureHud(null);
+            }}
+            className="absolute inset-0 z-20 touch-none select-none bg-transparent"
+          />
+        )}
+
+        {/* Landscape Swipe Brightness / Volume HUD */}
+        {landscapeActive && gestureHud && (
+          <div
+            role="status"
+            data-testid="gesture-hud"
+            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 px-4 py-3 rounded-2xl bg-black/80 border border-white/20 backdrop-blur-md flex items-center gap-3 pointer-events-none"
+          >
+            {gestureHud.kind === 'brightness' ? (
+              <Sun className="w-5 h-5 text-amber-400 shrink-0" />
+            ) : gestureHud.value === 0 ? (
+              <VolumeX className="w-5 h-5 text-[#E50914] shrink-0" />
+            ) : (
+              <Volume2 className="w-5 h-5 text-white shrink-0" />
+            )}
+            <div className="w-28 space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-bold text-white">
+                <span>
+                  {gestureHud.kind === 'brightness' ? 'Brightness' : 'Volume'}
+                </span>
+                <span className="tabular-nums">{gestureHud.value}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
+                <div
+                  className="h-full bg-[#E50914] transition-all"
+                  style={{
+                    width: `${
+                      gestureHud.kind === 'brightness'
+                        ? Math.min(100, Math.max(0, ((gestureHud.value - 30) / 100) * 100))
+                        : gestureHud.value
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Double-Tap Seek Feedback (-10s Left / +10s Right) */}
+        {landscapeActive && doubleTapFeedback && (
+          <div
+            data-testid="double-tap-feedback"
+            className={`absolute top-1/2 -translate-y-1/2 z-30 px-4 py-2.5 rounded-full bg-black/75 border border-white/20 text-white text-sm font-bold flex items-center gap-1.5 pointer-events-none ${
+              doubleTapFeedback.side === 'left' ? 'left-10' : 'right-10'
+            }`}
+          >
+            {doubleTapFeedback.delta === -10 ? (
+              <>
+                <RotateCcw className="w-4 h-4" />
+                <span>-10s</span>
+              </>
+            ) : (
+              <>
+                <span>+10s</span>
+                <RotateCw className="w-4 h-4" />
+              </>
+            )}
+          </div>
+        )}
+
         {embedUnavailable && (
-          <div className="absolute inset-0 z-20 bg-neutral-950/95 flex flex-col items-center justify-center p-4 text-center">
+          <div className="absolute inset-0 z-10 pointer-events-none bg-neutral-950/95 flex flex-col items-center justify-center p-4 text-center">
             <p className="text-sm font-semibold text-white">
               YouTube playback unavailable for this video ID
             </p>
@@ -522,10 +802,15 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
-        {/* Landscape Top Action Controls: Lock Rotation, Rotate, Exit Fullscreen */}
+        {/* Landscape Top Action Controls: Lock Rotation, Rotate, Exit Fullscreen (Auto-hides after 3s) */}
         {landscapeActive && controlsVisible && (
           <div
-            onClick={(e) => e.stopPropagation()}
+            data-testid="landscape-controls-overlay"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              scheduleAutoHide();
+            }}
             className="absolute top-0 inset-x-0 z-30 p-3 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent"
           >
             <div className="flex items-center gap-2">
@@ -575,10 +860,14 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
-        {/* Landscape Bottom Controls: Timeline, Play/Pause, +/-10s, Volume Slider, Fullscreen Exit */}
+        {/* Landscape Bottom Controls: Timeline, Play/Pause, +/-10s, Volume Slider, Fullscreen Exit (Auto-hides after 3s) */}
         {landscapeActive && controlsVisible && (
           <div
-            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              scheduleAutoHide();
+            }}
             className="absolute bottom-0 inset-x-0 z-30 px-4 pt-6 pb-3 bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-2.5"
           >
             {/* Timeline Slider */}
@@ -640,7 +929,6 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                 </button>
               </div>
 
-              {/* Volume Slider + Full screen exit */}
               <div className="flex items-center gap-2 min-w-[110px] max-w-[180px] flex-1 justify-end">
                 <button
                   type="button"
@@ -677,7 +965,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         )}
       </div>
 
-      {/* Portrait Controls sit BELOW the YouTube iframe (hidden in landscape mode) */}
+      {/* Portrait Controls BELOW the YouTube iframe (hidden in landscape mode) */}
       {!landscapeActive && (
         <div className="px-4 py-3 bg-[#0A0A0A] border-b border-white/10">
           <div className="flex items-center gap-2 mb-2">

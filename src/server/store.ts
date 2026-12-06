@@ -3,38 +3,33 @@ import path from 'path';
 import type {
   AdConfig,
   AdminStats,
+  AdminTrailer,
   ChannelRecord,
-  ChatBlockRecord,
-  ChatMessage,
-  ChatReportRecord,
-  ChatThreadMeta,
-  FollowRelation,
+  FeedbackEntry,
   LocalAd,
   MovieItem,
-  PrivateNotification,
-  ReelItem,
+  MovieRequestEntry,
   SeriesItem,
-  UserAccount,
+  SubscriptionRecord,
+  TitleComment,
+  TitleLikeRecord,
 } from '../types/streamwilly';
 import { DEFAULT_AD_CONFIG } from '../utils/adsEngine';
 
 export interface PersistentStore {
-  adminPasswordHash: string | null;
   movies: MovieItem[];
   series: SeriesItem[];
+  trailers: AdminTrailer[];
   localAds: LocalAd[];
   channels: ChannelRecord[];
   adConfig: AdConfig;
-  users: UserAccount[];
-  follows: FollowRelation[];
-  reels: ReelItem[];
-  notifications: PrivateNotification[];
-  chatMessages: ChatMessage[];
-  chatBlocks: ChatBlockRecord[];
-  chatReports: ChatReportRecord[];
-  chatThreadMeta: ChatThreadMeta[];
+  comments: TitleComment[];
+  likes: TitleLikeRecord[];
+  subscriptions: SubscriptionRecord[];
+  feedback: FeedbackEntry[];
+  requests: MovieRequestEntry[];
   stats: {
-    totalUsers: number;
+    baseSubscribers: number;
     baseViews: number;
   };
 }
@@ -49,192 +44,10 @@ const IMG_NOLLYWOOD = '/src/assets/images/poster_nollywood_drama_1796499197675.j
 const IMG_BOLLYWOOD = '/src/assets/images/poster_bollywood_action_1796499197998.jpg';
 const IMG_KENYAN = '/src/assets/images/poster_kenyan_thriller_1796499198424.jpg';
 
-const DEFAULT_CAST = [
-  { name: 'Jake Morrison', role: 'Lead Operative', initials: 'JM' },
-  { name: 'Elena Ríos', role: 'Cyber Analyst', initials: 'ER' },
-  { name: 'Marcus Lee', role: 'Field Commander', initials: 'ML' },
-  { name: 'Victor Kane', role: 'Director', initials: 'VK' },
-];
-
-function createSeedSocialData() {
+function createSeedStore(): PersistentStore {
   const now = Date.now();
   const minAgo = (m: number) => new Date(now - m * 60_000).toISOString();
 
-  const users: UserAccount[] = [
-    {
-      id: 'usr-john',
-      username: 'john',
-      displayName: 'John Kamau',
-      avatarUrl: IMG_KENYAN,
-      bio: 'Kenyan action filmmaker & stunt choreographer.',
-      online: true,
-      lastActiveAt: minAgo(1),
-      allowMutualChats: true,
-      showOnlineStatus: true,
-      readReceipts: true,
-      createdAt: minAgo(4000),
-    },
-    {
-      id: 'usr-mary',
-      username: 'mary',
-      displayName: 'Mary Okonkwo',
-      avatarUrl: IMG_NOLLYWOOD,
-      bio: 'Nollywood behind-the-scenes director & host.',
-      online: true,
-      lastActiveAt: minAgo(2),
-      allowMutualChats: true,
-      showOnlineStatus: true,
-      readReceipts: true,
-      createdAt: minAgo(3500),
-    },
-    {
-      id: 'usr-kevin',
-      username: 'kevin',
-      displayName: 'Kevin Sharma',
-      avatarUrl: IMG_BOLLYWOOD,
-      bio: 'Bollywood action editing & cinema breakdowns.',
-      online: false,
-      lastActiveAt: minAgo(5),
-      allowMutualChats: true,
-      showOnlineStatus: true,
-      readReceipts: true,
-      createdAt: minAgo(3000),
-    },
-    {
-      id: 'usr-amina',
-      username: 'amina',
-      displayName: 'Amina Hassan',
-      avatarUrl: IMG_HERO,
-      bio: 'Independent thriller cinematographer.',
-      online: true,
-      lastActiveAt: minAgo(1),
-      allowMutualChats: true,
-      showOnlineStatus: true,
-      readReceipts: true,
-      createdAt: minAgo(2500),
-    },
-  ];
-
-  const follows: FollowRelation[] = [
-    { followerId: 'usr-john', followingId: 'usr-mary', createdAt: minAgo(200) },
-    { followerId: 'usr-mary', followingId: 'usr-john', createdAt: minAgo(190) },
-  ];
-
-  const reels: ReelItem[] = [
-    {
-      id: 'reel-nairobi-stunt',
-      authorId: 'usr-john',
-      authorUsername: 'john',
-      authorAvatarUrl: IMG_KENYAN,
-      title: 'Behind the Scenes: Nairobi Rooftop Chase',
-      description: 'Full 4-minute breakdown of our practical wire rig stunt across Westlands.',
-      caption: 'Practical rooftop stunt rehearsal in Nairobi! Watch till the jump.',
-      hashtags: ['#NairobiNights', '#KenyanCinema', '#Stunts'],
-      videoUrl: 'animated://nairobi-stunt',
-      posterUrl: IMG_KENYAN,
-      durationSeconds: 272, // 4:32 -> triggers "Long Reel - 5 Min Max"
-      likes: ['usr-mary', 'usr-amina'],
-      comments: [
-        {
-          id: 'cmt-1',
-          reelId: 'reel-nairobi-stunt',
-          userId: 'usr-mary',
-          username: 'mary',
-          avatarUrl: IMG_NOLLYWOOD,
-          text: 'That practical harness work is unreal! No CGI needed.',
-          createdAt: minAgo(18),
-          replies: [
-            {
-              id: 'rep-1',
-              commentId: 'cmt-1',
-              userId: 'usr-john',
-              username: 'john',
-              avatarUrl: IMG_KENYAN,
-              text: 'Appreciate you Mary! Took 14 takes to nail the landing.',
-              createdAt: minAgo(14),
-            },
-          ],
-        },
-      ],
-      reports: [],
-      autoHidden: false,
-      createdAt: minAgo(45),
-      compressed: true,
-    },
-    {
-      id: 'reel-lagos-monologue',
-      authorId: 'usr-mary',
-      authorUsername: 'mary',
-      authorAvatarUrl: IMG_NOLLYWOOD,
-      title: 'One-Take Rain Scene on Set in Lagos',
-      description: 'Uninterrupted dramatic sequence filmed on Victoria Island.',
-      caption: 'Lighting a rainy night showdown in one continuous take.',
-      hashtags: ['#Nollywood', '#Cinematography', '#LagosRun'],
-      videoUrl: 'animated://lagos-scene',
-      posterUrl: IMG_NOLLYWOOD,
-      durationSeconds: 42,
-      likes: ['usr-john', 'usr-kevin'],
-      comments: [
-        {
-          id: 'cmt-2',
-          reelId: 'reel-lagos-monologue',
-          userId: 'usr-kevin',
-          username: 'kevin',
-          avatarUrl: IMG_BOLLYWOOD,
-          text: 'Look at the color grading on those streetlamps!',
-          createdAt: minAgo(12),
-          replies: [],
-        },
-      ],
-      reports: [],
-      autoHidden: false,
-      createdAt: minAgo(90),
-      compressed: true,
-    },
-    {
-      id: 'reel-mumbai-score',
-      authorId: 'usr-kevin',
-      authorUsername: 'kevin',
-      authorAvatarUrl: IMG_BOLLYWOOD,
-      title: 'Building the Dhamaka Action Score Live',
-      description: 'Layering dhol percussion and orchestral brass for the finale sequence.',
-      caption: 'Wait for the percussion drop at 1:15 in this score session.',
-      hashtags: ['#Bollywood', '#FilmScore', '#Dhamaka'],
-      videoUrl: 'animated://mumbai-score',
-      posterUrl: IMG_BOLLYWOOD,
-      durationSeconds: 185, // 3:05 -> triggers "Long Reel - 5 Min Max"
-      likes: ['usr-john'],
-      comments: [],
-      reports: [],
-      autoHidden: false,
-      createdAt: minAgo(120),
-      compressed: true,
-    },
-    {
-      id: 'reel-hollywood-nightops',
-      authorId: 'usr-amina',
-      authorUsername: 'amina',
-      authorAvatarUrl: IMG_HERO,
-      title: 'Tactical Night Vision Lens Test',
-      description: 'Testing anamorphic prime lenses under sodium streetlights.',
-      caption: 'Which flare profile fits Black Ops Rising better?',
-      hashtags: ['#HollywoodAction', '#Filmmaking', '#NightOps'],
-      videoUrl: 'animated://night-ops',
-      posterUrl: IMG_HERO,
-      durationSeconds: 54,
-      likes: ['usr-mary'],
-      comments: [],
-      reports: [],
-      autoHidden: false,
-      createdAt: minAgo(180),
-      compressed: true,
-    },
-  ];
-
-  return { users, follows, reels };
-}
-
-function createSeedStore(): PersistentStore {
   const movies: MovieItem[] = [
     {
       id: 'mov-extraction-3',
@@ -251,13 +64,13 @@ function createSeedStore(): PersistentStore {
         'Tasked with rescuing a high-value informant inside an impenetrable syndicate compound, an elite extraction specialist faces impossible odds across hostile territory.',
       posterUrl: IMG_HOLLYWOOD,
       backdropUrl: IMG_HERO,
-      channelTitle: 'CinemaHub',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 842100,
       uploadedAt: '2h ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-black-ops-rising',
@@ -274,13 +87,13 @@ function createSeedStore(): PersistentStore {
         'An elite covert operative races against time to stop a terrorist network from detonating a series of cyber-weapons across the city.',
       posterUrl: IMG_HERO,
       backdropUrl: IMG_HERO,
-      channelTitle: 'ThrillerTV',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 618900,
       uploadedAt: '5h ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-neon-heist',
@@ -297,13 +110,13 @@ function createSeedStore(): PersistentStore {
         'Four master thieves target an automated megacorporation vault during a citywide grid blackout.',
       posterUrl: IMG_HOLLYWOOD,
       backdropUrl: IMG_NIGHTBOUND,
-      channelTitle: 'ActionVault',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 492300,
       uploadedAt: '1 day ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-shadow-protocol',
@@ -320,13 +133,13 @@ function createSeedStore(): PersistentStore {
         'Disavowed after a covert operation in Prague goes rogue, an intelligence officer uncovers a mole inside his own agency.',
       posterUrl: IMG_NIGHTBOUND,
       backdropUrl: IMG_NIGHTBOUND,
-      channelTitle: 'CinemaHub',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 389400,
       uploadedAt: '1 day ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-the-heist',
@@ -343,13 +156,13 @@ function createSeedStore(): PersistentStore {
         'A retired safecracker is pulled back for one final armored convoy job on Manhattan bridges.',
       posterUrl: IMG_HOLLYWOOD,
       backdropUrl: IMG_HERO,
-      channelTitle: 'CrimeCinema',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: false,
       trending: true,
       views: 274100,
       uploadedAt: '2 days ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-blade-rush',
@@ -366,13 +179,13 @@ function createSeedStore(): PersistentStore {
         'An underground courier carrying encrypted biometric keys must survive an overnight bounty hunt.',
       posterUrl: IMG_HERO,
       backdropUrl: IMG_HERO,
-      channelTitle: 'ActionVault',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: false,
       trending: true,
       views: 245000,
       uploadedAt: '2 days ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-lagos-run',
@@ -389,13 +202,13 @@ function createSeedStore(): PersistentStore {
         'Across the Third Mainland Bridge and Victoria Island, a determined detective races to clear his brother’s name before midnight.',
       posterUrl: IMG_NOLLYWOOD,
       backdropUrl: IMG_NOLLYWOOD,
-      channelTitle: 'NollyPrime',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 412000,
       uploadedAt: '1 day ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-the-covenant',
@@ -412,13 +225,13 @@ function createSeedStore(): PersistentStore {
         'A powerful Lagos shipping dynasty fractures when a long-buried succession pact surfaces.',
       posterUrl: IMG_NOLLYWOOD,
       backdropUrl: IMG_NOLLYWOOD,
-      channelTitle: 'NollyPrime',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: false,
       trending: false,
       views: 319000,
       uploadedAt: '2 days ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-dhamaka',
@@ -435,13 +248,13 @@ function createSeedStore(): PersistentStore {
         'During Diwali night in Mumbai, a fearless undercover officer races to defuse a coordinated conspiracy.',
       posterUrl: IMG_BOLLYWOOD,
       backdropUrl: IMG_BOLLYWOOD,
-      channelTitle: 'BollywoodCinema',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 521000,
       uploadedAt: '1 day ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-mumbai-nights',
@@ -458,13 +271,13 @@ function createSeedStore(): PersistentStore {
         'Monsoon rains wash over a high-stakes financial heist linking Colaba brokers to offshore syndicates.',
       posterUrl: IMG_BOLLYWOOD,
       backdropUrl: IMG_BOLLYWOOD,
-      channelTitle: 'DesiFlix',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: false,
       trending: false,
       views: 215000,
       uploadedAt: '4 days ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-savannah-code',
@@ -481,13 +294,13 @@ function createSeedStore(): PersistentStore {
         'A wildlife telemetry engineer discovers an encrypted satellite relay hidden across the Rift Valley.',
       posterUrl: IMG_KENYAN,
       backdropUrl: IMG_KENYAN,
-      channelTitle: 'KenyaCinema',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: true,
       trending: true,
       views: 342000,
       uploadedAt: '12h ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
     {
       id: 'mov-nairobi-nights',
@@ -504,13 +317,13 @@ function createSeedStore(): PersistentStore {
         'From Westlands rooftops to Industrial Area warehouses, an investigative journalist tracks a vanished whistleblower.',
       posterUrl: IMG_KENYAN,
       backdropUrl: IMG_KENYAN,
-      channelTitle: 'KenyaCinema',
+      channelTitle: 'StreamWilly',
       approved: true,
       frontPage: false,
       trending: true,
       views: 298000,
       uploadedAt: '2 days ago',
-      cast: DEFAULT_CAST,
+      cast: [],
     },
   ];
 
@@ -529,6 +342,8 @@ function createSeedStore(): PersistentStore {
       backdropUrl: IMG_NIGHTBOUND,
       approved: true,
       frontPage: true,
+      views: 518400,
+      cast: [],
       seasons: [
         {
           seasonNumber: 1,
@@ -591,6 +406,115 @@ function createSeedStore(): PersistentStore {
         },
       ],
     },
+    {
+      id: 'ser-nairobi-unit',
+      title: 'NAIROBI SPECIAL UNIT',
+      year: 2025,
+      rating: 8.3,
+      maturityRating: '16+',
+      genres: ['Action', 'Crime'],
+      category: 'Kenyan Movies',
+      description:
+        'An elite cross-border response squad pursues cyber-smuggling syndicates across East Africa.',
+      posterUrl: IMG_KENYAN,
+      backdropUrl: IMG_KENYAN,
+      approved: true,
+      frontPage: true,
+      views: 264000,
+      cast: [],
+      seasons: [
+        {
+          seasonNumber: 1,
+          episodes: [
+            {
+              id: 'nsu-s1-e1',
+              episodeNumber: 1,
+              title: 'Kilindini Pier',
+              youtubeId: 'YE7VzlLtp-4',
+              durationSeconds: 2700,
+              durationLabel: '45m',
+              description:
+                'A missing cargo manifest triggers a dawn raid along Mombasa harbor.',
+              thumbnailUrl: IMG_KENYAN,
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const trailers: AdminTrailer[] = [
+    {
+      id: 'trl-dune-two',
+      title: 'Dune: Part Two — Official Trailer',
+      youtubeId: 'Way9Dexny3w',
+      category: 'Hollywood Action',
+      year: 2024,
+      description:
+        'Paul Atreides unites with Chani and the Fremen while seeking revenge against those who destroyed his family.',
+      posterUrl: IMG_HERO,
+      createdAt: minAgo(30),
+    },
+    {
+      id: 'trl-nairobi-dawn',
+      title: 'Nairobi Dawn — Official Trailer',
+      youtubeId: 'aqz-KE-bpKQ',
+      category: 'Kenyan Movies',
+      year: 2025,
+      description:
+        'A Rift Valley rescue pilot braves storm crosswinds to deliver critical medical supplies.',
+      posterUrl: IMG_KENYAN,
+      createdAt: minAgo(90),
+    },
+    {
+      id: 'trl-lagos-syndicate',
+      title: 'Lagos Syndicate — Official Trailer',
+      youtubeId: 'YE7VzlLtp-4',
+      category: 'Nollywood',
+      year: 2025,
+      description:
+        'Inside Victoria Island’s highest-stakes corporate conspiracy, one prosecutor refuses to back down.',
+      posterUrl: IMG_NOLLYWOOD,
+      createdAt: minAgo(180),
+    },
+  ];
+
+  const comments: TitleComment[] = [
+    {
+      id: 'cmt-seed-1',
+      targetId: 'mov-extraction-3',
+      targetType: 'movie',
+      userId: 'seed-viewer-1',
+      authorName: 'Brian K.',
+      text: 'Crystal clear HD playback and intense action from start to finish!',
+      createdAt: minAgo(25),
+    },
+    {
+      id: 'cmt-seed-2',
+      targetId: 'ser-nightbound',
+      targetType: 'series',
+      userId: 'seed-viewer-2',
+      authorName: 'Amina M.',
+      text: 'Season 1 Episode 2 had me hooked. Waiting for more Kenyan & Thriller drops!',
+      createdAt: minAgo(12),
+    },
+  ];
+
+  const likes: TitleLikeRecord[] = [
+    {
+      id: 'like-seed-1',
+      targetId: 'mov-extraction-3',
+      targetType: 'movie',
+      userId: 'seed-viewer-1',
+      createdAt: minAgo(24),
+    },
+    {
+      id: 'like-seed-2',
+      targetId: 'ser-nightbound',
+      targetType: 'series',
+      userId: 'seed-viewer-2',
+      createdAt: minAgo(10),
+    },
   ];
 
   const channels: ChannelRecord[] = [
@@ -603,25 +527,20 @@ function createSeedStore(): PersistentStore {
     },
   ];
 
-  const social = createSeedSocialData();
-
   return {
-    adminPasswordHash: null,
     movies,
     series,
+    trailers,
     localAds: [],
     channels,
     adConfig: { ...DEFAULT_AD_CONFIG },
-    users: social.users,
-    follows: social.follows,
-    reels: social.reels,
-    notifications: [],
-    chatMessages: [],
-    chatBlocks: [],
-    chatReports: [],
-    chatThreadMeta: [],
+    comments,
+    likes,
+    subscriptions: [],
+    feedback: [],
+    requests: [],
     stats: {
-      totalUsers: 56392,
+      baseSubscribers: 1240,
       baseViews: 4200000,
     },
   };
@@ -641,20 +560,30 @@ export function loadStore(): PersistentStore {
     const parsed = JSON.parse(raw) as Partial<PersistentStore>;
     const seeded = createSeedStore();
     return {
-      adminPasswordHash: parsed.adminPasswordHash ?? null,
-      movies: Array.isArray(parsed.movies) && parsed.movies.length > 0 ? parsed.movies : seeded.movies,
-      series: Array.isArray(parsed.series) && parsed.series.length > 0 ? parsed.series : seeded.series,
+      movies:
+        Array.isArray(parsed.movies) && parsed.movies.length > 0
+          ? parsed.movies
+          : seeded.movies,
+      series:
+        Array.isArray(parsed.series) && parsed.series.length > 0
+          ? parsed.series.map((s) => ({
+              ...s,
+              views: typeof s.views === 'number' ? s.views : 120000,
+              cast: Array.isArray(s.cast) ? s.cast : [],
+            }))
+          : seeded.series,
+      trailers:
+        Array.isArray(parsed.trailers) && parsed.trailers.length > 0
+          ? parsed.trailers
+          : seeded.trailers,
       localAds: Array.isArray(parsed.localAds) ? parsed.localAds : [],
       channels: Array.isArray(parsed.channels) ? parsed.channels : seeded.channels,
       adConfig: parsed.adConfig || { ...DEFAULT_AD_CONFIG },
-      users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : seeded.users,
-      follows: Array.isArray(parsed.follows) ? parsed.follows : seeded.follows,
-      reels: Array.isArray(parsed.reels) && parsed.reels.length > 0 ? parsed.reels : seeded.reels,
-      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-      chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
-      chatBlocks: Array.isArray(parsed.chatBlocks) ? parsed.chatBlocks : [],
-      chatReports: Array.isArray(parsed.chatReports) ? parsed.chatReports : [],
-      chatThreadMeta: Array.isArray(parsed.chatThreadMeta) ? parsed.chatThreadMeta : [],
+      comments: Array.isArray(parsed.comments) ? parsed.comments : seeded.comments,
+      likes: Array.isArray(parsed.likes) ? parsed.likes : seeded.likes,
+      subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
+      feedback: Array.isArray(parsed.feedback) ? parsed.feedback : [],
+      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
       stats: parsed.stats || seeded.stats,
     };
   } catch {
@@ -673,18 +602,16 @@ export function saveStore(store: PersistentStore): void {
 
 export function computeAdminStats(store: PersistentStore): AdminStats {
   const movieViews = store.movies.reduce((sum, m) => sum + (m.views || 0), 0);
-  const reportedReelsCount = store.reels.filter(
-    (r) => r.reports.length > 0 || r.autoHidden
-  ).length;
+  const seriesViews = store.series.reduce((sum, s) => sum + (s.views || 0), 0);
   return {
     totalMovies: store.movies.length,
     totalSeries: store.series.length,
-    totalUsers: store.stats.totalUsers + Math.max(0, store.users.length - 4),
-    totalViews: store.stats.baseViews + movieViews,
-    totalReels: store.reels.length,
-    reportedReelsCount,
+    totalTrailers: store.trailers.length,
+    totalViews: store.stats.baseViews + movieViews + seriesViews,
+    totalRequests: store.requests.length,
+    totalFeedback: store.feedback.length,
+    subscribersCount: store.stats.baseSubscribers + store.subscriptions.length,
     weeklyMoviesDelta: 24,
-    weeklyUsersDelta: 982,
     weeklyViewsDelta: 312000,
   };
 }

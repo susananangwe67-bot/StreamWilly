@@ -6,61 +6,35 @@ import {
   Eye,
   FileArchive,
   Film,
-  Flag,
+  Inbox,
   KeyRound,
   Layers,
   Lock,
   LogOut,
   Megaphone,
+  MessageSquare,
   Plus,
-  RotateCcw,
-  Settings,
+  Send,
   ShieldAlert,
   Trash2,
   Upload,
-  Users,
   Video,
   Youtube,
 } from 'lucide-react';
 import type {
   AdConfig,
   AdminStats,
+  AdminTrailer,
   CategoryKey,
   ChannelRecord,
+  FeedbackEntry,
   LocalAd,
   MovieItem,
-  ReelItem,
+  MovieRequestEntry,
   SeriesItem,
 } from '../types/streamwilly';
 
-type AdminTab = 'dashboard' | 'movies' | 'series' | 'reels' | 'ads' | 'settings';
-
-const ADMIN_SESSION_KEY = 'streamwilly_admin_session_v1';
-
-interface StoredAdminSession {
-  token: string;
-  expiresAt: number;
-}
-
-function readStoredAdminToken(): string | null {
-  try {
-    const raw = localStorage.getItem(ADMIN_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredAdminSession;
-    if (
-      parsed &&
-      typeof parsed.token === 'string' &&
-      typeof parsed.expiresAt === 'number' &&
-      parsed.expiresAt > Date.now()
-    ) {
-      return parsed.token;
-    }
-    localStorage.removeItem(ADMIN_SESSION_KEY);
-    return null;
-  } catch {
-    return null;
-  }
-}
+type AdminTab = 'dashboard' | 'movies' | 'series' | 'trailers' | 'requests' | 'ads';
 
 interface AdminViewProps {
   onExitAdmin: () => void;
@@ -75,12 +49,8 @@ const CATEGORIES: Exclude<CategoryKey, 'All'>[] = [
 ];
 
 function formatCompactViews(views: number): string {
-  if (views >= 1_000_000) {
-    return `${(views / 1_000_000).toFixed(1)}M`;
-  }
-  if (views >= 1_000) {
-    return `${Math.round(views / 1_000)}k`;
-  }
+  if (views >= 1_000_000) return `${(views / 1_000_000).toFixed(1)}M`;
+  if (views >= 1_000) return `${Math.round(views / 1_000)}k`;
   return String(views);
 }
 
@@ -88,7 +58,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onExitAdmin,
   onCatalogMutated,
 }) => {
-  const [token, setToken] = useState<string | null>(() => readStoredAdminToken());
+  // Server-backed HttpOnly cookie session + optional memory Bearer token
+  const [authenticated, setAuthenticated] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [memoryToken, setMemoryToken] = useState<string | null>(null);
+
   const [passwordInput, setPasswordInput] = useState('');
   const [secretInput, setSecretInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
@@ -98,46 +72,54 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [series, setSeries] = useState<SeriesItem[]>([]);
-  const [reels, setReels] = useState<ReelItem[]>([]);
+  const [trailers, setTrailers] = useState<AdminTrailer[]>([]);
+  const [requests, setRequests] = useState<MovieRequestEntry[]>([]);
+  const [feedback, setFeedback] = useState<FeedbackEntry[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
   const [localAds, setLocalAds] = useState<LocalAd[]>([]);
   const [adConfig, setAdConfig] = useState<AdConfig | null>(null);
   const [ytConfigured, setYtConfigured] = useState(false);
+  const [tmdbConfigured, setTmdbConfigured] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Channel import state
+  // Channel import
   const [channelInput, setChannelInput] = useState('');
   const [channelCategory, setChannelCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [importingChannel, setImportingChannel] = useState(false);
 
-  // Add movie state
+  // Simplified Add Movie (Title + YouTube Link only required; TMDB auto-fetches cast)
   const [movieTitle, setMovieTitle] = useState('');
   const [movieYtUrl, setMovieYtUrl] = useState('');
-  const [movieDurationMins, setMovieDurationMins] = useState('95');
   const [movieCategory, setMovieCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
-  const [movieYear, setMovieYear] = useState('2024');
-  const [movieDesc, setMovieDesc] = useState('');
+  const [addingMovie, setAddingMovie] = useState(false);
 
-  // Series & Episode state
+  // Simplified Create Series (Title + YouTube Link; TMDB auto-fetches cast)
   const [seriesTitle, setSeriesTitle] = useState('');
+  const [seriesYtUrl, setSeriesYtUrl] = useState('');
   const [seriesCategory, setSeriesCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
-  const [seriesYear, setSeriesYear] = useState('2024');
-  const [seriesGenres, setSeriesGenres] = useState('Thriller, Drama');
-  const [seriesDesc, setSeriesDesc] = useState('');
+  const [addingSeries, setAddingSeries] = useState(false);
 
+  // Add Episode to Existing Series
   const [epSeriesId, setEpSeriesId] = useState('');
   const [epSeasonNum, setEpSeasonNum] = useState('1');
   const [epNumber, setEpNumber] = useState('1');
   const [epTitle, setEpTitle] = useState('');
   const [epYtUrl, setEpYtUrl] = useState('');
   const [epDurationMins, setEpDurationMins] = useState('45');
-  const [epDesc, setEpDesc] = useState('');
+
+  // Add Official Trailer to FunZone
+  const [trailerTitle, setTrailerTitle] = useState('');
+  const [trailerYtUrl, setTrailerYtUrl] = useState('');
+  const [trailerCategory, setTrailerCategory] =
+    useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
+  const [trailerYear, setTrailerYear] = useState('2025');
+  const [trailerDesc, setTrailerDesc] = useState('');
 
   // Local Ad state
   const [adBusiness, setAdBusiness] = useState('');
@@ -146,10 +128,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [adPosition, setAdPosition] = useState<'top_home' | 'in_feed'>('top_home');
   const [adImageData, setAdImageData] = useState('');
   const [adImageLabel, setAdImageLabel] = useState('');
-
-  // AdMob Unit IDs edit
   const [bannerIdInput, setBannerIdInput] = useState('');
   const [interstitialIdInput, setInterstitialIdInput] = useState('');
+
+  const buildAuthHeaders = useCallback(
+    (json = false): HeadersInit => {
+      const headers: Record<string, string> = {};
+      if (json) headers['Content-Type'] = 'application/json';
+      if (memoryToken) headers.Authorization = `Bearer ${memoryToken}`;
+      return headers;
+    },
+    [memoryToken]
+  );
 
   const flashSuccess = (msg: string) => {
     setErrorMessage(null);
@@ -162,47 +152,73 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setErrorMessage(msg);
   };
 
-  const handleAdminLogout = useCallback(() => {
-    localStorage.removeItem(ADMIN_SESSION_KEY);
-    setToken(null);
+  const handleAdminLogout = useCallback(async () => {
+    await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' }).catch(
+      () => {}
+    );
+    setMemoryToken(null);
+    setAuthenticated(false);
     setPasswordInput('');
     setSecretInput('');
     setAuthError(null);
   }, []);
 
-  const loadOverview = useCallback(
-    async (authToken: string) => {
-      const resp = await fetch('/api/admin/overview', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (resp.status === 401) {
-        handleAdminLogout();
-        return;
-      }
-      if (!resp.ok) return;
-      const data = await resp.json();
-      setStats(data.stats);
-      setMovies(data.movies);
-      setSeries(data.series);
-      setReels(data.reels || []);
-      setChannels(data.channels);
-      setLocalAds(data.localAds);
-      setAdConfig(data.adConfig);
-      setYtConfigured(Boolean(data.youtubeApiConfigured));
-      setBannerIdInput(data.adConfig.bannerUnitId);
-      setInterstitialIdInput(data.adConfig.interstitialUnitId);
-      if (data.series.length > 0 && !epSeriesId) {
-        setEpSeriesId(data.series[0].id);
-      }
-    },
-    [epSeriesId, handleAdminLogout]
-  );
+  const loadOverview = useCallback(async () => {
+    const resp = await fetch('/api/admin/overview', {
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+    });
+    if (resp.status === 401) {
+      setAuthenticated(false);
+      setMemoryToken(null);
+      return;
+    }
+    if (!resp.ok) return;
+    const data = await resp.json();
+    setStats(data.stats);
+    setMovies(data.movies || []);
+    setSeries(data.series || []);
+    setTrailers(data.trailers || []);
+    setRequests(data.requests || []);
+    setFeedback(data.feedback || []);
+    setChannels(data.channels || []);
+    setLocalAds(data.localAds || []);
+    setAdConfig(data.adConfig || null);
+    setYtConfigured(Boolean(data.youtubeApiConfigured));
+    setTmdbConfigured(Boolean(data.tmdbApiConfigured));
+    if (data.adConfig) {
+      setBannerIdInput(data.adConfig.bannerUnitId || '');
+      setInterstitialIdInput(data.adConfig.interstitialUnitId || '');
+    }
+    if (data.series?.length > 0 && !epSeriesId) {
+      setEpSeriesId(data.series[0].id);
+    }
+  }, [buildAuthHeaders, epSeriesId]);
 
   useEffect(() => {
-    if (token) {
-      loadOverview(token);
+    let active = true;
+    fetch('/api/admin/auth-status', { credentials: 'include' })
+      .then((r) => r.json())
+      .then((d: { authenticated?: boolean }) => {
+        if (!active) return;
+        if (d.authenticated) {
+          setAuthenticated(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setCheckingAuth(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authenticated) {
+      void loadOverview();
     }
-  }, [token, loadOverview]);
+  }, [authenticated, loadOverview]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,28 +227,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
     try {
       const resp = await fetch('/api/admin/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           password: passwordInput,
           secretValue: secretInput,
         }),
       });
-      const data = (await resp.json()) as {
-        token?: string;
-        expiresAt?: number;
-        error?: string;
-      };
+      const data = (await resp.json()) as { token?: string; error?: string };
       if (!resp.ok || !data.token) {
         setAuthError(data.error || 'Wrong Password or Secret Value');
       } else {
-        const expiresAt = data.expiresAt || Date.now() + 24 * 60 * 60 * 1000;
-        localStorage.setItem(
-          ADMIN_SESSION_KEY,
-          JSON.stringify({ token: data.token, expiresAt })
-        );
+        setMemoryToken(data.token);
         setPasswordInput('');
         setSecretInput('');
-        setToken(data.token);
+        setAuthenticated(true);
       }
     } catch {
       setAuthError('Wrong Password or Secret Value');
@@ -241,82 +250,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleDeleteReel = async (reel: ReelItem) => {
-    if (!token) return;
-    const resp = await fetch(`/api/admin/reels/${encodeURIComponent(reel.id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await resp.json();
-    if (resp.ok) {
-      setReels(data.reels || []);
-      setStats(data.stats);
-      flashSuccess(`Deleted reel "${reel.title}".`);
-      onCatalogMutated();
-    } else {
-      flashError(data.error || 'Could not delete reel.');
-    }
-  };
-
-  const handleRestoreReel = async (reel: ReelItem) => {
-    if (!token) return;
-    const resp = await fetch(
-      `/api/admin/reels/${encodeURIComponent(reel.id)}/restore`,
-      {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${token}` },
-      }
-    );
-    const data = await resp.json();
-    if (resp.ok) {
-      setReels(data.reels || []);
-      setStats(data.stats);
-      flashSuccess(`Restored reel "${reel.title}" to FunZone.`);
-      onCatalogMutated();
-    } else {
-      flashError(data.error || 'Could not restore reel.');
-    }
-  };
-
-  const handleDownloadAdminZip = async () => {
-    if (!token) return;
-    setDownloadingZip(true);
-    try {
-      const resp = await fetch('/api/download-zip', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!resp.ok) {
-        flashError('Failed to download app archive.');
-        return;
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'streamwilly-app.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      flashSuccess('Downloaded StreamWilly source archive.');
-    } catch {
-      flashError('Network error downloading ZIP archive.');
-    } finally {
-      setDownloadingZip(false);
-    }
-  };
-
   const handleImportChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !channelInput.trim()) return;
+    if (!channelInput.trim()) return;
     setImportingChannel(true);
     try {
       const resp = await fetch('/api/admin/import-channel', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({
           channelInput: channelInput.trim(),
           category: channelCategory,
@@ -331,7 +273,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setStats(data.stats);
         setChannelInput('');
         flashSuccess(
-          `Scanned ${data.scannedCount} uploads from ${data.channelTitle}: imported ${data.importedCount} valid full movies/episodes.`
+          `Scanned ${data.scannedCount} uploads from ${data.channelTitle}: imported ${data.importedCount} valid titles.`
         );
         onCatalogMutated();
       }
@@ -346,13 +288,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
     movie: MovieItem,
     patch: Partial<Pick<MovieItem, 'approved' | 'frontPage'>>
   ) => {
-    if (!token) return;
     const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
       body: JSON.stringify(patch),
     });
     const data = await resp.json();
@@ -366,10 +305,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleDeleteMovie = async (movie: MovieItem) => {
-    if (!token) return;
     const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
     });
     const data = await resp.json();
     if (resp.ok) {
@@ -382,86 +321,104 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleCreateMovie = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
-    const resp = await fetch('/api/admin/movies', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        title: movieTitle,
-        youtubeUrl: movieYtUrl,
-        durationMinutes: Number(movieDurationMins),
-        category: movieCategory,
-        year: Number(movieYear),
-        description: movieDesc,
-        frontPage: true,
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      flashError(data.error || 'Could not add movie.');
-      return;
+    setAddingMovie(true);
+    try {
+      const resp = await fetch('/api/admin/movies', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({
+          title: movieTitle,
+          youtubeUrl: movieYtUrl,
+          category: movieCategory,
+          frontPage: true,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Could not add movie.');
+        return;
+      }
+      setMovies((prev) => [data.movie, ...prev]);
+      setStats(data.stats);
+      setMovieTitle('');
+      setMovieYtUrl('');
+      flashSuccess(
+        `Added "${data.movie.title}" (${
+          data.movie.cast?.length ? `${data.movie.cast.length} TMDB cast fetched` : 'Cast: Not Available'
+        }).`
+      );
+      onCatalogMutated();
+    } finally {
+      setAddingMovie(false);
     }
-    setMovies((prev) => [data.movie, ...prev]);
-    setStats(data.stats);
-    setMovieTitle('');
-    setMovieYtUrl('');
-    setMovieDesc('');
-    flashSuccess(`Added "${data.movie.title}" to catalog.`);
-    onCatalogMutated();
   };
 
   const handleCreateSeries = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
-    const resp = await fetch('/api/admin/series', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        title: seriesTitle,
-        year: Number(seriesYear),
-        category: seriesCategory,
-        genres: seriesGenres,
-        description: seriesDesc,
-      }),
+    setAddingSeries(true);
+    try {
+      const resp = await fetch('/api/admin/series', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({
+          title: seriesTitle,
+          youtubeUrl: seriesYtUrl,
+          category: seriesCategory,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Could not create series.');
+        return;
+      }
+      setSeries((prev) => [data.series, ...prev]);
+      setEpSeriesId(data.series.id);
+      setStats(data.stats);
+      setSeriesTitle('');
+      setSeriesYtUrl('');
+      flashSuccess(
+        `Created series "${data.series.title}" (${
+          data.series.cast?.length ? `${data.series.cast.length} TMDB cast fetched` : 'Cast: Not Available'
+        }).`
+      );
+      onCatalogMutated();
+    } finally {
+      setAddingSeries(false);
+    }
+  };
+
+  const handleDeleteSeries = async (ser: SeriesItem) => {
+    const resp = await fetch(`/api/admin/series/${encodeURIComponent(ser.id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
     });
     const data = await resp.json();
-    if (!resp.ok) {
-      flashError(data.error || 'Could not create series.');
-      return;
+    if (resp.ok) {
+      setSeries((prev) => prev.filter((s) => s.id !== ser.id));
+      setStats(data.stats);
+      flashSuccess(`Deleted series "${ser.title}".`);
+      onCatalogMutated();
     }
-    setSeries((prev) => [data.series, ...prev]);
-    setEpSeriesId(data.series.id);
-    setStats(data.stats);
-    setSeriesTitle('');
-    setSeriesDesc('');
-    flashSuccess(`Created series "${data.series.title}".`);
-    onCatalogMutated();
   };
 
   const handleAddEpisode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !epSeriesId) return;
+    if (!epSeriesId) return;
     const resp = await fetch(
       `/api/admin/series/${encodeURIComponent(epSeriesId)}/episodes`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({
           seasonNumber: Number(epSeasonNum),
           episodeNumber: Number(epNumber),
           title: epTitle,
           youtubeUrl: epYtUrl,
           durationMinutes: Number(epDurationMins),
-          description: epDesc,
         }),
       }
     );
@@ -470,14 +427,122 @@ export const AdminView: React.FC<AdminViewProps> = ({
       flashError(data.error || 'Could not add episode.');
       return;
     }
-    setSeries((prev) =>
-      prev.map((s) => (s.id === epSeriesId ? data.series : s))
-    );
+    setSeries((prev) => prev.map((s) => (s.id === epSeriesId ? data.series : s)));
     setEpTitle('');
     setEpYtUrl('');
-    setEpDesc('');
     flashSuccess(`Added episode to Season ${epSeasonNum}.`);
     onCatalogMutated();
+  };
+
+  const handleCreateTrailer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const resp = await fetch('/api/admin/trailers', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({
+        title: trailerTitle,
+        youtubeUrl: trailerYtUrl,
+        category: trailerCategory,
+        year: Number(trailerYear),
+        description: trailerDesc,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      flashError(data.error || 'Could not add trailer.');
+      return;
+    }
+    setTrailers(data.trailers || []);
+    setStats(data.stats);
+    setTrailerTitle('');
+    setTrailerYtUrl('');
+    setTrailerDesc('');
+    flashSuccess(`Added FunZone trailer "${data.trailer.title}".`);
+    onCatalogMutated();
+  };
+
+  const handleDeleteTrailer = async (trailer: AdminTrailer) => {
+    const resp = await fetch(
+      `/api/admin/trailers/${encodeURIComponent(trailer.id)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: buildAuthHeaders(false),
+      }
+    );
+    const data = await resp.json();
+    if (resp.ok) {
+      setTrailers(data.trailers || []);
+      setStats(data.stats);
+      flashSuccess(`Deleted trailer "${trailer.title}".`);
+      onCatalogMutated();
+    }
+  };
+
+  const handleRequestStatus = async (
+    reqItem: MovieRequestEntry,
+    status: 'pending' | 'fulfilled'
+  ) => {
+    const resp = await fetch(
+      `/api/admin/requests/${encodeURIComponent(reqItem.id)}`,
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({ status }),
+      }
+    );
+    const data = await resp.json();
+    if (resp.ok) {
+      setRequests(data.requests || []);
+      setStats(data.stats);
+      flashSuccess(`Request marked ${status}.`);
+    }
+  };
+
+  const handleDeleteRequest = async (id: string) => {
+    const resp = await fetch(`/api/admin/requests/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setRequests(data.requests || []);
+      setStats(data.stats);
+    }
+  };
+
+  const handleFeedbackStatus = async (
+    item: FeedbackEntry,
+    status: 'open' | 'reviewed'
+  ) => {
+    const resp = await fetch(`/api/admin/feedback/${encodeURIComponent(item.id)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({ status }),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setFeedback(data.feedback || []);
+      setStats(data.stats);
+      flashSuccess(`Feedback marked ${status}.`);
+    }
+  };
+
+  const handleDeleteFeedback = async (id: string) => {
+    const resp = await fetch(`/api/admin/feedback/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setFeedback(data.feedback || []);
+      setStats(data.stats);
+    }
   };
 
   const handleLocalAdFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -499,13 +564,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleCreateLocalAd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
     const resp = await fetch('/api/admin/local-ads', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
       body: JSON.stringify({
         businessName: adBusiness,
         tagline: adTagline,
@@ -530,13 +592,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleToggleLocalAd = async (ad: LocalAd) => {
-    if (!token) return;
     const resp = await fetch(`/api/admin/local-ads/${encodeURIComponent(ad.id)}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
       body: JSON.stringify({ active: !ad.active }),
     });
     const data = await resp.json();
@@ -547,10 +606,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleDeleteLocalAd = async (adId: string) => {
-    if (!token) return;
     const resp = await fetch(`/api/admin/local-ads/${encodeURIComponent(adId)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
     });
     const data = await resp.json();
     if (resp.ok) {
@@ -561,13 +620,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleUpdateAdConfig = async (patch: Partial<AdConfig>) => {
-    if (!token) return;
     const resp = await fetch('/api/admin/ad-config', {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
       body: JSON.stringify(patch),
     });
     const data = await resp.json();
@@ -582,17 +638,51 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleDownloadAdminZip = async () => {
+    setDownloadingZip(true);
+    try {
+      const resp = await fetch('/api/download-zip', {
+        credentials: 'include',
+        headers: buildAuthHeaders(false),
+      });
+      if (!resp.ok) {
+        flashError('Failed to download app archive.');
+        return;
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'streamwilly-app.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      flashSuccess('Downloaded StreamWilly source archive.');
+    } catch {
+      flashError('Network error downloading ZIP archive.');
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center text-xs text-neutral-400">
+        Verifying admin session...
+      </div>
+    );
+  }
+
   // Auth Gate Screen (Password + Secret Value)
-  if (!token) {
+  if (!authenticated) {
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl bg-[#141414] border border-white/10 p-6 space-y-5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="font-display text-2xl font-extrabold text-white">
-                Stream<span className="text-[#E50914]">Willy</span>
-              </span>
-            </div>
+            <span className="font-display text-2xl font-extrabold text-white">
+              Stream<span className="text-[#E50914]">Willy</span>
+            </span>
             <span className="px-2.5 py-1 rounded-md border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider">
               ADMIN ONLY
             </span>
@@ -604,7 +694,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <span>Admin Sign In</span>
             </h1>
             <p className="text-xs text-neutral-400">
-              Enter your Admin Password and Secret Value. Session stays signed in for 24 hours.
+              Enter your Admin Password and Secret Value to manage Movies, Series, Trailers, Requests, and Feedback.
             </p>
           </div>
 
@@ -679,7 +769,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     );
   }
 
-  const reportedReels = reels.filter((r) => r.reports.length > 0 || r.autoHidden);
+  const openInboxCount =
+    requests.filter((r) => r.status === 'pending').length +
+    feedback.filter((f) => f.status === 'open').length;
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] pb-24">
@@ -723,34 +815,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs sm:text-sm font-medium text-neutral-300 truncate">
-            Admin Dashboard <span className="text-[#ff6b72]">· Manage content</span>
+            Admin Dashboard <span className="text-[#ff6b72]">· Catalog, Trailers &amp; Requests</span>
           </p>
-          <div className="flex items-center gap-2 shrink-0">
-            {reportedReels.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('reels')}
-                className="min-h-[36px] px-3 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Flag className="w-3.5 h-3.5" />
-                <span>{reportedReels.length} Reported</span>
-              </button>
-            )}
-            {adConfig && (
-              <button
-                type="button"
-                onClick={() => handleUpdateAdConfig({ adsEnabled: !adConfig.adsEnabled })}
-                aria-label="Toggle all ads ON or OFF"
-                className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
-                  adConfig.adsEnabled
-                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                    : 'bg-neutral-800 border-white/15 text-neutral-300'
-                }`}
-              >
-                Ads: {adConfig.adsEnabled ? 'ON' : 'OFF'}
-              </button>
-            )}
-          </div>
+          {adConfig && (
+            <button
+              type="button"
+              onClick={() => handleUpdateAdConfig({ adsEnabled: !adConfig.adsEnabled })}
+              className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                adConfig.adsEnabled
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-neutral-800 border-white/15 text-neutral-300'
+              }`}
+            >
+              Ads: {adConfig.adsEnabled ? 'ON' : 'OFF'}
+            </button>
+          )}
         </div>
 
         {statusMessage && (
@@ -766,47 +845,44 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'dashboard' && (
           <div className="space-y-5">
-            {/* 3 Stat Cards matching Reference Image 4 */}
             {stats && (
               <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
                 <div className="rounded-2xl bg-[#141414] border border-white/10 p-3 sm:p-4 space-y-1.5">
-                  <Clapperboard className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-[11px] sm:text-xs text-neutral-400 whitespace-nowrap">
-                    Total Movies
-                  </p>
+                  <Film className="w-5 h-5 text-[#E50914]" />
+                  <p className="text-[11px] sm:text-xs text-neutral-400">Movies &amp; Series</p>
                   <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
-                    {stats.totalMovies.toLocaleString()}
+                    {stats.totalMovies + stats.totalSeries}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums whitespace-nowrap">
-                    ↑ {stats.weeklyMoviesDelta} this week
-                  </p>
-                </div>
-
-                <div className="rounded-2xl bg-[#141414] border border-white/10 p-3 sm:p-4 space-y-1.5">
-                  <Users className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-[11px] sm:text-xs text-neutral-400 whitespace-nowrap">
-                    Total Users
-                  </p>
-                  <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
-                    {stats.totalUsers.toLocaleString()}
-                  </p>
-                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums whitespace-nowrap">
-                    ↑ {stats.weeklyUsersDelta} this wk
+                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums">
+                    {stats.totalTrailers} Trailers
                   </p>
                 </div>
 
                 <div className="rounded-2xl bg-[#141414] border border-white/10 p-3 sm:p-4 space-y-1.5">
                   <Eye className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-[11px] sm:text-xs text-neutral-400 whitespace-nowrap">
-                    Total Views
-                  </p>
+                  <p className="text-[11px] sm:text-xs text-neutral-400">Total Views</p>
                   <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
                     {formatCompactViews(stats.totalViews)}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums whitespace-nowrap">
-                    ↑ 312k this wk
+                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums">
+                    {stats.subscribersCount} Subs
                   </p>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('requests')}
+                  className="rounded-2xl bg-[#141414] hover:bg-[#1a1a1d] border border-white/10 p-3 sm:p-4 space-y-1.5 text-left"
+                >
+                  <Inbox className="w-5 h-5 text-[#E50914]" />
+                  <p className="text-[11px] sm:text-xs text-neutral-400">Requests &amp; Feedback</p>
+                  <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
+                    {stats.totalRequests + stats.totalFeedback}
+                  </p>
+                  <p className="text-[10px] sm:text-[11px] text-amber-400 tabular-nums">
+                    {openInboxCount} awaiting review
+                  </p>
+                </button>
               </div>
             )}
 
@@ -820,12 +896,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </h2>
                 </div>
                 <span className="text-[11px] text-neutral-400">
-                  {ytConfigured ? 'API Key Active' : 'Set YOUTUBE_API_KEY in Secrets'}
+                  {ytConfigured ? 'YouTube API Active' : 'Set YOUTUBE_API_KEY in Secrets'}
                 </span>
               </div>
-              <p className="text-xs text-neutral-400">
-                Auto-imports only Full Movies (&gt;40m) and Full Episodes (&gt;20m), excluding trailers, teasers, clips, and shorts.
-              </p>
 
               <form onSubmit={handleImportChannel} className="flex flex-col sm:flex-row gap-2.5">
                 <input
@@ -833,15 +906,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   value={channelInput}
                   onChange={(e) => setChannelInput(e.target.value)}
                   placeholder="Paste YouTube channel ID or URL... e.g. UCk...8xyz"
-                  aria-label="YouTube channel ID or URL"
-                  className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white placeholder:text-neutral-500"
+                  className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
                 />
                 <select
                   value={channelCategory}
                   onChange={(e) =>
                     setChannelCategory(e.target.value as Exclude<CategoryKey, 'All'>)
                   }
-                  aria-label="Channel category"
                   className="min-h-[46px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
                 >
                   {CATEGORIES.map((c) => (
@@ -853,7 +924,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <button
                   type="submit"
                   disabled={importingChannel || !channelInput.trim()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+                  className="min-h-[46px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <span>{importingChannel ? 'Importing...' : 'Add Channel'}</span>
                   <Plus className="w-4 h-4" />
@@ -874,7 +945,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               )}
             </section>
 
-            {/* Manage Movies Section */}
+            {/* Quick Manage Movies */}
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-lg font-bold text-white">
@@ -885,7 +956,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   onClick={() => setActiveTab('movies')}
                   className="px-3 py-1.5 rounded-lg bg-[#1C1C1E] hover:bg-[#27272A] border border-white/10 text-xs font-semibold text-[#ff6b72]"
                 >
-                  View all →
+                  Add / View all →
                 </button>
               </div>
 
@@ -918,13 +989,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           </span>
                         </div>
                         <p className="text-[11px] text-neutral-400 mt-0.5 truncate">
-                          Uploaded {movie.uploadedAt} · Channel: {movie.channelTitle} ·{' '}
-                          {movie.durationLabel}
+                          {movie.category} · {movie.durationLabel} · Cast:{' '}
+                          {movie.cast?.length || 0}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-2 pt-1 sm:pt-0">
+                    <div className="flex items-center justify-between sm:justify-end gap-2">
                       <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
                         <span>Front Page</span>
                         <input
@@ -933,7 +1004,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           onChange={() =>
                             handleMovieToggle(movie, { frontPage: !movie.frontPage })
                           }
-                          aria-label={`Front Page toggle for ${movie.title}`}
                           className="accent-[#E50914] w-4 h-4"
                         />
                       </label>
@@ -943,15 +1013,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         onClick={() =>
                           handleMovieToggle(movie, { approved: !movie.approved })
                         }
-                        aria-label={
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
                           movie.approved
-                            ? `Unapprove ${movie.title}`
-                            : `Approve ${movie.title}`
-                        }
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
-                          movie.approved
-                            ? 'bg-neutral-700 text-neutral-200 hover:bg-neutral-600'
-                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            ? 'bg-neutral-700 text-neutral-200'
+                            : 'bg-emerald-600 text-white'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -961,8 +1026,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteMovie(movie)}
-                        aria-label={`Delete ${movie.title}`}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Delete</span>
@@ -977,17 +1041,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'movies' && (
           <div className="space-y-5">
+            {/* Simplified Add Movie: Title + YouTube Link only required + auto TMDB cast */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
-              <h2 className="font-display text-base font-bold text-white">
-                Add Full Movie (&gt; 40 minutes)
-              </h2>
-              <form onSubmit={handleCreateMovie} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-white">
+                  Add Movie (Title &amp; YouTube Link)
+                </h2>
+                <span className="text-[11px] text-neutral-400">
+                  {tmdbConfigured ? 'TMDB Auto-Cast Active' : 'TMDB_API_KEY optional'}
+                </span>
+              </div>
+              <p className="text-xs text-neutral-400">
+                Enter the Movie Title and YouTube Link — StreamWilly automatically fetches the top 5 cast portraits from TMDB.
+              </p>
+              <form onSubmit={handleCreateMovie} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   type="text"
                   required
                   value={movieTitle}
                   onChange={(e) => setMovieTitle(e.target.value)}
-                  placeholder="Movie Title"
+                  placeholder="Movie Title (e.g. Black Panther)"
+                  aria-label="Movie Title"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <input
@@ -995,16 +1069,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   required
                   value={movieYtUrl}
                   onChange={(e) => setMovieYtUrl(e.target.value)}
-                  placeholder="YouTube URL or Video ID"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="number"
-                  min={41}
-                  required
-                  value={movieDurationMins}
-                  onChange={(e) => setMovieDurationMins(e.target.value)}
-                  placeholder="Duration (minutes > 40)"
+                  placeholder="YouTube Link or Video ID"
+                  aria-label="Movie YouTube Link"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <select
@@ -1012,6 +1078,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   onChange={(e) =>
                     setMovieCategory(e.target.value as Exclude<CategoryKey, 'All'>)
                   }
+                  aria-label="Movie Category"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 >
                   {CATEGORIES.map((c) => (
@@ -1020,25 +1087,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  value={movieYear}
-                  onChange={(e) => setMovieYear(e.target.value)}
-                  placeholder="Release Year"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  value={movieDesc}
-                  onChange={(e) => setMovieDesc(e.target.value)}
-                  placeholder="Short synopsis"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
                 <button
                   type="submit"
-                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold"
+                  disabled={addingMovie}
+                  className="sm:col-span-3 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  Publish Full Movie
+                  {addingMovie ? 'Fetching TMDB Cast & Publishing...' : 'Publish Movie'}
                 </button>
               </form>
             </section>
@@ -1099,17 +1153,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'series' && (
           <div className="space-y-5">
+            {/* Simplified Create Series: Title + YouTube Link + auto TMDB cast */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
               <h2 className="font-display text-base font-bold text-white">
-                Create New Series
+                Add Series (Title &amp; YouTube Link)
               </h2>
-              <form onSubmit={handleCreateSeries} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <p className="text-xs text-neutral-400">
+                Provide Series Title and Episode 1 YouTube Link — TMDB automatically fetches the top 5 cast members.
+              </p>
+              <form onSubmit={handleCreateSeries} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   type="text"
                   required
                   value={seriesTitle}
                   onChange={(e) => setSeriesTitle(e.target.value)}
                   placeholder="Series Title"
+                  aria-label="Series Title"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  value={seriesYtUrl}
+                  onChange={(e) => setSeriesYtUrl(e.target.value)}
+                  placeholder="Episode 1 YouTube Link"
+                  aria-label="Series YouTube Link"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <select
@@ -1117,6 +1184,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   onChange={(e) =>
                     setSeriesCategory(e.target.value as Exclude<CategoryKey, 'All'>)
                   }
+                  aria-label="Series Category"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 >
                   {CATEGORIES.map((c) => (
@@ -1125,39 +1193,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  value={seriesYear}
-                  onChange={(e) => setSeriesYear(e.target.value)}
-                  placeholder="Year"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  value={seriesGenres}
-                  onChange={(e) => setSeriesGenres(e.target.value)}
-                  placeholder="Genres (comma separated)"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  value={seriesDesc}
-                  onChange={(e) => setSeriesDesc(e.target.value)}
-                  placeholder="Series description"
-                  className="sm:col-span-2 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
                 <button
                   type="submit"
-                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold"
+                  disabled={addingSeries}
+                  className="sm:col-span-3 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  Create Series
+                  {addingSeries ? 'Fetching TMDB Cast & Creating...' : 'Publish Series'}
                 </button>
               </form>
             </section>
 
+            {/* Add More Episodes */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
               <h2 className="font-display text-base font-bold text-white">
-                Add YouTube Episode to Season (&gt; 20 minutes)
+                Add More Episodes to Series
               </h2>
               <form onSubmit={handleAddEpisode} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
@@ -1202,28 +1251,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   required
                   value={epYtUrl}
                   onChange={(e) => setEpYtUrl(e.target.value)}
-                  placeholder="YouTube URL or Video ID"
+                  placeholder="YouTube Link or Video ID"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <input
                   type="number"
                   min={21}
-                  required
                   value={epDurationMins}
                   onChange={(e) => setEpDurationMins(e.target.value)}
                   placeholder="Duration (minutes > 20)"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
-                <input
-                  type="text"
-                  value={epDesc}
-                  onChange={(e) => setEpDesc(e.target.value)}
-                  placeholder="Episode description"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
                 <button
                   type="submit"
-                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-white text-black hover:bg-neutral-200 text-sm font-semibold"
+                  className="min-h-[44px] rounded-xl bg-white text-black hover:bg-neutral-200 text-sm font-semibold"
                 >
                   Add Episode
                 </button>
@@ -1245,120 +1286,115 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </h3>
                     <p className="text-xs text-neutral-400 tabular-nums">
                       {ser.seasons.length} Seasons ·{' '}
-                      {ser.seasons.reduce((sum, sn) => sum + sn.episodes.length, 0)}{' '}
-                      Episodes
+                      {ser.seasons.reduce((sum, sn) => sum + sn.episodes.length, 0)} Episodes ·
+                      Cast: {ser.cast?.length || 0}
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSeries(ser)}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                  >
+                    Delete
+                  </button>
                 </div>
               ))}
             </section>
           </div>
         )}
 
-        {activeTab === 'reels' && (
+        {activeTab === 'trailers' && (
           <div className="space-y-5">
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <Flag className="w-4 h-4 text-amber-400" />
-                  <span>Reported &amp; Auto-Hidden Reels ({reportedReels.length})</span>
-                </h2>
-                <span className="text-[11px] text-neutral-400">
-                  3+ reports auto-hide
-                </span>
-              </div>
-
-              {reportedReels.length === 0 ? (
-                <p className="text-xs text-neutral-400">
-                  No reported reels awaiting review.
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {reportedReels.map((reel) => (
-                    <div
-                      key={reel.id}
-                      className="rounded-xl bg-[#0A0A0A] border border-amber-500/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={reel.posterUrl}
-                          alt={reel.title}
-                          className="w-14 h-16 rounded-lg object-cover shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="font-display text-sm font-bold text-white truncate">
-                              {reel.title}
-                            </h3>
-                            {reel.autoHidden && (
-                              <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-[10px] font-bold">
-                                Auto-Hidden
-                              </span>
-                            )}
-                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold tabular-nums">
-                              {reel.reports.length} Reports
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-neutral-400 truncate mt-0.5">
-                            By @{reel.authorUsername} · {reel.caption}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleRestoreReel(reel)}
-                          className="min-h-[36px] px-3 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Restore</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteReel(reel)}
-                          aria-label={`Delete reel ${reel.title}`}
-                          className="min-h-[36px] px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
-                      </div>
-                    </div>
+              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <Video className="w-4 h-4 text-[#E50914]" />
+                <span>Add FunZone Trailer (Admin Only)</span>
+              </h2>
+              <p className="text-xs text-neutral-400">
+                Trailers added here appear inside FunZone with a &ldquo;Request This Movie/Series&rdquo; button for viewers.
+              </p>
+              <form onSubmit={handleCreateTrailer} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={trailerTitle}
+                  onChange={(e) => setTrailerTitle(e.target.value)}
+                  placeholder="Trailer Title (e.g. Gladiator II — Official Trailer)"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  value={trailerYtUrl}
+                  onChange={(e) => setTrailerYtUrl(e.target.value)}
+                  placeholder="YouTube Trailer Link or Video ID"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+                <select
+                  value={trailerCategory}
+                  onChange={(e) =>
+                    setTrailerCategory(e.target.value as Exclude<CategoryKey, 'All'>)
+                  }
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                >
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
                   ))}
-                </div>
-              )}
+                </select>
+                <input
+                  type="number"
+                  value={trailerYear}
+                  onChange={(e) => setTrailerYear(e.target.value)}
+                  placeholder="Release Year"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  value={trailerDesc}
+                  onChange={(e) => setTrailerDesc(e.target.value)}
+                  placeholder="Short trailer description (optional)"
+                  className="sm:col-span-2 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+                <button
+                  type="submit"
+                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold"
+                >
+                  Publish Trailer to FunZone
+                </button>
+              </form>
             </section>
 
             <section className="space-y-2.5">
               <h2 className="font-display text-base font-bold text-white">
-                All FunZone Reels ({reels.length})
+                FunZone Trailers ({trailers.length})
               </h2>
-              {reels.map((reel) => (
+              {trailers.map((trl) => (
                 <div
-                  key={reel.id}
+                  key={trl.id}
                   className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <img
-                      src={reel.posterUrl}
-                      alt={reel.title}
-                      className="w-12 h-14 rounded-lg object-cover shrink-0"
+                      src={trl.posterUrl}
+                      alt={trl.title}
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-12 rounded-lg object-cover shrink-0 bg-neutral-900"
                     />
                     <div className="min-w-0">
                       <p className="font-display text-sm font-bold text-white truncate">
-                        {reel.title}
+                        {trl.title}
                       </p>
                       <p className="text-[11px] text-neutral-400 truncate">
-                        @{reel.authorUsername} · {reel.likes.length} likes ·{' '}
-                        {reel.comments.length} comments · {reel.reports.length} reports
+                        {trl.category} · {trl.year} · YouTube: {trl.youtubeId}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDeleteReel(reel)}
-                    aria-label={`Delete reel ${reel.title}`}
-                    className="min-h-[36px] px-3 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                    onClick={() => handleDeleteTrailer(trl)}
+                    className="min-h-[36px] px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-400 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Delete</span>
@@ -1369,73 +1405,211 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         )}
 
-        {activeTab === 'ads' && adConfig && (
+        {activeTab === 'requests' && (
           <div className="space-y-5">
-            {/* Master Ads ON/OFF & AdMob IDs */}
-            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-base font-bold text-white">
-                    Google AdMob Monetization
-                  </h2>
-                  <p className="text-xs text-neutral-400">
-                    Global ON/OFF switch and unit IDs (Banner, Interstitial, Native).
-                  </p>
+            {/* User Requests from FunZone Trailers */}
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Send className="w-4 h-4 text-[#E50914]" />
+                  <span>Movie &amp; Series Requests ({requests.length})</span>
+                </h2>
+              </div>
+              {requests.length === 0 ? (
+                <p className="text-xs text-neutral-400">
+                  No viewer requests yet. When users click &ldquo;Request This Movie/Series&rdquo; in FunZone, they appear here.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {requests.map((reqItem) => (
+                    <div
+                      key={reqItem.id}
+                      className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display text-sm font-bold text-white">
+                            {reqItem.title}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              reqItem.status === 'fulfilled'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-amber-500/20 text-amber-300'
+                            }`}
+                          >
+                            {reqItem.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-neutral-400 mt-0.5">
+                          Requested by {reqItem.requesterName} ·{' '}
+                          {new Date(reqItem.createdAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequestStatus(
+                              reqItem,
+                              reqItem.status === 'fulfilled' ? 'pending' : 'fulfilled'
+                            )
+                          }
+                          className="min-h-[34px] px-3 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-semibold"
+                        >
+                          {reqItem.status === 'fulfilled' ? 'Reopen' : 'Mark Fulfilled'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRequest(reqItem.id)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* User Feedback Inbox */}
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-[#E50914]" />
+                  <span>User Feedback ({feedback.length})</span>
+                </h2>
+              </div>
+              {feedback.length === 0 ? (
+                <p className="text-xs text-neutral-400">
+                  No user feedback messages submitted yet.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {feedback.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-white">
+                            {item.authorName}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-semibold text-neutral-300 uppercase">
+                            {item.category}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              item.status === 'reviewed'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-amber-500/20 text-amber-300'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleFeedbackStatus(
+                                item,
+                                item.status === 'reviewed' ? 'open' : 'reviewed'
+                              )
+                            }
+                            className="min-h-[30px] px-2.5 rounded-lg bg-emerald-600/20 text-emerald-300 text-[11px] font-semibold"
+                          >
+                            {item.status === 'reviewed' ? 'Reopen' : 'Mark Reviewed'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFeedback(item.id)}
+                            className="min-h-[30px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-[11px] font-semibold"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs sm:text-sm text-neutral-200 leading-relaxed">
+                        {item.message}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'ads' && (
+          <div className="space-y-5">
+            {adConfig && (
+              <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-white">
+                      Google AdMob Monetization
+                    </h2>
+                    <p className="text-xs text-neutral-400">
+                      Banner, Interstitial, and Native ads (never overlaid on video).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateAdConfig({ adsEnabled: !adConfig.adsEnabled })
+                    }
+                    className={`min-h-[40px] px-4 rounded-xl text-xs font-bold ${
+                      adConfig.adsEnabled
+                        ? 'bg-[#E50914] text-white'
+                        : 'bg-neutral-800 text-neutral-300'
+                    }`}
+                  >
+                    {adConfig.adsEnabled ? 'Ads ON' : 'Ads OFF'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-neutral-400 mb-1">
+                      AdMob Banner Unit ID
+                    </label>
+                    <input
+                      type="text"
+                      value={bannerIdInput}
+                      onChange={(e) => setBannerIdInput(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs font-mono-tabular text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-neutral-400 mb-1">
+                      AdMob Interstitial Unit ID
+                    </label>
+                    <input
+                      type="text"
+                      value={interstitialIdInput}
+                      onChange={(e) => setInterstitialIdInput(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs font-mono-tabular text-white"
+                    />
+                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={() =>
-                    handleUpdateAdConfig({ adsEnabled: !adConfig.adsEnabled })
+                    handleUpdateAdConfig({
+                      bannerUnitId: bannerIdInput,
+                      interstitialUnitId: interstitialIdInput,
+                    })
                   }
-                  className={`min-h-[40px] px-4 rounded-xl text-xs font-bold transition-colors ${
-                    adConfig.adsEnabled
-                      ? 'bg-[#E50914] text-white'
-                      : 'bg-neutral-800 text-neutral-300'
-                  }`}
+                  className="min-h-[40px] px-4 rounded-xl bg-white text-black text-xs font-semibold"
                 >
-                  {adConfig.adsEnabled ? 'Ads ON' : 'Ads OFF'}
+                  Save AdMob Unit IDs
                 </button>
-              </div>
+              </section>
+            )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] text-neutral-400 mb-1">
-                    AdMob Banner Unit ID
-                  </label>
-                  <input
-                    type="text"
-                    value={bannerIdInput}
-                    onChange={(e) => setBannerIdInput(e.target.value)}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs font-mono-tabular text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-neutral-400 mb-1">
-                    AdMob Interstitial Unit ID
-                  </label>
-                  <input
-                    type="text"
-                    value={interstitialIdInput}
-                    onChange={(e) => setInterstitialIdInput(e.target.value)}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs font-mono-tabular text-white"
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  handleUpdateAdConfig({
-                    bannerUnitId: bannerIdInput,
-                    interstitialUnitId: interstitialIdInput,
-                  })
-                }
-                className="min-h-[40px] px-4 rounded-xl bg-white text-black text-xs font-semibold"
-              >
-                Save AdMob Unit IDs
-              </button>
-            </section>
-
-            {/* Manage Local Business Ads */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
               <h2 className="font-display text-base font-bold text-white">
                 Manage Local Business Ads
@@ -1474,7 +1648,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <option value="top_home">Top of Home Banner Slot</option>
                   <option value="in_feed">In-Feed Between Rows</option>
                 </select>
-
                 <div className="sm:col-span-2 flex flex-col sm:flex-row gap-2.5">
                   <label className="min-h-[44px] px-4 rounded-xl bg-[#0A0A0A] border border-dashed border-white/25 hover:border-[#E50914] flex items-center justify-center gap-2 text-xs text-neutral-300 cursor-pointer">
                     <Upload className="w-4 h-4 text-[#E50914]" />
@@ -1494,7 +1667,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                   />
                 </div>
-
                 <button
                   type="submit"
                   className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold"
@@ -1510,21 +1682,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       key={ad.id}
                       className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 flex items-center justify-between gap-3"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={ad.imageUrl}
-                          alt={ad.businessName}
-                          referrerPolicy="no-referrer"
-                          className="w-16 h-12 rounded-lg object-cover shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-white truncate">
-                            {ad.businessName}
-                          </p>
-                          <p className="text-[11px] text-neutral-400">
-                            Slot: {ad.position === 'top_home' ? 'Top of Home' : 'In-Feed'}
-                          </p>
-                        </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-white truncate">
+                          {ad.businessName}
+                        </p>
+                        <p className="text-[11px] text-neutral-400">
+                          Slot: {ad.position === 'top_home' ? 'Top of Home' : 'In-Feed'}
+                        </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
@@ -1541,7 +1705,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleDeleteLocalAd(ad.id)}
-                          aria-label={`Delete local ad ${ad.businessName}`}
                           className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
                         >
                           Delete
@@ -1552,41 +1715,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
               )}
             </section>
-          </div>
-        )}
 
-        {activeTab === 'settings' && (
-          <section className="rounded-2xl bg-[#141414] border border-white/10 p-5 space-y-4">
-            <h2 className="font-display text-base font-bold text-white">
-              Admin Session, Code Export &amp; Integration Health
-            </h2>
-            <ul className="space-y-2 text-xs text-neutral-300">
-              <li>
-                Session Persistence:{' '}
-                <strong className="text-white">
-                  Signed in for 24 hours (localStorage protected)
-                </strong>
-              </li>
-              <li>
-                YouTube Data API v3:{' '}
-                <strong className="text-white">
-                  {ytConfigured ? 'Configured via server Secrets' : 'Not configured yet (add YOUTUBE_API_KEY)'}
-                </strong>
-              </li>
-              <li>
-                AdMob Integration:{' '}
-                <strong className="text-white">
-                  {adConfig?.adsEnabled ? 'Active' : 'Paused'} ({adConfig?.bannerUnitId})
-                </strong>
-              </li>
-              <li>
-                FunZone Safety:{' '}
-                <strong className="text-white">
-                  {stats?.totalReels ?? reels.length} Reels · {reportedReels.length} Reported
-                </strong>
-              </li>
-            </ul>
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {/* Code Export & API Status */}
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+              <h2 className="font-display text-base font-bold text-white">
+                Integrations &amp; Source Export
+              </h2>
+              <p className="text-xs text-neutral-400">
+                YouTube API: <strong className="text-white">{ytConfigured ? 'Active' : 'Add YOUTUBE_API_KEY'}</strong> · TMDB API:{' '}
+                <strong className="text-white">{tmdbConfigured ? 'Active' : 'Add TMDB_API_KEY'}</strong>
+              </p>
               <button
                 type="button"
                 disabled={downloadingZip}
@@ -1595,25 +1733,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
               >
                 <FileArchive className="w-4 h-4" />
                 <span>
-                  {downloadingZip
-                    ? 'Packaging ZIP...'
-                    : 'Download Full App Code (.zip)'}
+                  {downloadingZip ? 'Packaging ZIP...' : 'Download Full App Code (.zip)'}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={handleAdminLogout}
-                className="min-h-[42px] px-4 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>LOGOUT</span>
-              </button>
-            </div>
-          </section>
+            </section>
+          </div>
         )}
       </div>
 
-      {/* Admin Bottom Navigation */}
+      {/* Admin Bottom Navigation (6 tabs) */}
       <nav
         aria-label="Admin navigation"
         className="fixed bottom-0 inset-x-0 z-40 bg-[#0F0F10]/95 backdrop-blur-md border-t border-white/10"
@@ -1624,9 +1752,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               { key: 'dashboard', label: 'Dashboard', icon: Layers },
               { key: 'movies', label: 'Movies', icon: Film },
               { key: 'series', label: 'Series', icon: Clapperboard },
-              { key: 'reels', label: 'Reels', icon: Video },
+              { key: 'trailers', label: 'Trailers', icon: Video },
+              { key: 'requests', label: 'Requests', icon: Inbox },
               { key: 'ads', label: 'Ads', icon: Megaphone },
-              { key: 'settings', label: 'Code', icon: Settings },
             ] as const
           ).map(({ key, label, icon: Icon }) => {
             const active = activeTab === key;
@@ -1641,9 +1769,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               >
                 <Icon className="w-5 h-5" />
                 <span>{label}</span>
-                {key === 'reels' && reportedReels.length > 0 && (
-                  <span className="absolute top-1.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-black text-[9px] font-extrabold flex items-center justify-center">
-                    {reportedReels.length}
+                {key === 'requests' && openInboxCount > 0 && (
+                  <span className="absolute top-1.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {openInboxCount}
                   </span>
                 )}
               </button>

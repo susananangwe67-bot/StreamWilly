@@ -1,12 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  ArrowLeft,
-  Check,
-  Download,
-  Play,
-  Search,
-  User,
-} from 'lucide-react';
+import { ArrowLeft, Play, Search, User } from 'lucide-react';
 import type {
   AdConfig,
   ContinueWatchingEntry,
@@ -15,6 +8,7 @@ import type {
 } from '../types/streamwilly';
 import { formatTimecode } from '../utils/youtubeFilter';
 import { AdMobBannerSlot } from './AdMobWidgets';
+import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { YouTubePlayerFrame } from './YouTubePlayerFrame';
 
 interface SeriesViewProps {
@@ -22,13 +16,14 @@ interface SeriesViewProps {
   adConfig: AdConfig;
   initialEpisodeId?: string;
   continueWatching: ContinueWatchingEntry | null;
-  downloadedEpisodeIds: string[];
+  viewerId: string;
+  viewerName: string;
   onBack: () => void;
   onOpenSearch: () => void;
   onOpenProfile: () => void;
   onSaveProgress: (entry: ContinueWatchingEntry) => void;
-  onToggleDownloadEpisode: (series: SeriesItem, seasonNumber: number, episode: Episode) => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
+  onShowToast?: (msg: string) => void;
 }
 
 export const SeriesView: React.FC<SeriesViewProps> = ({
@@ -36,13 +31,14 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   adConfig,
   initialEpisodeId,
   continueWatching,
-  downloadedEpisodeIds,
+  viewerId,
+  viewerName,
   onBack,
   onOpenSearch,
   onOpenProfile,
   onSaveProgress,
-  onToggleDownloadEpisode,
   onLandscapeChange,
+  onShowToast,
 }) => {
   const [isLandscape, setIsLandscape] = useState(false);
 
@@ -50,6 +46,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     setIsLandscape(next);
     onLandscapeChange?.(next);
   };
+
   const initialSeason = useMemo(() => {
     if (initialEpisodeId) {
       const found = series.seasons.find((s) =>
@@ -143,14 +140,6 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     if (nextSeason && nextSeason.episodes.length > 0) {
       handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0]);
     }
-  };
-
-  const handleDownloadAllSeason = () => {
-    episodes.forEach((ep) => {
-      if (!downloadedEpisodeIds.includes(ep.id)) {
-        onToggleDownloadEpisode(series, selectedSeason, ep);
-      }
-    });
   };
 
   return (
@@ -253,182 +242,162 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 
       {!isLandscape && (
         <div className="px-4 pt-4 space-y-5">
-        {/* Top Series Banner */}
-        <section className="relative rounded-2xl overflow-hidden bg-[#141414] border border-white/10">
-          <div className="relative h-[220px] sm:h-[280px] w-full">
-            <img
-              src={series.backdropUrl}
-              alt={series.title}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/45 to-black/15" />
+          {/* Top Series Banner (NO Download button) */}
+          <section className="relative rounded-2xl overflow-hidden bg-[#141414] border border-white/10">
+            <div className="relative h-[220px] sm:h-[280px] w-full">
+              <img
+                src={series.backdropUrl}
+                alt={series.title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/45 to-black/15" />
 
-            <div className="absolute inset-x-4 bottom-4 sm:inset-x-6 sm:bottom-6 space-y-2.5">
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
-                {series.title}
-              </h1>
-              <p className="text-xs sm:text-sm text-neutral-200 tabular-nums">
-                {series.year} · {series.seasons.length} Seasons ·{' '}
-                {series.genres.join(' · ')} · {series.maturityRating}
-              </p>
+              <div className="absolute inset-x-4 bottom-4 sm:inset-x-6 sm:bottom-6 space-y-2.5">
+                <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
+                  {series.title}
+                </h1>
+                <p className="text-xs sm:text-sm text-neutral-200 tabular-nums">
+                  {series.year} · {series.seasons.length} Seasons ·{' '}
+                  {series.genres.join(' · ')} · {series.maturityRating}
+                </p>
 
-              <div className="flex items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={handleMainPlay}
-                  className="min-h-[44px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>
-                    {continueWatching && continueWatching.seriesId === series.id
-                      ? `Resume S${continueWatching.seasonNumber} E${continueWatching.episodeNumber}`
-                      : 'Play'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadAllSeason}
-                  className="min-h-[44px] px-5 rounded-xl bg-black/60 hover:bg-black/80 border border-white/25 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Season Tabs */}
-        <div
-          role="tablist"
-          aria-label="Seasons"
-          className="flex items-center gap-2.5 overflow-x-auto no-scrollbar"
-        >
-          {series.seasons.map((season) => {
-            const active = season.seasonNumber === selectedSeason;
-            return (
-              <button
-                key={season.seasonNumber}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedSeason(season.seasonNumber)}
-                className={`min-h-[42px] px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-white text-black'
-                    : 'bg-[#1F1F22] text-neutral-300 hover:bg-[#2C2C30]'
-                }`}
-              >
-                Season {season.seasonNumber}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Episodes Header */}
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl font-bold text-white">Episodes</h2>
-          <span className="text-xs sm:text-sm text-neutral-400 tabular-nums">
-            {episodes.length} {episodes.length === 1 ? 'Episode' : 'Episodes'}
-          </span>
-        </div>
-
-        {/* Vertical List of Episodes */}
-        <div className="divide-y divide-white/10">
-          {episodes.length === 0 ? (
-            <div className="py-10 text-center text-sm text-neutral-400">
-              No episodes added to Season {selectedSeason} yet.
-            </div>
-          ) : (
-            episodes.map((ep) => {
-              const isDownloaded = downloadedEpisodeIds.includes(ep.id);
-              const isCurrent = activeEpisode?.episode.id === ep.id;
-              const savedProgress =
-                continueWatching &&
-                continueWatching.seriesId === series.id &&
-                continueWatching.episodeId === ep.id
-                  ? continueWatching
-                  : null;
-
-              return (
-                <article
-                  key={ep.id}
-                  className={`py-4 flex items-center gap-3.5 rounded-xl transition-colors ${
-                    isCurrent ? 'bg-white/[0.04] px-2' : ''
-                  }`}
-                >
+                <div className="flex items-center gap-2.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => handlePlayEpisode(selectedSeason, ep)}
-                    aria-label={`Play Episode ${ep.episodeNumber}: ${ep.title}`}
-                    className="relative w-28 sm:w-36 aspect-video rounded-xl overflow-hidden bg-neutral-900 shrink-0 group"
+                    onClick={handleMainPlay}
+                    className="min-h-[44px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
                   >
-                    <img
-                      src={ep.thumbnailUrl || series.backdropUrl}
-                      alt={ep.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                    />
-                    <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                      <span className="w-8 h-8 rounded-full bg-black/60 border border-white/40 flex items-center justify-center text-white">
-                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                      </span>
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>
+                      {continueWatching && continueWatching.seriesId === series.id
+                        ? `Resume S${continueWatching.seasonNumber} E${continueWatching.episodeNumber}`
+                        : 'Play'}
                     </span>
                   </button>
+                </div>
+              </div>
+            </div>
+          </section>
 
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <h3 className="font-display text-sm sm:text-base font-bold text-white truncate">
-                      Episode {ep.episodeNumber} · {ep.title}
-                    </h3>
-                    <p className="text-xs text-neutral-400 line-clamp-2 leading-relaxed">
-                      <span className="text-neutral-300 font-medium tabular-nums">
-                        {ep.durationLabel}
-                      </span>{' '}
-                      · {ep.description}
-                    </p>
-                    {savedProgress && savedProgress.positionSeconds > 5 && (
-                      <p className="text-[11px] font-medium text-[#E50914] tabular-nums">
-                        Resume at {formatTimecode(savedProgress.positionSeconds)}
+          {/* Season Tabs */}
+          <div
+            role="tablist"
+            aria-label="Seasons"
+            className="flex items-center gap-2.5 overflow-x-auto no-scrollbar"
+          >
+            {series.seasons.map((season) => {
+              const active = season.seasonNumber === selectedSeason;
+              return (
+                <button
+                  key={season.seasonNumber}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedSeason(season.seasonNumber)}
+                  className={`min-h-[42px] px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-white text-black'
+                      : 'bg-[#1F1F22] text-neutral-300 hover:bg-[#2C2C30]'
+                  }`}
+                >
+                  Season {season.seasonNumber}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Episodes Header */}
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-xl font-bold text-white">Episodes</h2>
+            <span className="text-xs sm:text-sm text-neutral-400 tabular-nums">
+              {episodes.length} {episodes.length === 1 ? 'Episode' : 'Episodes'}
+            </span>
+          </div>
+
+          {/* Vertical List of Episodes (NO Download button) */}
+          <div className="divide-y divide-white/10">
+            {episodes.length === 0 ? (
+              <div className="py-10 text-center text-sm text-neutral-400">
+                No episodes added to Season {selectedSeason} yet.
+              </div>
+            ) : (
+              episodes.map((ep) => {
+                const isCurrent = activeEpisode?.episode.id === ep.id;
+                const savedProgress =
+                  continueWatching &&
+                  continueWatching.seriesId === series.id &&
+                  continueWatching.episodeId === ep.id
+                    ? continueWatching
+                    : null;
+
+                return (
+                  <article
+                    key={ep.id}
+                    className={`py-4 flex items-center gap-3.5 rounded-xl transition-colors ${
+                      isCurrent ? 'bg-white/[0.04] px-2' : ''
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handlePlayEpisode(selectedSeason, ep)}
+                      aria-label={`Play Episode ${ep.episodeNumber}: ${ep.title}`}
+                      className="relative w-28 sm:w-36 aspect-video rounded-xl overflow-hidden bg-neutral-900 shrink-0 group"
+                    >
+                      <img
+                        src={ep.thumbnailUrl || series.backdropUrl}
+                        alt={ep.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                      />
+                      <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                        <span className="w-8 h-8 rounded-full bg-black/60 border border-white/40 flex items-center justify-center text-white">
+                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                        </span>
+                      </span>
+                    </button>
+
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <h3 className="font-display text-sm sm:text-base font-bold text-white truncate">
+                        Episode {ep.episodeNumber} · {ep.title}
+                      </h3>
+                      <p className="text-xs text-neutral-400 line-clamp-2 leading-relaxed">
+                        <span className="text-neutral-300 font-medium tabular-nums">
+                          {ep.durationLabel}
+                        </span>{' '}
+                        · {ep.description}
                       </p>
-                    )}
-                  </div>
+                      {savedProgress && savedProgress.positionSeconds > 5 && (
+                        <p className="text-[11px] font-medium text-[#E50914] tabular-nums">
+                          Resume at {formatTimecode(savedProgress.positionSeconds)}
+                        </p>
+                      )}
+                    </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => handlePlayEpisode(selectedSeason, ep)}
                       aria-label={`Play Episode ${ep.episodeNumber}`}
-                      className="min-h-[44px] min-w-[44px] rounded-full border border-white/25 hover:border-[#E50914] hover:text-[#E50914] flex items-center justify-center text-neutral-200 transition-colors"
+                      className="min-h-[44px] min-w-[44px] rounded-full border border-white/25 hover:border-[#E50914] hover:text-[#E50914] flex items-center justify-center text-neutral-200 transition-colors shrink-0"
                     >
                       <Play className="w-4 h-4 ml-0.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onToggleDownloadEpisode(series, selectedSeason, ep)
-                      }
-                      aria-label={
-                        isDownloaded
-                          ? `Remove Episode ${ep.episodeNumber} download`
-                          : `Download Episode ${ep.episodeNumber}`
-                      }
-                      className={`min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center transition-colors ${
-                        isDownloaded ? 'text-[#E50914]' : 'text-neutral-300'
-                      }`}
-                    >
-                      {isDownloaded ? (
-                        <Check className="w-4 h-4" />
-                      ) : (
-                        <Download className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+
+          {/* @StreamWilly, Subscribe pill (FREE), Views, Likes, Cast, Comments */}
+          <PlayerEngagementBar
+            targetType="series"
+            targetId={series.id}
+            views={series.views || 0}
+            cast={series.cast || []}
+            viewerId={viewerId}
+            viewerName={viewerName}
+            onShowToast={onShowToast}
+          />
         </div>
       )}
     </div>

@@ -1,0 +1,141 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'susananangwe67@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['targetId', 'targetType', 'userId', 'authorName', 'text', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['targetId', 'targetType', 'userId', 'authorName', 'text', 'visibility', 'createdAt']) &&
+        isValidId(data.targetId) &&
+        data.targetType in ['movie', 'series'] &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.visibility == 'public' &&
+        data.createdAt == request.time;
+    }
+
+    function isValidLike(data) {
+      return data.keys().hasAll(['targetId', 'targetType', 'userId', 'createdAt']) &&
+        data.keys().hasOnly(['targetId', 'targetType', 'userId', 'createdAt']) &&
+        isValidId(data.targetId) &&
+        data.targetType in ['movie', 'series'] &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['channelHandle', 'userId', 'createdAt']) &&
+        data.keys().hasOnly(['channelHandle', 'userId', 'createdAt']) &&
+        data.channelHandle == '@StreamWilly' &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll(['userId', 'authorName', 'category', 'message', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'authorName', 'category', 'message', 'status', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+        data.category in ['bug', 'suggestion', 'playback', 'other'] &&
+        data.message is string && data.message.size() >= 3 && data.message.size() <= 1000 &&
+        data.status in ['open', 'reviewed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMovieRequest(data) {
+      return data.keys().hasAll(['userId', 'requesterName', 'trailerId', 'title', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'requesterName', 'trailerId', 'title', 'status', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60 &&
+        isValidId(data.trailerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.status in ['pending', 'fulfilled'] &&
+        data.createdAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isVerified() && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId) && isVerified() && existing().visibility == 'public';
+      allow list: if isVerified() && existing().visibility == 'public';
+      allow create: if isValidId(commentId) && isVerified() && isValidComment(incoming());
+      allow update: if false;
+      allow delete: if isValidId(commentId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /likes/{likeId} {
+      allow get: if isValidId(likeId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(likeId) && isVerified() && isValidLike(incoming());
+      allow update: if false;
+      allow delete: if isValidId(likeId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(subscriptionId) && isVerified() && isValidSubscription(incoming());
+      allow update: if false;
+      allow delete: if isValidId(subscriptionId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(feedbackId) && isVerified() && isValidFeedback(incoming()) &&
+        incoming().userId == request.auth.uid && incoming().status == 'open' && incoming().createdAt == request.time;
+      allow update: if isValidId(feedbackId) && isAdmin() && isValidFeedback(incoming()) &&
+        incoming().userId == existing().userId && incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(feedbackId) && isAdmin();
+    }
+
+    match /requests/{requestId} {
+      allow get: if isValidId(requestId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId) && isVerified() && isValidMovieRequest(incoming()) &&
+        incoming().userId == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time;
+      allow update: if isValidId(requestId) && isAdmin() && isValidMovieRequest(incoming()) &&
+        incoming().userId == existing().userId && incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+  }
+}

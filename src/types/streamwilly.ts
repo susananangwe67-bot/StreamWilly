@@ -9,6 +9,7 @@ export interface CastMember {
   name: string;
   role: string;
   initials: string;
+  profileUrl?: string | null;
 }
 
 export interface MovieItem {
@@ -64,7 +65,67 @@ export interface SeriesItem {
   backdropUrl: string;
   approved: boolean;
   frontPage: boolean;
+  views: number;
+  cast: CastMember[];
   seasons: Season[];
+}
+
+export interface AdminTrailer {
+  id: string;
+  title: string;
+  youtubeId: string;
+  category: Exclude<CategoryKey, 'All'>;
+  year: number;
+  description: string;
+  posterUrl: string;
+  createdAt: string;
+}
+
+export interface TitleComment {
+  id: string;
+  targetId: string;
+  targetType: 'movie' | 'series';
+  userId: string;
+  authorName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface TitleLikeRecord {
+  id: string;
+  targetId: string;
+  targetType: 'movie' | 'series';
+  userId: string;
+  createdAt: string;
+}
+
+export interface SubscriptionRecord {
+  id: string;
+  channelHandle: '@StreamWilly';
+  userId: string;
+  createdAt: string;
+}
+
+export type FeedbackCategory = 'bug' | 'suggestion' | 'playback' | 'other';
+
+export interface FeedbackEntry {
+  id: string;
+  userId: string;
+  authorName: string;
+  category: FeedbackCategory;
+  message: string;
+  status: 'open' | 'reviewed';
+  createdAt: string;
+}
+
+export interface MovieRequestEntry {
+  id: string;
+  userId: string;
+  requesterName: string;
+  trailerId: string;
+  title: string;
+  status: 'pending' | 'fulfilled';
+  createdAt: string;
 }
 
 export interface LocalAd {
@@ -104,151 +165,34 @@ export interface ContinueWatchingEntry {
   updatedAt: number;
 }
 
-export interface DownloadEntry {
-  id: string;
-  kind: 'movie' | 'episode';
-  title: string;
-  subtitle: string;
-  youtubeId: string;
-  posterUrl: string;
-  durationLabel: string;
-  savedAt: string;
-  seriesId?: string;
-  seasonNumber?: number;
-  episodeId?: string;
-}
-
 export interface AdminStats {
   totalMovies: number;
   totalSeries: number;
-  totalUsers: number;
+  totalTrailers: number;
   totalViews: number;
-  totalReels: number;
-  reportedReelsCount: number;
+  totalRequests: number;
+  totalFeedback: number;
+  subscribersCount: number;
   weeklyMoviesDelta: number;
-  weeklyUsersDelta: number;
   weeklyViewsDelta: number;
 }
 
-export interface UserAccount {
-  id: string;
-  username: string;
-  displayName: string;
-  avatarUrl: string;
-  bio: string;
-  online: boolean;
-  lastActiveAt: string;
-  allowMutualChats: boolean;
-  showOnlineStatus: boolean;
-  readReceipts: boolean;
-  createdAt: string;
-}
-
-export interface FollowRelation {
-  followerId: string;
-  followingId: string;
-  createdAt: string;
-}
-
-export interface ReelReply {
-  id: string;
-  commentId: string;
-  userId: string;
-  username: string;
-  avatarUrl: string;
-  text: string;
-  createdAt: string;
-}
-
-export interface ReelComment {
-  id: string;
-  reelId: string;
-  userId: string;
-  username: string;
-  avatarUrl: string;
-  text: string;
-  createdAt: string;
-  replies: ReelReply[];
-}
-
-export interface ReelReport {
-  userId: string;
-  reason: string;
-  createdAt: string;
-}
-
-export interface ReelItem {
-  id: string;
-  authorId: string;
-  authorUsername: string;
-  authorAvatarUrl: string;
-  title: string;
-  description: string;
-  caption: string;
-  hashtags: string[];
-  videoUrl: string;
-  posterUrl: string;
-  durationSeconds: number;
-  likes: string[];
-  comments: ReelComment[];
-  reports: ReelReport[];
-  autoHidden: boolean;
-  createdAt: string;
-  compressed: boolean;
-}
-
-export interface PrivateNotification {
-  id: string;
-  recipientUserId: string;
-  actorUserId: string;
-  actorUsername: string;
-  actorAvatarUrl: string;
-  type: 'like' | 'comment' | 'reply' | 'follow';
-  message: string;
-  reelId?: string;
-  read: boolean;
-  createdAt: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  senderId: string;
-  recipientId: string;
-  kind: 'text' | 'emoji' | 'photo' | 'voice' | 'like';
-  text: string;
-  mediaUrl?: string;
-  voiceDurationSeconds?: number;
-  replyToMessageId?: string;
-  replyToPreview?: string;
-  readByRecipient: boolean;
-  createdAt: string;
-}
-
-export interface ChatBlockRecord {
-  blockerId: string;
-  blockedId: string;
-  createdAt: string;
-}
-
-export interface ChatReportRecord {
-  id: string;
-  reporterId: string;
-  reportedUserId: string;
-  reason: string;
-  createdAt: string;
-}
-
-export interface ChatThreadMeta {
-  userId: string;
-  peerId: string;
-  muted: boolean;
-  deletedAt?: string;
+export interface EngagementSummary {
+  likesCount: number;
+  likedByMe: boolean;
+  comments: TitleComment[];
+  subscribersCount: number;
+  subscribedByMe: boolean;
 }
 
 export interface CatalogPayload {
   movies: MovieItem[];
   series: SeriesItem[];
+  trailers: AdminTrailer[];
   localAds: LocalAd[];
   adConfig: AdConfig;
   youtubeApiConfigured: boolean;
+  tmdbApiConfigured: boolean;
+  subscribersCount: number;
+  subscribedByMe: boolean;
 }
