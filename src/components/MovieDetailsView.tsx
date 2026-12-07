@@ -2,18 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
-  Film,
   Play,
   Plus,
   Share2,
   Star,
-  X,
 } from 'lucide-react';
 import type { AdConfig, MovieItem } from '../types/streamwilly';
 import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
-import { YouTubePlayerFrame } from './YouTubePlayerFrame';
 
 interface MovieDetailsViewProps {
   movie: MovieItem;
@@ -24,6 +21,7 @@ interface MovieDetailsViewProps {
   viewerName: string;
   onBack: () => void;
   onPlayMovie: (movie: MovieItem) => void;
+  onWatchTrailer: (movie: MovieItem, trailerYoutubeId: string) => void;
   onToggleMyList: (movieId: string) => void;
   onSelectMovieDetails: (movie: MovieItem) => void;
   onShowToast?: (msg: string) => void;
@@ -38,25 +36,32 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
   viewerName,
   onBack,
   onPlayMovie,
+  onWatchTrailer,
   onToggleMyList,
   onSelectMovieDetails,
   onShowToast,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
-  const [showTrailerModal, setShowTrailerModal] = useState(false);
   const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
-  const [resolvedTrailerId, setResolvedTrailerId] = useState<string>(movie.youtubeId || '');
+  const [resolvedTrailerId, setResolvedTrailerId] = useState<string>(
+    movie.trailerYoutubeId || ''
+  );
+  const [trailerLoading, setTrailerLoading] = useState(!movie.trailerYoutubeId);
   const [resolvedOverview, setResolvedOverview] = useState(movie.description);
 
   useEffect(() => {
     setResolvedCast(movie.cast || []);
-    setResolvedTrailerId(movie.youtubeId || '');
+    setResolvedTrailerId(movie.trailerYoutubeId || '');
     setResolvedOverview(movie.description);
 
-    if ((movie.cast && movie.cast.length > 0 && movie.youtubeId) || !movie.title) {
+    const needsTmdbLookup =
+      !movie.trailerYoutubeId || !movie.cast?.length || !movie.description;
+    if (!needsTmdbLookup || (!movie.title && !movie.tmdbId)) {
+      setTrailerLoading(false);
       return;
     }
 
+    setTrailerLoading(!movie.trailerYoutubeId);
     let active = true;
     const params = new URLSearchParams({
       kind: 'movie',
@@ -67,23 +72,47 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
     fetch(`/api/tmdb/play-info?${params.toString()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!active || !data) return;
-        if (Array.isArray(data.cast) && data.cast.length > 0) {
-          setResolvedCast(data.cast);
-        }
-        if (!movie.youtubeId && data.trailerYoutubeId) {
-          setResolvedTrailerId(data.trailerYoutubeId);
-        }
-        if (!movie.description && data.overview) {
-          setResolvedOverview(data.overview);
+        if (!active) return;
+        if (data) {
+          if (Array.isArray(data.cast) && data.cast.length > 0) {
+            setResolvedCast(data.cast);
+          }
+          if (!movie.trailerYoutubeId) {
+            setResolvedTrailerId(data.trailerYoutubeId || movie.youtubeId || '');
+          }
+          if (!movie.description && data.overview) {
+            setResolvedOverview(data.overview);
+          }
+        } else if (!movie.trailerYoutubeId && movie.youtubeId) {
+          setResolvedTrailerId(movie.youtubeId);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active && !movie.trailerYoutubeId && movie.youtubeId) {
+          setResolvedTrailerId(movie.youtubeId);
+        }
+      })
+      .finally(() => {
+        if (active) setTrailerLoading(false);
+      });
 
     return () => {
       active = false;
     };
   }, [movie]);
+
+  const handleOpenTrailer = () => {
+    const targetTrailerId = resolvedTrailerId || movie.youtubeId || '';
+    if (!targetTrailerId) {
+      onShowToast?.(
+        trailerLoading
+          ? 'Loading trailer...'
+          : 'Trailer is unavailable right now.'
+      );
+      return;
+    }
+    onWatchTrailer(movie, targetTrailerId);
+  };
 
   const handleShare = async () => {
     const shareUrl = `${window.location.origin}/?movie=${encodeURIComponent(movie.id)}`;
@@ -165,7 +194,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {movie.isTmdbTrending && (
                 <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold uppercase text-amber-300">
-                  Trending from TMDB
+                  Trending
                 </span>
               )}
               {movie.videoType === 'upload' && (
@@ -199,62 +228,67 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
       </section>
 
       <div className="px-4 pt-5 space-y-6">
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        {/* Primary Actions: ▶ Play Movie and ▶ Watch Trailer */}
+        <div className="flex flex-col gap-2.5 max-w-sm">
           <button
             type="button"
             onClick={() => onPlayMovie(movie)}
-            className="min-h-[46px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center gap-2 shadow-lg transition-transform active:scale-95"
+            data-testid="movie-play-btn"
+            className="w-full min-h-[48px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>Play</span>
+            <span>Play Movie</span>
           </button>
 
-          {(resolvedTrailerId || movie.videoUrl) && (
+          <button
+            type="button"
+            onClick={handleOpenTrailer}
+            data-testid="movie-trailer-btn"
+            disabled={trailerLoading && !resolvedTrailerId}
+            className="w-full min-h-[46px] px-5 rounded-xl bg-[#1B1B1E] hover:bg-[#27272D] disabled:opacity-60 border border-white/20 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
+          >
+            <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
+            <span>
+              {trailerLoading && !resolvedTrailerId ? 'Loading Trailer...' : 'Watch Trailer'}
+            </span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
             <button
               type="button"
-              onClick={() => setShowTrailerModal(true)}
-              className="min-h-[46px] px-4 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+              onClick={() => onToggleMyList(movie.id)}
+              className={`flex-1 min-h-[44px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
+                isInMyList
+                  ? 'bg-white text-black border-white'
+                  : 'bg-[#1B1B1E] hover:bg-[#25252A] text-white border-white/15'
+              }`}
             >
-              <Film className="w-4 h-4 text-[#E50914]" />
-              <span>Trailer</span>
+              {isInMyList ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>In My List</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  <span>Add to My List</span>
+                </>
+              )}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => onToggleMyList(movie.id)}
-            className={`min-h-[46px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-              isInMyList
-                ? 'bg-white text-black border-white'
-                : 'bg-[#1B1B1E] hover:bg-[#25252A] text-white border-white/15'
-            }`}
-          >
-            {isInMyList ? (
-              <>
-                <Check className="w-4 h-4" />
-                <span>In My List</span>
-              </>
-            ) : (
-              <>
-                <Plus className="w-4 h-4" />
-                <span>Add to My List</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleShare}
-            className="min-h-[46px] px-4 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-          >
-            {shareCopied ? (
-              <Check className="w-4 h-4 text-emerald-400" />
-            ) : (
-              <Share2 className="w-4 h-4" />
-            )}
-            <span>{shareCopied ? 'Copied' : 'Share'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleShare}
+              className="min-h-[44px] px-4 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              {shareCopied ? (
+                <Check className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <Share2 className="w-4 h-4" />
+              )}
+              <span>{shareCopied ? 'Copied' : 'Share'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Overview */}
@@ -300,45 +334,6 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           </section>
         )}
       </div>
-
-      {/* Inline Trailer Modal using StreamWilly Custom Player */}
-      {showTrailerModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${movie.title} Trailer`}
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
-          onClick={() => setShowTrailerModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl"
-          >
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-[#121214]">
-              <h3 className="font-display text-sm font-bold text-white truncate">
-                {movie.title} — Trailer
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowTrailerModal(false)}
-                aria-label="Close trailer"
-                className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <YouTubePlayerFrame
-              youtubeId={resolvedTrailerId}
-              videoType={movie.videoType}
-              videoUrl={movie.videoUrl}
-              title={`${movie.title} Trailer`}
-              posterUrl={movie.backdropUrl || movie.posterUrl}
-              fallbackDurationSeconds={150}
-              onEnded={() => setShowTrailerModal(false)}
-            />
-          </div>
-        </div>
-      )}
     </div>
   );
 };

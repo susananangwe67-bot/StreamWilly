@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
+  Check,
   Maximize2,
   Minimize2,
   Pause,
@@ -7,6 +8,7 @@ import {
   RotateCcw,
   RotateCw,
   SkipForward,
+  Subtitles,
   Sun,
   Volume2,
   VolumeX,
@@ -29,6 +31,14 @@ import {
   mapPointerToStageCoords,
   type ScreenSide,
 } from '../utils/playerGestures';
+import {
+  SUBTITLE_LANGUAGES,
+  SUBTITLE_SHORT_CODE,
+  getActiveSubtitleCue,
+  loadSubtitlePreference,
+  saveSubtitlePreference,
+  type SubtitleLanguage,
+} from '../utils/subtitles';
 import { formatTimecode } from '../utils/youtubeFilter';
 import {
   PRIVACY_EMBED_HOST,
@@ -42,8 +52,11 @@ interface YouTubePlayerFrameProps {
   videoUrl?: string;
   title: string;
   posterUrl?: string;
+  subtitleKey?: string;
+  subtitleOverview?: string;
   initialStartSeconds?: number;
   fallbackDurationSeconds?: number;
+  replayLabel?: string;
   nextLabel?: string;
   onNextItem?: () => void;
   onProgress?: (currentSeconds: number, durationSeconds: number) => void;
@@ -55,12 +68,12 @@ interface YouTubePlayerFrameProps {
  * Custom StreamWilly Player:
  * - Source A (Priority #1): Admin-uploaded MP4/WebM via <video> with zero browser chrome
  * - Source B (Fallback #2): Hidden YouTube/TMDB trailer stream with zero YouTube branding
- * - Minimal UI: Play/Pause, Small StreamWilly Logo, Landscape Icon [ ], Progress Bar, Current / Total Time
+ * - Minimal UI: Play/Pause, Small StreamWilly Logo, CC / Subtitles, Landscape Icon [ ], Progress Bar
  * - Auto-hides controls after 3s of no touch; tap once to show/hide
  * - Swipe Right Up/Down = Volume, Swipe Left Up/Down = Brightness
  * - Double-tap Right = +10s, Double-tap Left = -10s
  * - Landscape Icon rotates to fullscreen landscape and hides all other UI
- * - Custom End Screen: ONLY "Replay" and "Next Movie from StreamWilly"
+ * - Custom End Screen: ONLY Replay / Replay Trailer & Next / Play Full Movie
  */
 export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   youtubeId,
@@ -68,8 +81,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   videoUrl,
   title,
   posterUrl,
+  subtitleKey,
+  subtitleOverview,
   initialStartSeconds = 0,
   fallbackDurationSeconds = 5400,
+  replayLabel = 'Replay',
   nextLabel = 'Next Movie from StreamWilly',
   onNextItem,
   onProgress,
@@ -111,6 +127,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   );
 
   const [controlsVisible, setControlsVisible] = useState(true);
+  const effectiveSubtitleKey = subtitleKey || title;
+  const [subtitleLang, setSubtitleLang] = useState<SubtitleLanguage>(() =>
+    loadSubtitlePreference(effectiveSubtitleKey)
+  );
+  const [showCcMenu, setShowCcMenu] = useState(false);
   const [gestureHud, setGestureHud] = useState<{
     kind: 'brightness' | 'volume';
     value: number;
@@ -119,6 +140,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     side: ScreenSide;
     delta: -10 | 10;
   } | null>(null);
+
+  useEffect(() => {
+    setSubtitleLang(loadSubtitlePreference(effectiveSubtitleKey));
+    setShowCcMenu(false);
+  }, [effectiveSubtitleKey]);
 
   const hideTimerRef = useRef<number | null>(null);
   const tapTimerRef = useRef<number | null>(null);
@@ -373,6 +399,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           rel: 0,
           modestbranding: 1,
           controls: 0,
+          cc_load_policy: 0,
           iv_load_policy: 3,
           disablekb: 1,
           fs: 0,
@@ -731,6 +758,19 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   };
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const activeSubtitleCue = getActiveSubtitleCue({
+    lang: subtitleLang,
+    title,
+    description: subtitleOverview,
+    currentTime,
+  });
+
+  const handleSelectSubtitleLang = (lang: SubtitleLanguage) => {
+    setSubtitleLang(lang);
+    saveSubtitlePreference(effectiveSubtitleKey, lang);
+    setShowCcMenu(false);
+    scheduleAutoHide();
+  };
 
   // Compute exact 16:9 cover geometry in landscape so there are zero black bars
   const landscapeWidth = Math.max(viewport.width, viewport.height);
@@ -827,15 +867,15 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             style={
               landscapeActive
                 ? {
-                    width: `${coverVideoWidth * 1.08}px`,
-                    height: `${coverVideoHeight * 1.08}px`,
+                    width: `${coverVideoWidth * 1.14}px`,
+                    height: `${coverVideoHeight * 1.14}px`,
                   }
                 : undefined
             }
             className={
               landscapeActive
                 ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none'
-                : 'relative z-10 w-full h-full scale-[1.08] pointer-events-none'
+                : 'relative z-10 w-full h-full scale-[1.14] pointer-events-none'
             }
           >
             <div
@@ -848,26 +888,16 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
 
         {/* StreamWilly Custom Loading Overlay (hides any native loading spinner) */}
         {(!playerReady || isBuffering) && !hasEnded && !embedUnavailable && (
-          <div className="absolute inset-0 z-[18] bg-black/80 flex flex-col items-center justify-center gap-2.5 pointer-events-none">
+          <div className="absolute inset-0 z-[18] bg-black flex flex-col items-center justify-center pointer-events-none">
             {posterUrl && (
               <img
                 src={posterUrl}
                 alt={title}
                 referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover opacity-35"
+                className="absolute inset-0 w-full h-full object-cover opacity-45"
               />
             )}
-            <div className="relative z-10 flex flex-col items-center gap-2">
-              <div className="w-10 h-10 rounded-full border-2 border-white/20 border-t-[#E50914] animate-spin" />
-              <div className="flex items-center gap-1.5">
-                <span className="w-4 h-4 rounded bg-[#E50914] flex items-center justify-center font-display font-bold text-[10px] text-white">
-                  S
-                </span>
-                <span className="font-display text-xs font-bold text-white tracking-wide">
-                  StreamWilly
-                </span>
-              </div>
-            </div>
+            <div className="relative z-10 w-10 h-10 rounded-full border-2 border-white/20 border-t-[#E50914] animate-spin" />
           </div>
         )}
 
@@ -945,6 +975,21 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
+        {/* Subtle Bottom CC / Subtitles Overlay (never covers center video) */}
+        {activeSubtitleCue && !hasEnded && !embedUnavailable && (
+          <div
+            data-testid="player-cc-caption"
+            dir={activeSubtitleCue.isRtl ? 'rtl' : 'ltr'}
+            className={`pointer-events-none absolute inset-x-3 z-[31] flex justify-center transition-all duration-200 ${
+              controlsVisible ? 'bottom-[62px] sm:bottom-[68px]' : 'bottom-3'
+            }`}
+          >
+            <span className="max-w-[92%] px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-md bg-black/85 text-white text-[11px] sm:text-sm font-medium text-center leading-snug shadow-md">
+              {activeSubtitleCue.text}
+            </span>
+          </div>
+        )}
+
         {/* Unavailable Stream Fallback */}
         {embedUnavailable && (
           <div className="absolute inset-0 z-30 bg-black flex flex-col items-center justify-center p-4 text-center overflow-hidden">
@@ -967,7 +1012,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
-        {/* StreamWilly Custom End Screen (NO YouTube Suggestions — ONLY Replay & Next Movie from StreamWilly) */}
+        {/* StreamWilly Custom End Screen (NO YouTube Suggestions — ONLY Replay & Next/Full Title) */}
         {hasEnded && (
           <div
             data-testid="streamwilly-end-screen"
@@ -985,10 +1030,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               <button
                 type="button"
                 onClick={handleReplay}
+                data-testid="end-screen-replay-btn"
                 className="min-h-[46px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
               >
                 <RotateCcw className="w-4 h-4" />
-                <span>Replay</span>
+                <span>{replayLabel}</span>
               </button>
 
               <button
@@ -1000,6 +1046,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                     handleReplay();
                   }
                 }}
+                data-testid="end-screen-next-btn"
                 className="min-h-[46px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center gap-2 transition-colors shadow-lg"
               >
                 <SkipForward className="w-4 h-4" />
@@ -1016,7 +1063,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              scheduleAutoHide();
+              if (!showCcMenu) scheduleAutoHide();
             }}
             className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between"
           >
@@ -1032,23 +1079,59 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               </div>
             </div>
 
-            {/* Center: Play / Pause */}
-            <div className="flex items-center justify-center">
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                aria-label={isPlaying ? 'Pause video' : 'Play video'}
-                className="pointer-events-auto w-14 h-14 rounded-full bg-[#E50914]/95 hover:bg-[#E50914] text-white flex items-center justify-center shadow-2xl border border-white/20 transition-transform active:scale-95"
-              >
-                {isPlaying ? (
-                  <Pause className="w-6 h-6" />
-                ) : (
-                  <Play className="w-6 h-6 fill-current ml-0.5" />
-                )}
-              </button>
+            {/* Center: Play / Pause (or CC Menu Popover) */}
+            <div className="relative flex items-center justify-center">
+              {!showCcMenu && (
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                  className="pointer-events-auto w-14 h-14 rounded-full bg-[#E50914]/95 hover:bg-[#E50914] text-white flex items-center justify-center shadow-2xl border border-white/20 transition-transform active:scale-95"
+                >
+                  {isPlaying ? (
+                    <Pause className="w-6 h-6" />
+                  ) : (
+                    <Play className="w-6 h-6 fill-current ml-0.5" />
+                  )}
+                </button>
+              )}
+
+              {showCcMenu && (
+                <div
+                  role="dialog"
+                  aria-label="Subtitles language"
+                  data-testid="player-cc-menu"
+                  className="pointer-events-auto w-56 rounded-2xl bg-[#141416]/95 border border-white/20 backdrop-blur-md p-2 shadow-2xl space-y-1"
+                >
+                  <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                    Subtitles / CC
+                  </p>
+                  <div className="grid grid-cols-2 gap-1">
+                    {SUBTITLE_LANGUAGES.map((lang) => {
+                      const selected = subtitleLang === lang;
+                      return (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => handleSelectSubtitleLang(lang)}
+                          data-testid={`player-cc-option-${lang}`}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors ${
+                            selected
+                              ? 'bg-[#E50914] text-white'
+                              : 'bg-white/5 hover:bg-white/15 text-neutral-200'
+                          }`}
+                        >
+                          <span>{lang}</span>
+                          {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Bottom Bar: Progress Bar + Play/Pause + Current/Total Time + Landscape Icon [ ] */}
+            {/* Bottom Bar: Progress Bar + Play/Pause + Time + CC + Landscape Icon [ ] */}
             <div className="pointer-events-auto px-3.5 pt-5 pb-2.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-2">
               <input
                 type="range"
@@ -1082,19 +1165,51 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleLandscapeToggle}
-                  aria-label={landscapeActive ? 'Exit landscape' : 'Landscape fullscreen'}
-                  data-testid="landscape-toggle-btn"
-                  className="min-h-[38px] min-w-[38px] rounded-lg hover:bg-white/15 flex items-center justify-center text-white"
-                >
-                  {landscapeActive ? (
-                    <Minimize2 className="w-4 h-4" />
-                  ) : (
-                    <Maximize2 className="w-4 h-4" />
-                  )}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCcMenu((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          clearAutoHideTimer();
+                        } else {
+                          scheduleAutoHide();
+                        }
+                        return next;
+                      });
+                    }}
+                    aria-label="Subtitles and closed captions"
+                    aria-expanded={showCcMenu}
+                    data-testid="player-cc-btn"
+                    className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                      subtitleLang !== 'Off'
+                        ? 'bg-[#E50914]/25 border-[#E50914] text-white'
+                        : 'bg-black/40 border-white/20 hover:bg-white/15 text-neutral-200'
+                    }`}
+                  >
+                    <Subtitles className="w-4 h-4" />
+                    <span>
+                      {subtitleLang === 'Off'
+                        ? 'CC'
+                        : `CC · ${SUBTITLE_SHORT_CODE[subtitleLang]}`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLandscapeToggle}
+                    aria-label={landscapeActive ? 'Exit landscape' : 'Landscape fullscreen'}
+                    data-testid="landscape-toggle-btn"
+                    className="min-h-[38px] min-w-[38px] rounded-lg hover:bg-white/15 flex items-center justify-center text-white"
+                  >
+                    {landscapeActive ? (
+                      <Minimize2 className="w-4 h-4" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

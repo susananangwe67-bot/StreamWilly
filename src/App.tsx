@@ -32,7 +32,13 @@ type PrimaryTab = 'home' | 'movies' | 'series' | 'funzone' | 'profile';
 type ScreenMode =
   | { kind: 'tab'; tab: PrimaryTab }
   | { kind: 'movieDetails'; movieId: string }
-  | { kind: 'movie'; movieId: string; startSeconds?: number }
+  | {
+      kind: 'movie';
+      movieId: string;
+      startSeconds?: number;
+      playTrailer?: boolean;
+      trailerYoutubeId?: string;
+    }
   | { kind: 'series'; seriesId: string; episodeId?: string }
   | { kind: 'search' }
   | { kind: 'soon' }
@@ -365,6 +371,15 @@ export default function App() {
 
   const openMovieDetails = (movie: MovieItem) => {
     navigateTo({ kind: 'movieDetails', movieId: movie.id });
+  };
+
+  const openMovieTrailer = (movie: MovieItem, trailerYoutubeId: string) => {
+    navigateTo({
+      kind: 'movie',
+      movieId: movie.id,
+      playTrailer: true,
+      trailerYoutubeId,
+    });
   };
 
   const openSeriesPage = (ser: SeriesItem, episodeId?: string) => {
@@ -855,6 +870,7 @@ export default function App() {
               viewerName={viewerName}
               onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
               onPlayMovie={(m) => openMovieWithAdGate(m, false)}
+              onWatchTrailer={openMovieTrailer}
               onToggleMyList={handleToggleWatchLater}
               onSelectMovieDetails={openMovieDetails}
               onShowToast={showToast}
@@ -868,6 +884,8 @@ export default function App() {
               adConfig={adConfig}
               isInWatchLater={watchLaterIds.includes(activeMovie.id)}
               initialStartSeconds={screen.startSeconds}
+              initialMode={screen.playTrailer ? 'trailer' : 'movie'}
+              initialTrailerYoutubeId={screen.trailerYoutubeId}
               viewerId={viewerId}
               viewerName={viewerName}
               onBack={() => navigateTo({ kind: 'movieDetails', movieId: activeMovie.id })}

@@ -43,6 +43,8 @@ export interface PersistentStore {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'streamwilly.json');
+const DEFAULT_ADMIN_PASSWORD_HASH =
+  'scrypt:594c4c6c265b7410db50e4f75ae2744c:55f7a5cd925ef9da2c1922226457ec2ce33338e807f1af05407b68f8ddc9afe8';
 
 const IMG_HERO = '/src/assets/images/hero_black_ops_1796499196128.jpg';
 const IMG_NIGHTBOUND = '/src/assets/images/series_nightbound_1796499196494.jpg';
@@ -255,6 +257,7 @@ function createSeedStore(): PersistentStore {
     profiles: [],
     watchProgress: [],
     adminSessionSecret: crypto.randomBytes(32).toString('hex'),
+    adminPasswordHash: DEFAULT_ADMIN_PASSWORD_HASH,
     stats: {
       baseSubscribers: 1240,
       baseViews: 4200000,
@@ -284,7 +287,7 @@ export function loadStore(): PersistentStore {
       adminPasswordHash:
         typeof parsed.adminPasswordHash === 'string' && parsed.adminPasswordHash.startsWith('scrypt:')
           ? parsed.adminPasswordHash
-          : undefined,
+          : DEFAULT_ADMIN_PASSWORD_HASH,
       movies: Array.isArray(parsed.movies) ? parsed.movies : [],
       series:
         Array.isArray(parsed.series) && parsed.series.length > 0
@@ -310,7 +313,7 @@ export function loadStore(): PersistentStore {
       watchProgress: Array.isArray(parsed.watchProgress) ? parsed.watchProgress : [],
       stats: parsed.stats || seeded.stats,
     };
-    if (!parsed.adminSessionSecret) {
+    if (!parsed.adminSessionSecret || !parsed.adminPasswordHash) {
       fs.writeFileSync(STORE_PATH, JSON.stringify(loaded, null, 2), 'utf8');
     }
     return loaded;

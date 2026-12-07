@@ -23,6 +23,7 @@ import {
   extractTmdbIdFromInput,
   fetchTmdbById,
   fetchTmdbCastAndDetails,
+  fetchTmdbFunZoneTrailers,
   fetchTmdbTrendingCatalog,
 } from './src/server/tmdb';
 import type {
@@ -42,6 +43,7 @@ import type {
   WatchProgressItem,
 } from './src/types/streamwilly';
 import { checkContentSafety } from './src/utils/safetyFilter';
+import { partitionFunZoneTrailers } from './src/utils/trailerPartition';
 import {
   classifyAndFilterYouTubeVideo,
   extractYouTubeChannelIdentifier,
@@ -174,9 +176,33 @@ function getEnvAdminPassword(): string {
   return (process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD_V2 || '').trim();
 }
 
+function isSafeCloudinaryMediaUrl(urlStr: string): boolean {
+  const trimmed = urlStr.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname !== 'res.cloudinary.com') return false;
+    return parsed.pathname.length > 5;
+  } catch {
+    return false;
+  }
+}
+
 function isSafeLocalVideoUrl(urlStr: string): boolean {
-  return /^\/uploads\/(movies|funzone)\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v)$/i.test(
-    urlStr.trim()
+  const trimmed = urlStr.trim();
+  return (
+    /^\/uploads\/(movies|funzone)\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v)$/i.test(
+      trimmed
+    ) || isSafeCloudinaryMediaUrl(trimmed)
+  );
+}
+
+function isSafePosterImageUrl(urlStr: string): boolean {
+  const trimmed = urlStr.trim();
+  return (
+    /^\/uploads\/[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/i.test(trimmed) ||
+    isSafeCloudinaryMediaUrl(trimmed)
   );
 }
 
@@ -377,7 +403,7 @@ async function startServer() {
   // Serve uploaded local ad images & MP4/WebM videos with HTTP range support
   app.use('/uploads', express.static(UPLOADS_DIR, { acceptRanges: true }));
 
-  // Public catalog endpoint (approved movies/series + admin FunZone trailers + TMDB trending fill)
+  // Public catalog endpoint (approved movies/series + exclusive unreleased FunZone trailers + TMDB trending)
   app.get('/api/catalog', async (req, res) => {
     const viewerId = String(req.query.viewerId || '').trim();
     const subscribersCount = store.stats.baseSubscribers + store.subscriptions.length;
@@ -385,11 +411,26 @@ async function startServer() {
       ? store.subscriptions.some((s) => s.userId === viewerId)
       : false;
 
+    const approvedMovies = store.movies.filter((m) => m.approved);
+    const approvedSeries = store.series.filter((s) => s.approved);
+    const tmdbTrending = await fetchTmdbTrendingCatalog();
+
+    const inAppMovies = [...approvedMovies, ...tmdbTrending.movies];
+    const inAppSeries = [...approvedSeries, ...tmdbTrending.series];
+    const tmdbFunZonePool = await fetchTmdbFunZoneTrailers(inAppMovies, inAppSeries);
+
+    const funzoneTrailers = partitionFunZoneTrailers({
+      tmdbFunZoneTrailers: tmdbFunZonePool,
+      adminTrailers: store.trailers,
+      inAppMovies,
+      inAppSeries,
+    });
+
     const trailerEngagement: Record<
       string,
       { likesCount: number; likedByMe: boolean; commentsCount: number }
     > = {};
-    for (const trl of store.trailers) {
+    for (const trl of funzoneTrailers) {
       const likesForTrailer = store.likes.filter(
         (l) => l.targetType === 'trailer' && l.targetId === trl.id
       );
@@ -403,12 +444,10 @@ async function startServer() {
       };
     }
 
-    const tmdbTrending = await fetchTmdbTrendingCatalog();
-
     res.json({
-      movies: store.movies.filter((m) => m.approved),
-      series: store.series.filter((s) => s.approved),
-      trailers: store.trailers,
+      movies: approvedMovies,
+      series: approvedSeries,
+      trailers: funzoneTrailers,
       tmdbTrending,
       trailerEngagement,
       localAds: store.localAds.filter((ad) => ad.active),
@@ -896,18 +935,16 @@ async function startServer() {
   app.get('/api/admin/auth-status', (req, res) => {
     const token = extractAdminTokenFromRequest(req);
     const authenticated = Boolean(token && verifyAdminToken(token));
-    const envPass = getEnvAdminPassword();
     res.json({
       authenticated,
       requiresSecretValue: false,
-      adminPasswordConfigured: Boolean(envPass || store.adminPasswordHash),
-      needsPasswordSetup: canSetupInitialPassword(store.adminPasswordHash, envPass),
+      adminPasswordConfigured: Boolean(store.adminPasswordHash),
+      needsPasswordSetup: canSetupInitialPassword(store.adminPasswordHash, ''),
     });
   });
 
   app.post('/api/admin/setup-password', (req, res) => {
-    const envPass = getEnvAdminPassword();
-    if (!canSetupInitialPassword(store.adminPasswordHash, envPass)) {
+    if (!canSetupInitialPassword(store.adminPasswordHash, '')) {
       res.status(403).json({ error: 'Admin password is already configured. Please sign in.' });
       return;
     }
@@ -934,20 +971,20 @@ async function startServer() {
       httpOnly: true,
       secure: isHttps,
       sameSite: isHttps ? 'none' : 'lax',
+      ...(isHttps ? { partitioned: true } : {}),
       maxAge: maxAgeMs,
       path: '/',
-    });
+    } as express.CookieOptions);
 
     res.json({ token, expiresAt: Date.now() + maxAgeMs });
   });
 
   app.post('/api/admin/login', (req, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    const envPass = getEnvAdminPassword();
 
-    if (!envPass && !store.adminPasswordHash) {
+    if (!store.adminPasswordHash) {
       res.status(400).json({
-        error: 'ADMIN_PASSWORD is not configured in Secrets yet. Set ADMIN_PASSWORD or create a password below.',
+        error: 'Admin password is not configured yet.',
       });
       return;
     }
@@ -955,7 +992,7 @@ async function startServer() {
     const passOk = verifyAdminPasswordInput({
       input: password,
       storedHash: store.adminPasswordHash,
-      envPassword: envPass,
+      envPassword: '',
     });
 
     if (!passOk) {
@@ -971,9 +1008,10 @@ async function startServer() {
       httpOnly: true,
       secure: isHttps,
       sameSite: isHttps ? 'none' : 'lax',
+      ...(isHttps ? { partitioned: true } : {}),
       maxAge: maxAgeMs,
       path: '/',
-    });
+    } as express.CookieOptions);
 
     res.json({ token, expiresAt: Date.now() + maxAgeMs });
   });
@@ -996,8 +1034,9 @@ async function startServer() {
       httpOnly: true,
       secure: isHttps,
       sameSite: isHttps ? 'none' : 'lax',
+      ...(isHttps ? { partitioned: true } : {}),
       path: '/',
-    });
+    } as express.CookieOptions);
     res.json({ ok: true });
   });
 
@@ -1121,6 +1160,8 @@ async function startServer() {
         store.movies.unshift({
           id: `mov-${crypto.randomUUID().slice(0, 8)}`,
           youtubeId: video.id,
+          trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
+          tmdbId: tmdb.tmdbId || undefined,
           title: cleanTitle,
           youtubeTitle: video.snippet.title,
           year: tmdb.year || new Date(video.snippet.publishedAt).getFullYear() || 2024,
@@ -1176,8 +1217,10 @@ async function startServer() {
     const youtubeInput = String(req.body?.youtubeUrl || '').trim();
     const rawTmdbInput = String(req.body?.tmdbId || '').trim();
     const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
-    const rawVideoUrl = String(req.body?.videoUrl || '').trim();
+    const rawVideoUrl = String(req.body?.videoUrl || req.body?.video_url || '').trim();
     const hasUploadedVideo = isSafeLocalVideoUrl(rawVideoUrl);
+    const rawPosterUrl = String(req.body?.posterUrl || req.body?.poster_url || '').trim();
+    const hasUploadedPoster = isSafePosterImageUrl(rawPosterUrl);
     const requestedVideoType: VideoSourceType =
       hasUploadedVideo || req.body?.videoType === 'upload' ? 'upload' : 'youtube';
 
@@ -1271,6 +1314,7 @@ async function startServer() {
     const newMovie: MovieItem = {
       id: `mov-${crypto.randomUUID().slice(0, 8)}`,
       youtubeId,
+      trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
       videoType: hasUploadedVideo ? requestedVideoType : 'youtube',
       videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
       tmdbId: tmdb.tmdbId || parsedTmdbId || undefined,
@@ -1287,9 +1331,17 @@ async function startServer() {
         tmdb.overview ||
         ytDesc ||
         'Full-length feature presentation.',
-      posterUrl: tmdb.posterUrl || ytThumb || posterByCategory[category],
+      posterUrl:
+        (hasUploadedPoster ? rawPosterUrl : '') ||
+        tmdb.posterUrl ||
+        ytThumb ||
+        posterByCategory[category],
       backdropUrl:
-        tmdb.backdropUrl || tmdb.posterUrl || ytThumb || posterByCategory[category],
+        tmdb.backdropUrl ||
+        (hasUploadedPoster ? rawPosterUrl : '') ||
+        tmdb.posterUrl ||
+        ytThumb ||
+        posterByCategory[category],
       channelTitle: 'StreamWilly',
       approved: true,
       frontPage: req.body?.frontPage !== false,
@@ -1374,8 +1426,17 @@ async function startServer() {
       'Kenyan Movies': '/src/assets/images/poster_kenyan_thriller_1796499198424.jpg',
     };
 
-    const backdrop = tmdb.backdropUrl || tmdb.posterUrl || posterByCategory[category];
-    const poster = tmdb.posterUrl || posterByCategory[category];
+    const rawPosterUrl = String(req.body?.posterUrl || req.body?.poster_url || '').trim();
+    const hasUploadedPoster = isSafePosterImageUrl(rawPosterUrl);
+    const backdrop =
+      tmdb.backdropUrl ||
+      (hasUploadedPoster ? rawPosterUrl : '') ||
+      tmdb.posterUrl ||
+      posterByCategory[category];
+    const poster =
+      (hasUploadedPoster ? rawPosterUrl : '') ||
+      tmdb.posterUrl ||
+      posterByCategory[category];
     const resolvedYear =
       rawYear >= 1950 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
 
@@ -1553,6 +1614,8 @@ async function startServer() {
       'Kenyan Movies': '/src/assets/images/poster_kenyan_thriller_1796499198424.jpg',
     };
 
+    const rawPosterUrl = String(req.body?.posterUrl || req.body?.poster_url || '').trim();
+    const hasUploadedPoster = isSafePosterImageUrl(rawPosterUrl);
     const trailer: AdminTrailer = {
       id: `trl-${crypto.randomUUID().slice(0, 8)}`,
       title: rawTitle || `${tmdb?.title || 'Spotlight'} — Official Trailer`,
@@ -1564,6 +1627,7 @@ async function startServer() {
       description:
         description || tmdb?.overview || 'Official trailer spotlight on StreamWilly FunZone.',
       posterUrl:
+        (hasUploadedPoster ? rawPosterUrl : '') ||
         tmdb?.backdropUrl ||
         tmdb?.posterUrl ||
         (youtubeId

@@ -51,7 +51,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     '720p HD',
     '480p Data Saver',
   ];
-  const languages = ['English', 'Swahili', 'Hindi', 'French'];
+  const languages = ['English'];
 
   const displayName = viewerProfile?.displayName || viewerName || 'StreamWilly Viewer';
   const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'S';

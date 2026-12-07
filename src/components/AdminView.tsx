@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileArchive,
   Film,
+  Image as ImageIcon,
   Inbox,
   KeyRound,
   Layers,
@@ -22,6 +23,7 @@ import {
   Video,
   Youtube,
 } from 'lucide-react';
+import { uploadToCloudinary } from '../utils/cloudinary';
 import type {
   AdConfig,
   AdminStats,
@@ -146,14 +148,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [importingChannel, setImportingChannel] = useState(false);
 
-  // Hybrid Add Movie (Option 1: Upload MP4 OR Option 2: YouTube Link / TMDB ID)
+  // Hybrid Add Movie (Option 1: Upload MP4 + Poster to Cloudinary OR Option 2: YouTube Link / TMDB ID)
   const [movieTitle, setMovieTitle] = useState('');
   const [movieSourceMode, setMovieSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [movieYtUrl, setMovieYtUrl] = useState('');
   const [movieTmdbId, setMovieTmdbId] = useState('');
+  const [movieVideoFile, setMovieVideoFile] = useState<File | null>(null);
   const [movieUploadedUrl, setMovieUploadedUrl] = useState('');
   const [movieUploadProgress, setMovieUploadProgress] = useState<number | null>(null);
   const [movieUploadName, setMovieUploadName] = useState('');
+  const [moviePosterFile, setMoviePosterFile] = useState<File | null>(null);
+  const [moviePosterUploadedUrl, setMoviePosterUploadedUrl] = useState('');
+  const [moviePosterProgress, setMoviePosterProgress] = useState<number | null>(null);
+  const [moviePosterName, setMoviePosterName] = useState('');
+  const [moviePosterPreviewUrl, setMoviePosterPreviewUrl] = useState('');
+  const [movieUploadError, setMovieUploadError] = useState<string | null>(null);
   const [movieCategory, setMovieCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [addingMovie, setAddingMovie] = useState(false);
@@ -227,56 +236,26 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setErrorMessage(msg);
   };
 
+  useEffect(() => {
+    return () => {
+      if (moviePosterPreviewUrl) {
+        URL.revokeObjectURL(moviePosterPreviewUrl);
+      }
+    };
+  }, [moviePosterPreviewUrl]);
+
   const uploadVideoFile = useCallback(
     (
       file: File,
-      bucket: 'movies' | 'funzone',
+      _bucket: 'movies' | 'funzone',
       onProgress: (pct: number) => void
     ): Promise<string> => {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open(
-          'POST',
-          `/api/admin/upload-video?bucket=${encodeURIComponent(bucket)}`,
-          true
-        );
-        xhr.withCredentials = true;
-        const activeToken = sessionToken || readStoredAdminToken();
-        if (activeToken) {
-          xhr.setRequestHeader('Authorization', `Bearer ${activeToken}`);
-        }
-        xhr.setRequestHeader('X-File-Name', file.name);
-        xhr.setRequestHeader('X-Upload-Bucket', bucket);
-        xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
-
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && ev.total > 0) {
-            onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
-          }
-        };
-
-        xhr.onload = () => {
-          try {
-            const payload = JSON.parse(xhr.responseText || '{}') as {
-              videoUrl?: string;
-              error?: string;
-            };
-            if (xhr.status >= 200 && xhr.status < 300 && payload.videoUrl) {
-              onProgress(100);
-              resolve(payload.videoUrl);
-            } else {
-              reject(new Error(payload.error || 'Video upload failed.'));
-            }
-          } catch {
-            reject(new Error('Video upload failed.'));
-          }
-        };
-
-        xhr.onerror = () => reject(new Error('Network error uploading video.'));
-        xhr.send(file);
+      return uploadToCloudinary(file, {
+        resourceType: 'video',
+        onProgress,
       });
     },
-    [sessionToken]
+    []
   );
 
   const handleAdminLogout = useCallback(async () => {
@@ -325,7 +304,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/auth-status', { credentials: 'include' })
+    fetch('/api/admin/auth-status', {
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+    })
       .then(async (r) => {
         if (!r.ok) return null;
         return (await r.json()) as {
@@ -340,6 +322,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setAdminPasswordConfigured(d.adminPasswordConfigured !== false);
         setNeedsPasswordSetup(setupNeeded);
         setShowSetupForm(setupNeeded);
+        if (d.authenticated) {
+          setAuthenticated(true);
+        } else {
+          writeStoredAdminToken(null);
+          setSessionToken(null);
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -348,7 +336,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [buildAuthHeaders]);
 
   useEffect(() => {
     if (authenticated) {
@@ -531,21 +519,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleMovieVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMovieVideoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setMovieUploadError(null);
+    setMovieVideoFile(file);
     setMovieUploadName(file.name);
-    setMovieUploadProgress(1);
+    setMovieUploadedUrl('');
+    setMovieUploadProgress(null);
     setMovieSourceMode('upload');
-    try {
-      const url = await uploadVideoFile(file, 'movies', setMovieUploadProgress);
-      setMovieUploadedUrl(url);
-      flashSuccess(`Uploaded "${file.name}" ready to publish!`);
-    } catch (err) {
-      setMovieUploadProgress(null);
-      setMovieUploadedUrl('');
-      flashError(err instanceof Error ? err.message : 'Video upload failed.');
+  };
+
+  const handleMoviePosterSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMovieUploadError(null);
+    if (moviePosterPreviewUrl) {
+      URL.revokeObjectURL(moviePosterPreviewUrl);
     }
+    setMoviePosterFile(file);
+    setMoviePosterName(file.name);
+    setMoviePosterUploadedUrl('');
+    setMoviePosterProgress(null);
+    setMoviePosterPreviewUrl(URL.createObjectURL(file));
+    setMovieSourceMode('upload');
   };
 
   const handleSeriesVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -601,6 +598,100 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleCreateMovie = async (e: React.FormEvent) => {
     e.preventDefault();
+    setMovieUploadError(null);
+
+    if (movieSourceMode === 'upload') {
+      if (!movieTitle.trim()) {
+        const msg = 'Please enter a Movie Title before uploading.';
+        setMovieUploadError(msg);
+        flashError(msg);
+        return;
+      }
+      if (!movieUploadedUrl && !movieVideoFile) {
+        const msg = 'Please select an MP4/WebM/MOV video file to upload.';
+        setMovieUploadError(msg);
+        flashError(msg);
+        return;
+      }
+
+      setAddingMovie(true);
+      try {
+        let finalVideoUrl = movieUploadedUrl;
+        if (!finalVideoUrl && movieVideoFile) {
+          setMovieUploadProgress(1);
+          finalVideoUrl = await uploadToCloudinary(movieVideoFile, {
+            resourceType: 'video',
+            onProgress: (pct) => setMovieUploadProgress(pct),
+          });
+          setMovieUploadedUrl(finalVideoUrl);
+        }
+
+        let finalPosterUrl = moviePosterUploadedUrl;
+        if (!finalPosterUrl && moviePosterFile) {
+          setMoviePosterProgress(1);
+          finalPosterUrl = await uploadToCloudinary(moviePosterFile, {
+            resourceType: 'image',
+            onProgress: (pct) => setMoviePosterProgress(pct),
+          });
+          setMoviePosterUploadedUrl(finalPosterUrl);
+        }
+
+        const resp = await fetch('/api/admin/movies', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({
+            title: movieTitle.trim(),
+            videoType: 'upload',
+            videoUrl: finalVideoUrl,
+            video_url: finalVideoUrl,
+            posterUrl: finalPosterUrl || undefined,
+            poster_url: finalPosterUrl || undefined,
+            category: movieCategory,
+            frontPage: true,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          const msg = data.error || 'Could not save uploaded movie.';
+          setMovieUploadError(msg);
+          flashError(msg);
+          return;
+        }
+
+        setMovies((prev) => [data.movie, ...prev]);
+        setStats(data.stats);
+        setMovieTitle('');
+        setMovieVideoFile(null);
+        setMovieUploadedUrl('');
+        setMovieUploadProgress(null);
+        setMovieUploadName('');
+        setMoviePosterFile(null);
+        setMoviePosterUploadedUrl('');
+        setMoviePosterProgress(null);
+        setMoviePosterName('');
+        if (moviePosterPreviewUrl) {
+          URL.revokeObjectURL(moviePosterPreviewUrl);
+          setMoviePosterPreviewUrl('');
+        }
+        setMovieUploadError(null);
+        flashSuccess(`Uploaded "${data.movie.title}" to Cloudinary & saved to catalog.`);
+        onCatalogMutated();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Cloudinary upload failed. Please try again.';
+        if (!movieUploadedUrl) setMovieUploadProgress(null);
+        if (!moviePosterUploadedUrl) setMoviePosterProgress(null);
+        setErrorMessage(null);
+        setMovieUploadError(msg);
+      } finally {
+        setAddingMovie(false);
+      }
+      return;
+    }
+
     setAddingMovie(true);
     try {
       const resp = await fetch('/api/admin/movies', {
@@ -609,8 +700,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         headers: buildAuthHeaders(true),
         body: JSON.stringify({
           title: movieTitle,
-          videoType: movieSourceMode === 'upload' && movieUploadedUrl ? 'upload' : 'youtube',
-          videoUrl: movieSourceMode === 'upload' ? movieUploadedUrl : undefined,
+          videoType: 'youtube',
           youtubeUrl: movieYtUrl,
           tmdbId: movieTmdbId,
           category: movieCategory,
@@ -619,7 +709,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        flashError(data.error || 'Could not add movie.');
+        const msg = data.error || 'Could not add movie.';
+        setMovieUploadError(msg);
+        flashError(msg);
         return;
       }
       setMovies((prev) => [data.movie, ...prev]);
@@ -627,15 +719,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setMovieTitle('');
       setMovieYtUrl('');
       setMovieTmdbId('');
-      setMovieUploadedUrl('');
-      setMovieUploadProgress(null);
-      setMovieUploadName('');
-      flashSuccess(
-        `Added "${data.movie.title}" (${
-          data.movie.videoType === 'upload' ? 'Uploaded MP4' : 'YouTube/TMDB Stream'
-        }).`
-      );
+      flashSuccess(`Added "${data.movie.title}" (YouTube/TMDB Stream).`);
       onCatalogMutated();
+    } catch {
+      const msg = 'Network error saving movie.';
+      setMovieUploadError(msg);
+      flashError(msg);
     } finally {
       setAddingMovie(false);
     }
@@ -1030,6 +1119,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   type={showPassword ? 'text' : 'password'}
                   required
                   minLength={showSetupForm ? 4 : 1}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="current-password"
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder={showSetupForm ? 'Type your new password (min 4 chars)' : 'Enter Admin Password'}
@@ -1455,37 +1548,94 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </select>
 
                 {movieSourceMode === 'upload' ? (
-                  <div className="sm:col-span-2 space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
-                    <label className="flex items-center justify-between gap-3 cursor-pointer">
-                      <span className="text-xs text-neutral-300 truncate">
-                        {movieUploadName || 'Choose MP4, WebM, or MOV video file from phone/PC'}
-                      </span>
-                      <span className="px-3 py-1.5 rounded-lg bg-[#E50914] text-white text-xs font-bold shrink-0">
-                        Upload Video File
-                      </span>
-                      <input
-                        type="file"
-                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
-                        onChange={handleMovieVideoSelect}
-                        className="hidden"
-                      />
-                    </label>
-                    {movieUploadProgress !== null && (
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-[11px] font-semibold text-neutral-300 tabular-nums">
-                          <span>
-                            {movieUploadProgress === 100 ? 'Upload complete' : 'Uploading...'}
+                  <div className="sm:col-span-2 space-y-3">
+                    {/* Video MP4 File Picker + Progress */}
+                    <div className="space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Video className="w-4 h-4 text-[#E50914] shrink-0" />
+                          <span className="text-xs text-neutral-300 truncate">
+                            {movieUploadName || 'Choose MP4, WebM, or MOV video file'}
                           </span>
-                          <span>{movieUploadProgress}%</span>
                         </div>
-                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                          <div
-                            className="h-full bg-[#E50914] transition-all"
-                            style={{ width: `${movieUploadProgress}%` }}
-                          />
+                        <span className="px-3 py-1.5 rounded-lg bg-[#E50914] text-white text-xs font-bold shrink-0">
+                          Select Video
+                        </span>
+                        <input
+                          type="file"
+                          data-testid="movie-video-file-input"
+                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
+                          onChange={handleMovieVideoSelect}
+                          className="hidden"
+                        />
+                      </label>
+                      {movieUploadProgress !== null && (
+                        <div className="space-y-1" data-testid="movie-video-progress">
+                          <div className="flex justify-between text-[11px] font-semibold text-neutral-300 tabular-nums">
+                            <span>
+                              {movieUploadProgress === 100
+                                ? 'Video uploaded to Cloudinary ✓'
+                                : 'Uploading video to Cloudinary...'}
+                            </span>
+                            <span>{movieUploadProgress}%</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[#E50914] transition-all"
+                              style={{ width: `${movieUploadProgress}%` }}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
+
+                    {/* Poster Image Picker + Preview + Progress */}
+                    <div className="space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {moviePosterPreviewUrl ? (
+                            <img
+                              src={moviePosterPreviewUrl}
+                              alt="Poster preview"
+                              className="w-8 h-11 rounded object-cover border border-white/20 shrink-0"
+                            />
+                          ) : (
+                            <ImageIcon className="w-4 h-4 text-[#E50914] shrink-0" />
+                          )}
+                          <span className="text-xs text-neutral-300 truncate">
+                            {moviePosterName || 'Choose Poster Image (JPG, PNG, WebP)'}
+                          </span>
+                        </div>
+                        <span className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0">
+                          Select Poster
+                        </span>
+                        <input
+                          type="file"
+                          data-testid="movie-poster-file-input"
+                          accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                          onChange={handleMoviePosterSelect}
+                          className="hidden"
+                        />
+                      </label>
+                      {moviePosterProgress !== null && (
+                        <div className="space-y-1" data-testid="movie-poster-progress">
+                          <div className="flex justify-between text-[11px] font-semibold text-neutral-300 tabular-nums">
+                            <span>
+                              {moviePosterProgress === 100
+                                ? 'Poster uploaded to Cloudinary ✓'
+                                : 'Uploading poster to Cloudinary...'}
+                            </span>
+                            <span>{moviePosterProgress}%</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[#E50914] transition-all"
+                              style={{ width: `${moviePosterProgress}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -1508,12 +1658,29 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </>
                 )}
 
+                {movieUploadError && (
+                  <div
+                    role="alert"
+                    data-testid="movie-upload-error"
+                    className="sm:col-span-2 rounded-xl bg-red-500/15 border border-red-500/35 px-3.5 py-2.5 text-xs font-semibold text-red-300"
+                  >
+                    {movieUploadError}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={addingMovie}
+                  data-testid="admin-upload-movie-submit"
                   className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  {addingMovie ? 'Fetching TMDB & Publishing...' : 'Publish Movie'}
+                  {addingMovie
+                    ? movieSourceMode === 'upload'
+                      ? 'Uploading to Cloudinary...'
+                      : 'Fetching TMDB & Publishing...'
+                    : movieSourceMode === 'upload'
+                      ? 'Upload Movie'
+                      : 'Publish Movie'}
                 </button>
               </form>
             </section>
@@ -1897,7 +2064,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <div className="space-y-1.5 rounded-xl bg-[#0A0A0A] border border-white/15 p-2.5">
                     <label className="flex items-center justify-between gap-2 cursor-pointer">
                       <span className="text-xs text-neutral-300 truncate">
-                        {trailerUploadName || 'Upload MP4/WebM to bucket "funzone"'}
+                        {trailerUploadName || 'Upload MP4/WebM trailer to Cloudinary'}
                       </span>
                       <span className="px-2.5 py-1 rounded-lg bg-[#E50914] text-white text-[11px] font-bold shrink-0">
                         Upload Video

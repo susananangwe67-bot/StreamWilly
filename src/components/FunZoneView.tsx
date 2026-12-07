@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,6 +11,7 @@ import {
   MessageCircle,
   Send,
   Share2,
+  Subtitles,
   Volume2,
   VolumeX,
   X,
@@ -21,6 +23,14 @@ import {
   syncRequestToFirestore,
 } from '../firebase';
 import type { AdminTrailer, TitleComment } from '../types/streamwilly';
+import {
+  SUBTITLE_LANGUAGES,
+  SUBTITLE_SHORT_CODE,
+  getActiveSubtitleCue,
+  loadSubtitlePreference,
+  saveSubtitlePreference,
+  type SubtitleLanguage,
+} from '../utils/subtitles';
 import {
   PRIVACY_EMBED_HOST,
   loadYouTubeIframeAPI,
@@ -37,6 +47,7 @@ interface FunZoneFullPlayerProps {
   stageHeight: number;
   muted: boolean;
   onToggleMute: () => void;
+  onTimeUpdate?: (seconds: number) => void;
 }
 
 const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
@@ -49,6 +60,7 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
   stageHeight,
   muted,
   onToggleMute,
+  onTimeUpdate,
 }) => {
   const domId = `sw-fz-${useId().replace(/:/g, '')}`;
   const playerRef = useRef<YTPlayerInstance | null>(null);
@@ -57,6 +69,9 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
   const [unavailable, setUnavailable] = useState(false);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const elapsedFallbackRef = useRef(0);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  onTimeUpdateRef.current = onTimeUpdate;
 
   const useDirectVideo =
     (videoType === 'upload' && Boolean(videoUrl)) ||
@@ -127,6 +142,7 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
           rel: 0,
           modestbranding: 1,
           controls: 0,
+          cc_load_policy: 0,
           iv_load_policy: 3,
           disablekb: 1,
           fs: 0,
@@ -204,11 +220,39 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
     }
   }, [muted, useDirectVideo]);
 
-  // Compute full-bleed cover dimensions so video fills 100% of vertical screen edge-to-edge
+  // Track playback position for timed CC subtitles across direct uploads and YT embeds
+  useEffect(() => {
+    elapsedFallbackRef.current = 0;
+    const timer = window.setInterval(() => {
+      let cur: number | null = null;
+      if (useDirectVideo && directVideoRef.current) {
+        cur = directVideoRef.current.currentTime;
+      } else if (playerRef.current) {
+        try {
+          const t = playerRef.current.getCurrentTime();
+          if (typeof t === 'number' && Number.isFinite(t) && t >= 0) {
+            cur = t;
+          }
+        } catch {
+          // fallback below
+        }
+      }
+      if (cur === null || cur === 0) {
+        elapsedFallbackRef.current += 0.5;
+        cur = elapsedFallbackRef.current;
+      } else {
+        elapsedFallbackRef.current = cur;
+      }
+      onTimeUpdateRef.current?.(cur);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [videoId, videoUrl, useDirectVideo]);
+
+  // Compute full-bleed cover dimensions so video fills 100% of vertical screen edge-to-edge without edge chrome
   const safeW = Math.max(320, stageWidth);
   const safeH = Math.max(480, stageHeight);
-  const coverW = Math.max(safeW, safeH * (16 / 9)) * 1.08;
-  const coverH = Math.max(safeH, safeW * (9 / 16)) * 1.08;
+  const coverW = Math.max(safeW, safeH * (16 / 9)) * 1.14;
+  const coverH = Math.max(safeH, safeW * (9 / 16)) * 1.14;
 
   return (
     <div className="absolute inset-0 bg-black overflow-hidden">
@@ -218,7 +262,7 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
         alt={title}
         referrerPolicy="no-referrer"
         className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-300 ${
-          isPlaying ? 'opacity-0' : 'opacity-80'
+          isPlaying ? 'opacity-0' : 'opacity-95'
         }`}
       />
 
@@ -261,18 +305,18 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
       />
 
       {unavailable && (
-        <div className="absolute inset-0 z-20 bg-black/80 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
+        <div className="absolute inset-0 z-20 bg-black flex flex-col items-center justify-center p-6 text-center pointer-events-none">
           <img
             src={posterUrl}
             alt={title}
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-35"
+            className="absolute inset-0 w-full h-full object-cover opacity-55"
           />
-          <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/85 border border-white/10">
+          <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/85 border border-white/15 backdrop-blur-md">
             <p className="text-sm font-semibold text-white">
               Trailer preview unavailable
             </p>
-            <p className="text-xs text-neutral-400 mt-1">
+            <p className="text-xs text-neutral-300 mt-1">
               Swipe up for the next trailer or request the full title on the right.
             </p>
           </div>
@@ -297,6 +341,8 @@ interface FunZoneViewProps {
 }
 
 function inferTrailerRequestType(trailer: AdminTrailer): 'movie' | 'series' {
+  if (trailer.mediaType === 'tv') return 'series';
+  if (trailer.mediaType === 'movie') return 'movie';
   const hay = `${trailer.title} ${trailer.description}`.toLowerCase();
   if (hay.includes('series') || hay.includes('season') || hay.includes('episode')) {
     return 'series';
@@ -337,6 +383,34 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   // Share bottom sheet state
   const [shareTrailer, setShareTrailer] = useState<AdminTrailer | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  // Per-trailer Closed Captions (CC) state
+  const [subtitleByTrailerId, setSubtitleByTrailerId] = useState<
+    Record<string, SubtitleLanguage>
+  >({});
+  const [showCcMenu, setShowCcMenu] = useState(false);
+  const [playbackTime, setPlaybackTime] = useState(0);
+
+  const activeTrailer = trailers[activeIndex] || null;
+  const activeSubtitleLang: SubtitleLanguage = activeTrailer
+    ? subtitleByTrailerId[activeTrailer.id] ??
+      loadSubtitlePreference(`trailer:${activeTrailer.id}`)
+    : 'Off';
+
+  useEffect(() => {
+    setShowCcMenu(false);
+    setPlaybackTime(0);
+  }, [activeIndex, activeTrailer?.id]);
+
+  const handleSelectFunZoneSubtitle = (lang: SubtitleLanguage) => {
+    if (!activeTrailer) return;
+    saveSubtitlePreference(`trailer:${activeTrailer.id}`, lang);
+    setSubtitleByTrailerId((prev) => ({
+      ...prev,
+      [activeTrailer.id]: lang,
+    }));
+    setShowCcMenu(false);
+  };
 
   useEffect(() => {
     const el = feedRef.current;
@@ -606,15 +680,74 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={handleToggleMute}
-          aria-label={muted ? 'Unmute trailer sound' : 'Mute trailer sound'}
-          className="pointer-events-auto min-h-[36px] px-3 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 backdrop-blur-md"
-        >
-          {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          <span>{muted ? 'Tap to unmute' : 'Sound On'}</span>
-        </button>
+        <div className="relative flex items-center gap-2 pointer-events-auto">
+          {activeTrailer && (
+            <button
+              type="button"
+              onClick={() => setShowCcMenu((v) => !v)}
+              aria-label="Subtitles and closed captions"
+              aria-expanded={showCcMenu}
+              data-testid={`funzone-cc-btn-${activeTrailer.id}`}
+              className={`min-h-[36px] px-2.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 backdrop-blur-md transition-colors ${
+                activeSubtitleLang !== 'Off'
+                  ? 'bg-[#E50914] border-[#E50914] text-white'
+                  : 'bg-black/60 hover:bg-black/80 border-white/20 text-white'
+              }`}
+            >
+              <Subtitles className="w-3.5 h-3.5" />
+              <span>
+                {activeSubtitleLang === 'Off'
+                  ? 'CC'
+                  : `CC · ${SUBTITLE_SHORT_CODE[activeSubtitleLang]}`}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            aria-label={muted ? 'Unmute trailer sound' : 'Mute trailer sound'}
+            className="min-h-[36px] px-3 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 backdrop-blur-md"
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            <span>{muted ? 'Tap to unmute' : 'Sound On'}</span>
+          </button>
+
+          {showCcMenu && activeTrailer && (
+            <div
+              role="menu"
+              aria-label="Subtitle language"
+              data-testid="funzone-cc-menu"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute right-0 top-11 z-40 w-44 rounded-xl bg-[#141416]/95 backdrop-blur-md border border-white/15 shadow-2xl overflow-hidden py-1"
+            >
+              <p className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-400 border-b border-white/10">
+                CC / Subtitles
+              </p>
+              {SUBTITLE_LANGUAGES.map((lang) => {
+                const selected = activeSubtitleLang === lang;
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    data-testid={`funzone-cc-option-${lang}`}
+                    onClick={() => handleSelectFunZoneSubtitle(lang)}
+                    className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between transition-colors ${
+                      selected
+                        ? 'bg-[#E50914]/20 text-white'
+                        : 'text-neutral-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <span>{lang}</span>
+                    {selected && <Check className="w-3.5 h-3.5 text-[#E50914]" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </header>
 
       {/* Center Tap Mute/Unmute Feedback Pill */}
@@ -673,6 +806,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                   stageHeight={stageSize.height}
                   muted={muted}
                   onToggleMute={handleToggleMute}
+                  onTimeUpdate={setPlaybackTime}
                 />
               ) : (
                 <img
@@ -686,17 +820,57 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
               {/* Bottom & Right Scrim for high-contrast TikTok legibility */}
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/95 via-black/55 to-transparent z-10" />
 
-              {/* BOTTOM LEFT: Movie/Series Title (bold), @StreamWilly, Short Description */}
+              {/* Closed Captions (CC) clean bottom overlay */}
+              {isActiveSlide &&
+                (() => {
+                  const slideLang: SubtitleLanguage =
+                    subtitleByTrailerId[trailer.id] ??
+                    loadSubtitlePreference(`trailer:${trailer.id}`);
+                  const cue = getActiveSubtitleCue({
+                    lang: slideLang,
+                    title: trailer.title,
+                    description: trailer.description,
+                    currentTime: playbackTime,
+                  });
+                  if (!cue) return null;
+                  return (
+                    <div
+                      data-testid="funzone-cc-caption"
+                      dir={cue.isRtl ? 'rtl' : 'ltr'}
+                      className="pointer-events-none absolute left-4 right-24 bottom-[168px] z-20 flex justify-start"
+                    >
+                      <span className="max-w-md px-3 py-1 rounded-md bg-black/80 text-white text-xs sm:text-sm font-medium leading-snug shadow-lg border border-white/10">
+                        {cue.text}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+              {/* BOTTOM LEFT: Upcoming Badge, @StreamWilly, Movie/Series Title (bold), Short Description */}
               <div className="pointer-events-none absolute left-4 right-24 bottom-5 z-20 space-y-1.5 max-w-md">
-                <div className="inline-flex items-center gap-1.5">
-                  <span className="w-5 h-5 rounded-full bg-[#E50914] flex items-center justify-center font-display font-extrabold text-[10px] text-white">
+                <button
+                  type="button"
+                  onClick={() => handleRequestMovieOrSeries(trailer)}
+                  disabled={isBusy}
+                  data-testid={`funzone-upcoming-badge-${trailer.id}`}
+                  className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E50914]/90 hover:bg-[#E50914] border border-white/25 text-[10px] font-extrabold uppercase tracking-wider text-white shadow-lg transition-transform active:scale-95"
+                >
+                  <span>
+                    {isRequested
+                      ? 'REQUEST SENT ✓'
+                      : 'NOT YET AVAILABLE - REQUEST'}
+                  </span>
+                </button>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="w-5 h-5 rounded-full bg-[#E50914] flex items-center justify-center font-display font-extrabold text-[10px] text-white shrink-0">
                     S
                   </span>
                   <span className="text-sm font-bold text-white drop-shadow">
                     @StreamWilly
                   </span>
-                  <span className="text-[11px] text-neutral-300 drop-shadow">
-                    · {trailer.category} · {trailer.year}
+                  <span className="text-[11px] text-neutral-300 drop-shadow truncate">
+                    · {trailer.mediaType === 'tv' ? 'Series' : trailer.category} · {trailer.year}
                   </span>
                 </div>
 

@@ -87,3 +87,27 @@ test('admin session token remains valid across restarts using persisted sessionS
   assert.equal(verifyAdminToken(`${token}x`, persistedSecret, issuedAt + 1000), false);
   assert.equal(verifyAdminToken(token, 'b'.repeat(64), issuedAt + 1000), false);
 });
+
+test('strictly accepts exact case-sensitive Wilson hash and rejects wilson and WILSON', () => {
+  const configuredHash =
+    'scrypt:594c4c6c265b7410db50e4f75ae2744c:55f7a5cd925ef9da2c1922226457ec2ce33338e807f1af05407b68f8ddc9afe8';
+
+  assert.equal(canSetupInitialPassword(configuredHash, ''), false);
+  assert.equal(
+    verifyAdminPasswordInput({ input: 'Wilson', storedHash: configuredHash, envPassword: '' }),
+    true
+  );
+  assert.equal(
+    verifyAdminPasswordInput({ input: 'wilson', storedHash: configuredHash, envPassword: '' }),
+    false
+  );
+  assert.equal(
+    verifyAdminPasswordInput({ input: 'WILSON', storedHash: configuredHash, envPassword: '' }),
+    false
+  );
+  assert.equal(
+    verifyAdminPasswordInput({ input: '', storedHash: configuredHash, envPassword: '' }),
+    false
+  );
+});
+

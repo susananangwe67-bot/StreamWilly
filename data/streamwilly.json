@@ -1,5 +1,6 @@
 {
   "adminSessionSecret": "1da350c95a6166b77587dcf31e4e0c59c13bd6d71eaa3fdac7f11ae4c3da90e4",
+  "adminPasswordHash": "scrypt:594c4c6c265b7410db50e4f75ae2744c:55f7a5cd925ef9da2c1922226457ec2ce33338e807f1af05407b68f8ddc9afe8",
   "movies": [],
   "series": [
     {
@@ -75,7 +76,7 @@
           ]
         }
       ],
-      "views": 120000,
+      "views": 120001,
       "cast": []
     }
   ],
@@ -145,6 +146,20 @@
       "targetType": "series",
       "userId": "seed-viewer-2",
       "createdAt": "2026-12-06T07:57:59.014Z"
+    },
+    {
+      "id": "like-3089d650",
+      "targetId": "fz-tmdb-movie-1765072",
+      "targetType": "trailer",
+      "userId": "viewer-d48neptb-mxd1pxxj",
+      "createdAt": "2026-12-07T09:06:37.717Z"
+    },
+    {
+      "id": "like-3f703bde",
+      "targetId": "fz-tmdb-movie-1765072",
+      "targetType": "trailer",
+      "userId": "viewer-13sk02qb-mxd1qzom",
+      "createdAt": "2026-12-07T09:07:25.615Z"
     }
   ],
   "subscriptions": [
@@ -168,6 +183,36 @@
   ],
   "requests": [
     {
+      "id": "req-b939ee62",
+      "userId": "viewer-o99qnvlg-mxd2wr8m",
+      "requesterName": "StreamWilly Viewer",
+      "trailerId": "fz-tmdb-movie-1765072",
+      "title": "You Can See Everything",
+      "type": "movie",
+      "status": "pending",
+      "createdAt": "2026-12-07T09:39:53.301Z"
+    },
+    {
+      "id": "req-f4151d8e",
+      "userId": "viewer-13sk02qb-mxd1qzom",
+      "requesterName": "StreamWilly Viewer",
+      "trailerId": "fz-tmdb-movie-1765072",
+      "title": "You Can See Everything",
+      "type": "movie",
+      "status": "pending",
+      "createdAt": "2026-12-07T09:07:26.564Z"
+    },
+    {
+      "id": "req-87aa3d5c",
+      "userId": "viewer-d48neptb-mxd1pxxj",
+      "requesterName": "StreamWilly Viewer",
+      "trailerId": "fz-tmdb-movie-1765072",
+      "title": "You Can See Everything",
+      "type": "movie",
+      "status": "pending",
+      "createdAt": "2026-12-07T09:06:39.119Z"
+    },
+    {
       "id": "req-2ddc97ff",
       "userId": "viewer-kov3byo2-mxbka3r1",
       "requesterName": "StreamWilly Viewer",
@@ -178,7 +223,24 @@
     }
   ],
   "profiles": [],
-  "watchProgress": [],
+  "watchProgress": [
+    {
+      "id": "viewer-zcyw4i1j-mxblzzgy:series:ser-nightbound",
+      "viewerId": "viewer-zcyw4i1j-mxblzzgy",
+      "itemType": "series",
+      "itemId": "ser-nightbound",
+      "title": "NIGHTBOUND",
+      "posterUrl": "/src/assets/images/series_nightbound_1796499196494.jpg",
+      "backdropUrl": "/src/assets/images/series_nightbound_1796499196494.jpg",
+      "seasonNumber": 1,
+      "episodeId": "nb-s1-e1",
+      "episodeNumber": 1,
+      "episodeTitle": "The Signal",
+      "positionSeconds": 16,
+      "durationSeconds": 635,
+      "updatedAt": 1796633245466
+    }
+  ],
   "stats": {
     "totalUsers": 56392,
     "baseViews": 4200000

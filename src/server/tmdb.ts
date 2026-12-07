@@ -1,9 +1,14 @@
 import type {
+  AdminTrailer,
   CastMember,
   CategoryKey,
   MovieItem,
   SeriesItem,
 } from '../types/streamwilly';
+import {
+  isTitleInAppCatalog,
+  type CatalogTitleCandidate,
+} from '../utils/trailerPartition';
 import { extractTopCastFromCredits, type RawTmdbCredit } from '../utils/tmdbParser';
 
 export interface TmdbLookupResult {
@@ -90,10 +95,39 @@ export function extractTmdbIdFromInput(rawInput: string): number | null {
   return null;
 }
 
+function pickBestYoutubeTrailerKey(
+  results:
+    | Array<{
+        key?: string;
+        site?: string;
+        type?: string;
+        official?: boolean;
+      }>
+    | undefined,
+  strictTrailerOnly = false
+): string | null {
+  const vids = (results || []).filter(
+    (v) => v.site === 'YouTube' && typeof v.key === 'string' && v.key.trim().length > 3
+  );
+  if (vids.length === 0) return null;
+
+  const officialTrailer = vids.find((v) => v.official && v.type === 'Trailer');
+  if (officialTrailer?.key) return officialTrailer.key;
+
+  const anyTrailer = vids.find((v) => v.type === 'Trailer');
+  if (anyTrailer?.key) return anyTrailer.key;
+
+  if (strictTrailerOnly) return null;
+
+  const teaser = vids.find((v) => v.type === 'Teaser');
+  return (teaser || vids[0])?.key || null;
+}
+
 async function fetchTmdbVideosYoutubeKey(
   tmdbId: number,
   kind: 'movie' | 'tv',
-  apiKey: string
+  apiKey: string,
+  strictTrailerOnly = false
 ): Promise<string | null> {
   try {
     const req = buildTmdbFetchConfig(`/${kind}/${tmdbId}/videos`, {}, apiKey);
@@ -110,16 +144,7 @@ async function fetchTmdbVideosYoutubeKey(
         official?: boolean;
       }>;
     };
-    const vids = (json.results || []).filter(
-      (v) => v.site === 'YouTube' && typeof v.key === 'string' && v.key.length > 3
-    );
-    const officialTrailer = vids.find(
-      (v) => v.official && (v.type === 'Trailer' || v.type === 'Teaser')
-    );
-    const anyTrailer = vids.find(
-      (v) => v.type === 'Trailer' || v.type === 'Teaser'
-    );
-    return (officialTrailer || anyTrailer || vids[0])?.key || null;
+    return pickBestYoutubeTrailerKey(json.results, strictTrailerOnly);
   } catch {
     return null;
   }
@@ -166,13 +191,7 @@ export async function fetchTmdbById(
     };
 
     const cast = extractTopCastFromCredits(data.credits?.cast, 5);
-    const vids = (data.videos?.results || []).filter(
-      (v) => v.site === 'YouTube' && typeof v.key === 'string'
-    );
-    const preferredVid =
-      vids.find((v) => v.official && v.type === 'Trailer') ||
-      vids.find((v) => v.type === 'Trailer') ||
-      vids[0];
+    const trailerYoutubeId = pickBestYoutubeTrailerKey(data.videos?.results, false);
 
     const rawDate = data.release_date || data.first_air_date || '';
     const parsedYear = Number(rawDate.slice(0, 4));
@@ -194,7 +213,7 @@ export async function fetchTmdbById(
         typeof data.vote_average === 'number' && data.vote_average > 0
           ? Number(data.vote_average.toFixed(1))
           : null,
-      trailerYoutubeId: preferredVid?.key || null,
+      trailerYoutubeId,
       genres,
     };
   } catch {
@@ -478,3 +497,169 @@ export async function fetchTmdbTrendingCatalog(): Promise<{
     return { movies: [], series: [] };
   }
 }
+
+interface TmdbFunZoneCache {
+  fetchedAt: number;
+  trailers: AdminTrailer[];
+}
+
+let funZonePoolCache: TmdbFunZoneCache | null = null;
+const FUNZONE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+interface RawTmdbDiscoveryItem {
+  id: number;
+  title?: string;
+  name?: string;
+  overview?: string;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  release_date?: string;
+  first_air_date?: string;
+  original_language?: string;
+  popularity?: number;
+}
+
+/**
+ * Fetches upcoming & popular movie/TV trailers from TMDB that are NOT already in the app's
+ * Movies or Series catalog (strictly extracting YouTube type=Trailer videos).
+ */
+export async function fetchTmdbFunZoneTrailers(
+  inAppMovies: CatalogTitleCandidate[],
+  inAppSeries: CatalogTitleCandidate[]
+): Promise<AdminTrailer[]> {
+  const apiKey = (process.env.TMDB_API_KEY || '').trim();
+  if (!apiKey) {
+    return [];
+  }
+
+  if (
+    funZonePoolCache &&
+    Date.now() - funZonePoolCache.fetchedAt < FUNZONE_CACHE_TTL_MS
+  ) {
+    return funZonePoolCache.trailers.filter(
+      (trl) => !isTitleInAppCatalog(trl, inAppMovies, inAppSeries)
+    );
+  }
+
+  try {
+    const endpoints: Array<{ path: string; kind: 'movie' | 'tv'; page: string }> = [
+      { path: '/movie/upcoming', kind: 'movie', page: '1' },
+      { path: '/tv/on_the_air', kind: 'tv', page: '1' },
+      { path: '/movie/popular', kind: 'movie', page: '1' },
+      { path: '/tv/popular', kind: 'tv', page: '1' },
+    ];
+
+    const responses = await Promise.all(
+      endpoints.map(async (ep) => {
+        try {
+          const req = buildTmdbFetchConfig(ep.path, { page: ep.page }, apiKey);
+          const resp = await fetch(req.url, {
+            headers: req.headers,
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!resp.ok) return { kind: ep.kind, items: [] as RawTmdbDiscoveryItem[] };
+          const json = (await resp.json()) as { results?: RawTmdbDiscoveryItem[] };
+          return { kind: ep.kind, items: json.results || [] };
+        } catch {
+          return { kind: ep.kind, items: [] as RawTmdbDiscoveryItem[] };
+        }
+      })
+    );
+
+    const seenKeys = new Set<string>();
+    const candidates: Array<{
+      tmdbId: number;
+      kind: 'movie' | 'tv';
+      title: string;
+      year: number;
+      description: string;
+      posterUrl: string;
+      category: Exclude<CategoryKey, 'All'>;
+    }> = [];
+
+    for (const group of responses) {
+      for (const item of group.items) {
+        const rawTitle = (item.title || item.name || '').trim();
+        if (!item.id || !rawTitle || !item.poster_path) continue;
+        const dedupKey = `${group.kind}:${item.id}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+
+        if (
+          isTitleInAppCatalog(
+            { tmdbId: item.id, title: rawTitle },
+            inAppMovies,
+            inAppSeries
+          )
+        ) {
+          continue;
+        }
+
+        const rawDate = item.release_date || item.first_air_date || '';
+        const parsedYear = Number(rawDate.slice(0, 4));
+        const year = parsedYear >= 1950 && parsedYear <= 2035 ? parsedYear : 2026;
+        const posterUrl = `https://image.tmdb.org/t/p/w500${item.poster_path}`;
+
+        candidates.push({
+          tmdbId: item.id,
+          kind: group.kind,
+          title: rawTitle,
+          year,
+          description:
+            item.overview?.trim() ||
+            'Upcoming release — tap Request This Movie/Series to notify Admin.',
+          posterUrl,
+          category: mapLanguageToCategory(item.original_language),
+        });
+      }
+    }
+
+    const poolTarget = candidates.slice(0, 20);
+    const resolvedTrailers: AdminTrailer[] = [];
+
+    // Fetch /movie/{id}/videos and /tv/{id}/videos (type=Trailer) in parallel batches
+    const batchSize = 8;
+    for (let i = 0; i < poolTarget.length && resolvedTrailers.length < 14; i += batchSize) {
+      const slice = poolTarget.slice(i, i + batchSize);
+      const videoKeys = await Promise.all(
+        slice.map((cand) =>
+          fetchTmdbVideosYoutubeKey(cand.tmdbId, cand.kind, apiKey, true)
+        )
+      );
+
+      for (let idx = 0; idx < slice.length; idx += 1) {
+        const key = videoKeys[idx];
+        const cand = slice[idx];
+        if (!key) continue;
+        resolvedTrailers.push({
+          id: `fz-tmdb-${cand.kind}-${cand.tmdbId}`,
+          tmdbId: cand.tmdbId,
+          mediaType: cand.kind,
+          isUpcoming: true,
+          title: cand.title,
+          youtubeId: key,
+          videoType: 'youtube',
+          category: cand.category,
+          year: cand.year,
+          description: cand.description,
+          posterUrl: cand.posterUrl,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    if (resolvedTrailers.length > 0) {
+      funZonePoolCache = {
+        fetchedAt: Date.now(),
+        trailers: resolvedTrailers,
+      };
+    }
+
+    return resolvedTrailers.filter(
+      (trl) => !isTitleInAppCatalog(trl, inAppMovies, inAppSeries)
+    );
+  } catch {
+    return [];
+  }
+}
+

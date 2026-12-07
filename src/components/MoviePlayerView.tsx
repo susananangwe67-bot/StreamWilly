@@ -19,6 +19,8 @@ interface MoviePlayerViewProps {
   adConfig: AdConfig;
   isInWatchLater: boolean;
   initialStartSeconds?: number;
+  initialMode?: 'movie' | 'trailer';
+  initialTrailerYoutubeId?: string;
   viewerId: string;
   viewerName: string;
   onBack: () => void;
@@ -40,6 +42,8 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   adConfig,
   isInWatchLater,
   initialStartSeconds = 0,
+  initialMode = 'movie',
+  initialTrailerYoutubeId,
   viewerId,
   viewerName,
   onBack,
@@ -53,17 +57,28 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   const [shareCopied, setShareCopied] = useState(false);
   const [playNonce, setPlayNonce] = useState(0);
   const [isLandscape, setIsLandscape] = useState(false);
+  const [playerMode, setPlayerMode] = useState<'movie' | 'trailer'>(initialMode);
   const [resolvedYoutubeId, setResolvedYoutubeId] = useState(movie.youtubeId);
+  const [resolvedTrailerId, setResolvedTrailerId] = useState(
+    initialTrailerYoutubeId || movie.trailerYoutubeId || ''
+  );
   const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
   const lastSavedAtRef = useRef(0);
 
   useEffect(() => {
+    setPlayerMode(initialMode);
     setResolvedYoutubeId(movie.youtubeId);
+    setResolvedTrailerId(
+      initialTrailerYoutubeId || movie.trailerYoutubeId || ''
+    );
     setResolvedCast(movie.cast || []);
 
-    // If this is a TMDB Trending movie without a direct upload or youtubeId yet, resolve on demand
-    if (movie.videoType === 'upload' && movie.videoUrl) return;
-    if (movie.youtubeId && movie.cast && movie.cast.length > 0) return;
+    const needsTmdbLookup =
+      (!movie.youtubeId && movie.videoType !== 'upload') ||
+      (!initialTrailerYoutubeId && !movie.trailerYoutubeId) ||
+      !movie.cast?.length;
+
+    if (!needsTmdbLookup || (!movie.title && !movie.tmdbId)) return;
 
     let active = true;
     const params = new URLSearchParams({
@@ -79,6 +94,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         if (!movie.youtubeId && data.trailerYoutubeId) {
           setResolvedYoutubeId(data.trailerYoutubeId);
         }
+        if (!initialTrailerYoutubeId && !movie.trailerYoutubeId) {
+          setResolvedTrailerId(data.trailerYoutubeId || movie.youtubeId || '');
+        }
         if ((!movie.cast || movie.cast.length === 0) && Array.isArray(data.cast)) {
           setResolvedCast(data.cast);
         }
@@ -88,11 +106,25 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     return () => {
       active = false;
     };
-  }, [movie]);
+  }, [movie, initialMode, initialTrailerYoutubeId]);
 
   const handleLandscapeChange = (next: boolean) => {
     setIsLandscape(next);
     onLandscapeChange?.(next);
+  };
+
+  const handleSwitchToFullMovie = () => {
+    setPlayerMode('movie');
+    setPlayNonce((n) => n + 1);
+  };
+
+  const handleSwitchToTrailer = () => {
+    if (!resolvedTrailerId && !resolvedYoutubeId) {
+      onShowToast?.('Trailer is unavailable right now.');
+      return;
+    }
+    setPlayerMode('trailer');
+    setPlayNonce((n) => n + 1);
   };
 
   const handleShare = async () => {
@@ -119,8 +151,16 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     }
   };
 
+  const isTrailerMode = playerMode === 'trailer';
+  const activeYoutubeId = isTrailerMode
+    ? resolvedTrailerId || resolvedYoutubeId
+    : resolvedYoutubeId;
+
   return (
-    <div className={isLandscape ? 'w-full' : 'w-full max-w-5xl mx-auto pb-24'}>
+    <div
+      className={isLandscape ? 'w-full' : 'w-full max-w-5xl mx-auto pb-24'}
+      data-testid={isTrailerMode ? 'movie-trailer-player-page' : 'movie-full-player-page'}
+    >
       {/* Top Bar (hidden in landscape mode) */}
       {!isLandscape && (
         <header className="sticky top-0 z-30 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-white/10 px-4 h-14 flex items-center justify-between">
@@ -140,6 +180,11 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
               <span className="font-display text-base font-bold text-white truncate">
                 StreamWilly
               </span>
+              {isTrailerMode && (
+                <span className="px-2 py-0.5 rounded bg-[#E50914]/20 border border-[#E50914]/40 text-[10px] font-bold uppercase tracking-wider text-white shrink-0">
+                  Official Trailer
+                </span>
+              )}
             </div>
           </div>
 
@@ -158,18 +203,25 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         </header>
       )}
 
-      {/* Custom Hybrid StreamWilly Player (Priority #1 Upload, Fallback #2 YouTube/TMDB) */}
+      {/* Custom Hybrid StreamWilly Player (Same Horizontal Full-Featured Player for Movie & Trailer) */}
       <YouTubePlayerFrame
-        key={`${movie.id}-${resolvedYoutubeId}-${movie.videoUrl || ''}-${playNonce}`}
-        youtubeId={resolvedYoutubeId}
-        videoType={movie.videoType}
-        videoUrl={movie.videoUrl}
-        title={movie.title}
-        posterUrl={movie.backdropUrl}
-        initialStartSeconds={initialStartSeconds}
-        fallbackDurationSeconds={movie.durationSeconds}
-        nextLabel="Next Movie from StreamWilly"
+        key={`${movie.id}-${playerMode}-${activeYoutubeId}-${isTrailerMode ? '' : movie.videoUrl || ''}-${playNonce}`}
+        youtubeId={activeYoutubeId}
+        videoType={isTrailerMode ? 'youtube' : movie.videoType}
+        videoUrl={isTrailerMode ? undefined : movie.videoUrl}
+        title={isTrailerMode ? `${movie.title} — Trailer` : movie.title}
+        posterUrl={movie.backdropUrl || movie.posterUrl}
+        subtitleKey={`movie:${movie.id}`}
+        subtitleOverview={movie.description}
+        initialStartSeconds={isTrailerMode ? 0 : initialStartSeconds}
+        fallbackDurationSeconds={isTrailerMode ? 150 : movie.durationSeconds}
+        replayLabel={isTrailerMode ? 'Replay Trailer' : 'Replay'}
+        nextLabel={isTrailerMode ? 'Play Full Movie' : 'Next Movie from StreamWilly'}
         onNextItem={() => {
+          if (isTrailerMode) {
+            handleSwitchToFullMovie();
+            return;
+          }
           if (relatedMovies.length > 0) {
             onSelectRelated(relatedMovies[0]);
           } else {
@@ -177,13 +229,17 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
           }
         }}
         onProgress={(cur, dur) => {
-          if (!onSaveProgress || cur < 5) return;
+          if (isTrailerMode || !onSaveProgress || cur < 5) return;
           const now = Date.now();
           if (now - lastSavedAtRef.current < 4000) return;
           lastSavedAtRef.current = now;
           onSaveProgress(movie, cur, dur);
         }}
-        onEnded={() => onMovieEnded(movie.id)}
+        onEnded={() => {
+          if (!isTrailerMode) {
+            onMovieEnded(movie.id);
+          }
+        }}
         onLandscapeChange={handleLandscapeChange}
       />
 
@@ -195,13 +251,13 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
           {/* Movie Title & Metadata */}
           <section className="space-y-2.5">
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
-              {movie.title}
+              {isTrailerMode ? `${movie.title} — Official Trailer` : movie.title}
             </h1>
 
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-neutral-300 tabular-nums">
               <span>{movie.year}</span>
               <span aria-hidden="true">·</span>
-              <span>{movie.durationLabel}</span>
+              <span>{isTrailerMode ? 'Official Trailer' : movie.durationLabel}</span>
               <span aria-hidden="true">·</span>
               <span>{movie.genres.join(', ')}</span>
               <span aria-hidden="true">·</span>
@@ -217,15 +273,39 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
           </section>
 
           {/* Action Buttons Row */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPlayNonce((n) => n + 1)}
-              className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Play</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isTrailerMode ? (
+              <button
+                type="button"
+                onClick={handleSwitchToFullMovie}
+                data-testid="switch-to-full-movie-btn"
+                className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Play Full Movie</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPlayNonce((n) => n + 1)}
+                  className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Play Movie</span>
+                </button>
+                {(resolvedTrailerId || resolvedYoutubeId) && (
+                  <button
+                    type="button"
+                    onClick={handleSwitchToTrailer}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 text-[#E50914]" />
+                    <span>Watch Trailer</span>
+                  </button>
+                )}
+              </>
+            )}
 
             <button
               type="button"

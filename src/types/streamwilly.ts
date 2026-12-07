@@ -17,6 +17,7 @@ export interface CastMember {
 export interface MovieItem {
   id: string;
   youtubeId: string;
+  trailerYoutubeId?: string;
   videoType?: VideoSourceType;
   videoUrl?: string;
   tmdbId?: number;
@@ -83,6 +84,9 @@ export interface SeriesItem {
 
 export interface AdminTrailer {
   id: string;
+  tmdbId?: number;
+  mediaType?: 'movie' | 'tv';
+  isUpcoming?: boolean;
   title: string;
   youtubeId: string;
   videoType?: VideoSourceType;

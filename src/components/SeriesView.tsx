@@ -2,14 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
-  Film,
   Play,
   Plus,
   Search,
   Share2,
   Star,
   User,
-  X,
 } from 'lucide-react';
 import type {
   AdConfig,
@@ -62,25 +60,26 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 }) => {
   const [isLandscape, setIsLandscape] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
-  const [showTrailerModal, setShowTrailerModal] = useState(false);
+  const [playingTrailer, setPlayingTrailer] = useState(false);
   const [resolvedCast, setResolvedCast] = useState(series.cast || []);
   const [resolvedTrailerId, setResolvedTrailerId] = useState(
-    series.trailerYoutubeId || series.seasons[0]?.episodes[0]?.youtubeId || ''
+    series.trailerYoutubeId || ''
   );
+  const [trailerLoading, setTrailerLoading] = useState(!series.trailerYoutubeId);
   const lastProgressSyncRef = useRef(0);
 
   useEffect(() => {
+    setPlayingTrailer(false);
     setResolvedCast(series.cast || []);
-    setResolvedTrailerId(
-      series.trailerYoutubeId || series.seasons[0]?.episodes[0]?.youtubeId || ''
-    );
-    if (
-      (series.cast && series.cast.length > 0 && resolvedTrailerId) ||
-      !series.title
-    ) {
+    setResolvedTrailerId(series.trailerYoutubeId || '');
+
+    const needsLookup = !series.trailerYoutubeId || !series.cast?.length;
+    if (!needsLookup || (!series.title && !series.tmdbId)) {
+      setTrailerLoading(false);
       return;
     }
 
+    setTrailerLoading(!series.trailerYoutubeId);
     let active = true;
     const params = new URLSearchParams({
       kind: 'tv',
@@ -91,15 +90,28 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     fetch(`/api/tmdb/play-info?${params.toString()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!active || !data) return;
-        if ((!series.cast || series.cast.length === 0) && Array.isArray(data.cast)) {
-          setResolvedCast(data.cast);
-        }
-        if (data.trailerYoutubeId && !resolvedTrailerId) {
-          setResolvedTrailerId(data.trailerYoutubeId);
+        if (!active) return;
+        const fallbackEpId = series.seasons[0]?.episodes[0]?.youtubeId || '';
+        if (data) {
+          if ((!series.cast || series.cast.length === 0) && Array.isArray(data.cast)) {
+            setResolvedCast(data.cast);
+          }
+          if (!series.trailerYoutubeId) {
+            setResolvedTrailerId(data.trailerYoutubeId || fallbackEpId);
+          }
+        } else if (!series.trailerYoutubeId && fallbackEpId) {
+          setResolvedTrailerId(fallbackEpId);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        const fallbackEpId = series.seasons[0]?.episodes[0]?.youtubeId || '';
+        if (active && !series.trailerYoutubeId && fallbackEpId) {
+          setResolvedTrailerId(fallbackEpId);
+        }
+      })
+      .finally(() => {
+        if (active) setTrailerLoading(false);
+      });
 
     return () => {
       active = false;
@@ -163,6 +175,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
       !ep.youtubeId && !ep.videoUrl && resolvedTrailerId
         ? { ...ep, youtubeId: resolvedTrailerId }
         : ep;
+    setPlayingTrailer(false);
     setSelectedSeason(seasonNum);
     setActiveEpisode({
       seasonNumber: seasonNum,
@@ -235,7 +248,16 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   };
 
   return (
-    <div className={isLandscape ? 'w-full' : 'w-full max-w-5xl mx-auto pb-24'}>
+    <div
+      className={isLandscape ? 'w-full' : 'w-full max-w-5xl mx-auto pb-24'}
+      data-testid={
+        playingTrailer
+          ? 'series-trailer-player'
+          : activeEpisode
+            ? 'series-episode-player'
+            : 'series-details-page'
+      }
+    >
       {/* Header (hidden in landscape mode) */}
       {!isLandscape && (
         <header className="sticky top-0 z-30 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-white/10 px-4 h-14 flex items-center justify-between">
@@ -279,8 +301,54 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
         </header>
       )}
 
-      {/* Custom Hybrid StreamWilly Series Player */}
-      {activeEpisode ? (
+      {/* Custom Horizontal StreamWilly Player — Full Episode or Official Series Trailer */}
+      {playingTrailer && resolvedTrailerId ? (
+        <div>
+          <YouTubePlayerFrame
+            key={`ser-trl-${series.id}-${resolvedTrailerId}`}
+            youtubeId={resolvedTrailerId}
+            videoType="youtube"
+            title={`${series.title} — Trailer`}
+            posterUrl={series.backdropUrl || series.posterUrl}
+            subtitleKey={`series:${series.id}`}
+            subtitleOverview={series.description}
+            fallbackDurationSeconds={150}
+            replayLabel="Replay Trailer"
+            nextLabel="Play Full Series"
+            onNextItem={() => {
+              setPlayingTrailer(false);
+              handleMainPlay();
+            }}
+            onLandscapeChange={handleLandscapeChange}
+          />
+          {!isLandscape && (
+            <div className="px-4 pt-3 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#E50914] uppercase tracking-wider">
+                    Now Playing · Official Trailer
+                  </p>
+                  <h2 className="font-display text-lg font-bold text-white truncate">
+                    {series.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlayingTrailer(false);
+                    handleMainPlay();
+                  }}
+                  className="min-h-[38px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Play Full Series</span>
+                </button>
+              </div>
+              <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+            </div>
+          )}
+        </div>
+      ) : activeEpisode ? (
         <div>
           <YouTubePlayerFrame
             key={`${activeEpisode.episode.id}-${activeEpisode.episode.youtubeId}-${activeEpisode.episode.videoUrl || ''}`}
@@ -289,6 +357,8 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             videoUrl={activeEpisode.episode.videoUrl}
             title={`${series.title} - ${activeEpisode.episode.title}`}
             posterUrl={activeEpisode.episode.thumbnailUrl || series.backdropUrl}
+            subtitleKey={`series:${series.id}`}
+            subtitleOverview={activeEpisode.episode.description || series.description}
             initialStartSeconds={activeEpisode.startSeconds}
             fallbackDurationSeconds={activeEpisode.episode.durationSeconds}
             nextLabel="Next Episode on StreamWilly"
@@ -383,7 +453,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                 <div className="space-y-2 flex-1 min-w-0">
                   {series.isTmdbTrending && (
                     <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold uppercase text-amber-300">
-                      Trending from TMDB
+                      Trending
                     </span>
                   )}
                   <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
@@ -397,7 +467,10 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                     <span>·</span>
                     <span>{series.year}</span>
                     <span>·</span>
-                    <span>{series.seasons.length} Seasons</span>
+                    <span>
+                      {series.seasons.length}{' '}
+                      {series.seasons.length === 1 ? 'Season' : 'Seasons'}
+                    </span>
                     <span>·</span>
                     <span>{series.genres.join(' · ')}</span>
                     <span>·</span>
@@ -412,67 +485,88 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                 {series.description}
               </p>
 
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-col gap-2.5 max-w-sm">
                 <button
                   type="button"
-                  onClick={handleMainPlay}
-                  className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                  onClick={() => {
+                    handleMainPlay();
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  data-testid="series-play-btn"
+                  className="w-full min-h-[46px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-colors"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>
                     {continueWatching && continueWatching.seriesId === series.id
                       ? `Resume S${continueWatching.seasonNumber} E${continueWatching.episodeNumber}`
-                      : 'Play'}
+                      : 'Play Series'}
                   </span>
                 </button>
 
-                {resolvedTrailerId && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTrailerModal(true)}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2"
-                  >
-                    <Film className="w-4 h-4 text-[#E50914]" />
-                    <span>Trailer</span>
-                  </button>
-                )}
-
-                {onToggleMyList && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleMyList(series.id)}
-                    className={`min-h-[44px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 ${
-                      isInMyList
-                        ? 'bg-white text-black border-white'
-                        : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
-                    }`}
-                  >
-                    {isInMyList ? (
-                      <>
-                        <Check className="w-4 h-4" />
-                        <span>In My List</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-4 h-4" />
-                        <span>Add to My List</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
                 <button
                   type="button"
-                  onClick={handleShare}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2"
+                  onClick={() => {
+                    if (!resolvedTrailerId) {
+                      onShowToast?.(
+                        trailerLoading
+                          ? 'Loading trailer...'
+                          : 'Trailer is unavailable right now.'
+                      );
+                      return;
+                    }
+                    setActiveEpisode(null);
+                    setPlayingTrailer(true);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  data-testid="series-trailer-btn"
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/20 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
                 >
-                  {shareCopied ? (
-                    <Check className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <Share2 className="w-4 h-4" />
-                  )}
-                  <span>{shareCopied ? 'Copied' : 'Share'}</span>
+                  <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
+                  <span>
+                    {trailerLoading && !resolvedTrailerId
+                      ? 'Loading Trailer...'
+                      : 'Watch Trailer'}
+                  </span>
                 </button>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                  {onToggleMyList && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleMyList(series.id)}
+                      className={`flex-1 min-h-[44px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 ${
+                        isInMyList
+                          ? 'bg-white text-black border-white'
+                          : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
+                      }`}
+                    >
+                      {isInMyList ? (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>In My List</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-4 h-4" />
+                          <span>Add to My List</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleShare}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                  >
+                    {shareCopied ? (
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <Share2 className="w-4 h-4" />
+                    )}
+                    <span>{shareCopied ? 'Copied' : 'Share'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -617,43 +711,6 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
               </div>
             </section>
           )}
-        </div>
-      )}
-
-      {/* Trailer Modal */}
-      {showTrailerModal && resolvedTrailerId && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${series.title} Trailer`}
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
-          onClick={() => setShowTrailerModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl"
-          >
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-[#121214]">
-              <h3 className="font-display text-sm font-bold text-white truncate">
-                {series.title} — Trailer
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowTrailerModal(false)}
-                aria-label="Close trailer"
-                className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <YouTubePlayerFrame
-              youtubeId={resolvedTrailerId}
-              title={`${series.title} Trailer`}
-              posterUrl={series.backdropUrl || series.posterUrl}
-              fallbackDurationSeconds={150}
-              onEnded={() => setShowTrailerModal(false)}
-            />
-          </div>
         </div>
       )}
     </div>
