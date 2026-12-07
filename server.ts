@@ -19,10 +19,16 @@ import {
   saveStore,
   type PersistentStore,
 } from './src/server/store';
-import { fetchTmdbCastAndDetails } from './src/server/tmdb';
+import {
+  extractTmdbIdFromInput,
+  fetchTmdbById,
+  fetchTmdbCastAndDetails,
+  fetchTmdbTrendingCatalog,
+} from './src/server/tmdb';
 import type {
   AdminTrailer,
   CategoryKey,
+  EngagementTargetType,
   Episode,
   FeedbackCategory,
   FeedbackEntry,
@@ -31,6 +37,9 @@ import type {
   MovieRequestEntry,
   SeriesItem,
   TitleComment,
+  VideoSourceType,
+  ViewerProfile,
+  WatchProgressItem,
 } from './src/types/streamwilly';
 import { checkContentSafety } from './src/utils/safetyFilter';
 import {
@@ -52,9 +61,14 @@ const SESSION_SECRET =
   crypto.randomBytes(32).toString('hex');
 const ADMIN_COOKIE_NAME = 'sw_admin_session';
 const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
+const UPLOADS_MOVIES_DIR = path.join(UPLOADS_DIR, 'movies');
+const UPLOADS_FUNZONE_DIR = path.join(UPLOADS_DIR, 'funzone');
+const MAX_VIDEO_UPLOAD_BYTES = 250 * 1024 * 1024;
 
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+for (const dir of [UPLOADS_DIR, UPLOADS_MOVIES_DIR, UPLOADS_FUNZONE_DIR]) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
 }
 
 function issueAdminToken(): string {
@@ -150,6 +164,30 @@ function isValidCategory(cat: unknown): cat is Exclude<CategoryKey, 'All'> {
   );
 }
 
+function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
+  if (raw === 'series') return 'series';
+  if (raw === 'trailer') return 'trailer';
+  return 'movie';
+}
+
+function getEnvAdminPassword(): string {
+  return (process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD_V2 || '').trim();
+}
+
+function isSafeLocalVideoUrl(urlStr: string): boolean {
+  return /^\/uploads\/(movies|funzone)\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v)$/i.test(
+    urlStr.trim()
+  );
+}
+
+function resolveVideoUploadExt(rawFileName: string, contentType: string): string {
+  const lowerName = rawFileName.toLowerCase();
+  if (lowerName.endsWith('.webm') || contentType.includes('webm')) return 'webm';
+  if (lowerName.endsWith('.mov') || contentType.includes('quicktime')) return 'mov';
+  if (lowerName.endsWith('.m4v') || contentType.includes('x-m4v')) return 'm4v';
+  return 'mp4';
+}
+
 function saveBase64Upload(dataUri: string, prefix = 'ad'): string | null {
   const match = dataUri.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
   if (!match) return null;
@@ -206,6 +244,97 @@ async function fetchYouTubeVideosDetails(videoIds: string[], apiKey: string) {
 
 async function startServer() {
   const app = express();
+
+  // Streaming Admin video upload route (MUST be registered before express.json)
+  app.post('/api/admin/upload-video', requireAdminAuth, (req, res) => {
+    const rawBucket = String(req.query.bucket || req.headers['x-upload-bucket'] || 'movies')
+      .trim()
+      .toLowerCase();
+    const bucket: 'movies' | 'funzone' = rawBucket === 'funzone' ? 'funzone' : 'movies';
+    const targetDir = bucket === 'funzone' ? UPLOADS_FUNZONE_DIR : UPLOADS_MOVIES_DIR;
+
+    const rawFileName = String(req.headers['x-file-name'] || 'video.mp4');
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType && contentType.includes('application/json')) {
+      res.status(400).json({ error: 'Send raw binary video stream for upload.' });
+      return;
+    }
+
+    const declaredLen = Number(req.headers['content-length'] || 0);
+    if (declaredLen > MAX_VIDEO_UPLOAD_BYTES) {
+      res.status(413).json({ error: 'Video file exceeds the 250 MB upload limit.' });
+      return;
+    }
+
+    const ext = resolveVideoUploadExt(rawFileName, contentType);
+    const filename = `vid_${crypto.randomUUID()}.${ext}`;
+    const resolvedPath = path.resolve(targetDir, filename);
+    if (!resolvedPath.startsWith(targetDir + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload destination path.' });
+      return;
+    }
+
+    let bytesReceived = 0;
+    let settled = false;
+    const writeStream = fs.createWriteStream(resolvedPath);
+
+    const cleanupAndFail = (status: number, message: string) => {
+      if (settled) return;
+      settled = true;
+      writeStream.destroy();
+      fs.unlink(resolvedPath, () => {});
+      if (!res.headersSent) {
+        res.status(status).json({ error: message });
+      }
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      bytesReceived += chunk.length;
+      if (bytesReceived > MAX_VIDEO_UPLOAD_BYTES) {
+        req.destroy();
+        cleanupAndFail(413, 'Video file exceeds the 250 MB upload limit.');
+        return;
+      }
+      if (!writeStream.write(chunk)) {
+        req.pause();
+      }
+    });
+
+    writeStream.on('drain', () => {
+      req.resume();
+    });
+
+    req.on('aborted', () => {
+      cleanupAndFail(499, 'Upload aborted.');
+    });
+
+    req.on('error', () => {
+      cleanupAndFail(500, 'Upload stream failed.');
+    });
+
+    writeStream.on('error', () => {
+      cleanupAndFail(500, 'Failed to write uploaded video.');
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      writeStream.end(() => {
+        if (settled) return;
+        settled = true;
+        if (bytesReceived === 0) {
+          fs.unlink(resolvedPath, () => {});
+          res.status(400).json({ error: 'Uploaded video file was empty.' });
+          return;
+        }
+        res.status(201).json({
+          videoType: 'upload' as VideoSourceType,
+          videoUrl: `/uploads/${bucket}/${filename}`,
+          sizeBytes: bytesReceived,
+        });
+      });
+    });
+  });
+
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/health', (_req, res) => {
@@ -245,21 +374,43 @@ async function startServer() {
     res.sendFile(path.join(PUBLIC_DIR, 'icon.svg'));
   });
 
-  // Serve uploaded local ad images
-  app.use('/uploads', express.static(UPLOADS_DIR));
+  // Serve uploaded local ad images & MP4/WebM videos with HTTP range support
+  app.use('/uploads', express.static(UPLOADS_DIR, { acceptRanges: true }));
 
-  // Public catalog endpoint (approved movies/series + admin FunZone trailers + subscription stats)
-  app.get('/api/catalog', (req, res) => {
+  // Public catalog endpoint (approved movies/series + admin FunZone trailers + TMDB trending fill)
+  app.get('/api/catalog', async (req, res) => {
     const viewerId = String(req.query.viewerId || '').trim();
     const subscribersCount = store.stats.baseSubscribers + store.subscriptions.length;
     const subscribedByMe = viewerId
       ? store.subscriptions.some((s) => s.userId === viewerId)
       : false;
 
+    const trailerEngagement: Record<
+      string,
+      { likesCount: number; likedByMe: boolean; commentsCount: number }
+    > = {};
+    for (const trl of store.trailers) {
+      const likesForTrailer = store.likes.filter(
+        (l) => l.targetType === 'trailer' && l.targetId === trl.id
+      );
+      const commentsForTrailer = store.comments.filter(
+        (c) => c.targetType === 'trailer' && c.targetId === trl.id
+      );
+      trailerEngagement[trl.id] = {
+        likesCount: likesForTrailer.length,
+        likedByMe: viewerId ? likesForTrailer.some((l) => l.userId === viewerId) : false,
+        commentsCount: commentsForTrailer.length,
+      };
+    }
+
+    const tmdbTrending = await fetchTmdbTrendingCatalog();
+
     res.json({
       movies: store.movies.filter((m) => m.approved),
       series: store.series.filter((s) => s.approved),
       trailers: store.trailers,
+      tmdbTrending,
+      trailerEngagement,
       localAds: store.localAds.filter((ad) => ad.active),
       adConfig: store.adConfig,
       youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
@@ -267,6 +418,122 @@ async function startServer() {
       subscribersCount,
       subscribedByMe,
     });
+  });
+
+  // TMDB Trending & On-Demand Playable Trailer / Cast Resolution
+  app.get('/api/tmdb/trending', async (_req, res) => {
+    const trending = await fetchTmdbTrendingCatalog();
+    res.json({
+      configured: Boolean(process.env.TMDB_API_KEY),
+      movies: trending.movies,
+      series: trending.series,
+    });
+  });
+
+  app.get('/api/tmdb/play-info', async (req, res) => {
+    const kind = req.query.kind === 'tv' ? 'tv' : 'movie';
+    const rawTmdbId = Number(req.query.tmdbId || 0);
+    const title = String(req.query.title || '').trim();
+
+    const details =
+      rawTmdbId > 0
+        ? await fetchTmdbById(rawTmdbId, kind)
+        : title
+          ? await fetchTmdbCastAndDetails(title, kind)
+          : null;
+
+    if (!details) {
+      res.json({
+        trailerYoutubeId: null,
+        cast: [],
+        overview: null,
+      });
+      return;
+    }
+
+    res.json({
+      tmdbId: details.tmdbId,
+      trailerYoutubeId: details.trailerYoutubeId,
+      cast: details.cast,
+      overview: details.overview,
+      genres: details.genres,
+      rating: details.rating,
+    });
+  });
+
+  // Continue Watching (watch_progress) persistence
+  app.get('/api/watch-progress', (req, res) => {
+    const viewerId = String(req.query.viewerId || '').trim();
+    if (!viewerId) {
+      res.json({ items: [] });
+      return;
+    }
+    const items = store.watchProgress
+      .filter((item) => item.viewerId === viewerId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 20);
+    res.json({ items });
+  });
+
+  app.post('/api/watch-progress', (req, res) => {
+    const viewerId = String(req.body?.viewerId || '').trim();
+    const itemType = req.body?.itemType === 'series' ? 'series' : 'movie';
+    const itemId = String(req.body?.itemId || '').trim();
+    const title = String(req.body?.title || '').trim().slice(0, 140);
+    const posterUrl = String(req.body?.posterUrl || '').trim();
+    const backdropUrl = String(req.body?.backdropUrl || '').trim();
+    const positionSeconds = Math.max(0, Number(req.body?.positionSeconds || 0));
+    const durationSeconds = Math.max(1, Number(req.body?.durationSeconds || 0));
+
+    if (!viewerId || !itemId || !title) {
+      res.status(400).json({ error: 'viewerId, itemId, and title are required.' });
+      return;
+    }
+
+    const entry: WatchProgressItem = {
+      id: `${viewerId}:${itemType}:${itemId}`,
+      viewerId,
+      itemType,
+      itemId,
+      title,
+      posterUrl,
+      backdropUrl: backdropUrl || posterUrl,
+      seasonNumber:
+        typeof req.body?.seasonNumber === 'number' ? req.body.seasonNumber : undefined,
+      episodeId:
+        typeof req.body?.episodeId === 'string' ? req.body.episodeId : undefined,
+      episodeNumber:
+        typeof req.body?.episodeNumber === 'number' ? req.body.episodeNumber : undefined,
+      episodeTitle:
+        typeof req.body?.episodeTitle === 'string'
+          ? req.body.episodeTitle.slice(0, 140)
+          : undefined,
+      positionSeconds,
+      durationSeconds,
+      updatedAt: Date.now(),
+    };
+
+    store.watchProgress = store.watchProgress.filter((w) => w.id !== entry.id);
+    store.watchProgress.unshift(entry);
+    if (store.watchProgress.length > 300) {
+      store.watchProgress = store.watchProgress.slice(0, 300);
+    }
+    saveStore(store);
+    res.json({ item: entry });
+  });
+
+  app.delete('/api/watch-progress/:itemId', (req, res) => {
+    const viewerId = String(req.query.viewerId || '').trim();
+    const itemId = String(req.params.itemId || '').trim();
+    if (!viewerId || !itemId) {
+      res.status(400).json({ error: 'viewerId and itemId are required.' });
+      return;
+    }
+    store.watchProgress = store.watchProgress.filter(
+      (w) => !(w.viewerId === viewerId && w.itemId === itemId)
+    );
+    saveStore(store);
+    res.json({ ok: true });
   });
 
   // Track movie view
@@ -297,8 +564,51 @@ async function startServer() {
   // SHARED PERSISTENT ENGAGEMENT: LIKES, COMMENTS, SUBSCRIPTIONS, REQUESTS, FEEDBACK
   // ============================================================================
 
+  // Guest & Phone+Name Viewer Profiles (no password/email/Google required)
+  app.post('/api/profiles', (req, res) => {
+    const rawId = String(req.body?.id || '').trim();
+    const displayName = String(req.body?.displayName || '').trim().slice(0, 40);
+    const phoneNumber = String(req.body?.phoneNumber || '').trim().slice(0, 24);
+    const authMode = req.body?.authMode === 'phone' ? 'phone' : 'guest';
+
+    if (!displayName) {
+      res.status(400).json({ error: 'Display name is required.' });
+      return;
+    }
+
+    const safety = checkContentSafety([displayName]);
+    if (!safety.safe) {
+      res.status(400).json({ error: 'Display name violates community guidelines.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const existing = rawId ? store.profiles.find((p) => p.id === rawId) : undefined;
+    if (existing) {
+      existing.displayName = displayName;
+      existing.phoneNumber = phoneNumber || undefined;
+      existing.authMode = authMode;
+      existing.updatedAt = now;
+      saveStore(store);
+      res.json({ profile: existing });
+      return;
+    }
+
+    const profile: ViewerProfile = {
+      id: rawId || `viewer-${crypto.randomUUID().slice(0, 8)}`,
+      displayName,
+      phoneNumber: phoneNumber || undefined,
+      authMode,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.profiles.unshift(profile);
+    saveStore(store);
+    res.status(201).json({ profile });
+  });
+
   app.get('/api/engagement/:targetType/:targetId', (req, res) => {
-    const targetType = req.params.targetType === 'series' ? 'series' : 'movie';
+    const targetType = normalizeEngagementTargetType(req.params.targetType);
     const targetId = String(req.params.targetId || '').trim();
     const viewerId = String(req.query.viewerId || '').trim();
 
@@ -322,7 +632,7 @@ async function startServer() {
 
   app.post('/api/likes/toggle', (req, res) => {
     const targetId = String(req.body?.targetId || '').trim();
-    const targetType = req.body?.targetType === 'series' ? 'series' : 'movie';
+    const targetType = normalizeEngagementTargetType(req.body?.targetType);
     const viewerId = String(req.body?.viewerId || '').trim();
 
     if (!targetId || !viewerId) {
@@ -358,7 +668,7 @@ async function startServer() {
 
   app.post('/api/comments', (req, res) => {
     const targetId = String(req.body?.targetId || '').trim();
-    const targetType = req.body?.targetType === 'series' ? 'series' : 'movie';
+    const targetType = normalizeEngagementTargetType(req.body?.targetType);
     const viewerId = String(req.body?.viewerId || '').trim() || 'guest';
     const authorName = String(req.body?.authorName || 'StreamWilly Viewer').trim().slice(0, 60);
     const text = String(req.body?.text || '').trim().slice(0, 500);
@@ -454,15 +764,19 @@ async function startServer() {
     res.status(201).json({ feedback: entry });
   });
 
-  // Submit Movie/Series Request from FunZone Trailer to Admin
+  // Submit Movie/Series Request (from FunZone, Hero, Empty State, or Search) to Admin
   app.post('/api/requests', (req, res) => {
     const viewerId = String(req.body?.viewerId || '').trim() || 'guest';
     const requesterName = String(req.body?.requesterName || 'Viewer').trim().slice(0, 60);
-    const trailerId = String(req.body?.trailerId || '').trim();
+    const trailerId = String(req.body?.trailerId || 'general-request').trim();
     const title = String(req.body?.title || '').trim().slice(0, 160);
+    const requestType: 'movie' | 'series' =
+      req.body?.type === 'series' || /\bseries|season|episode\b/i.test(title)
+        ? 'series'
+        : 'movie';
 
-    if (!trailerId || !title) {
-      res.status(400).json({ error: 'Trailer ID and title are required.' });
+    if (!title) {
+      res.status(400).json({ error: 'Movie or Series title is required.' });
       return;
     }
 
@@ -472,6 +786,7 @@ async function startServer() {
       requesterName: requesterName || 'Viewer',
       trailerId,
       title,
+      type: requestType,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
@@ -581,16 +896,19 @@ async function startServer() {
   app.get('/api/admin/auth-status', (req, res) => {
     const token = extractAdminTokenFromRequest(req);
     const authenticated = Boolean(token && verifyAdminToken(token));
+    const envPass = getEnvAdminPassword();
     res.json({
       authenticated,
       requiresSecretValue: false,
-      needsPasswordSetup: canSetupInitialPassword(store.adminPasswordHash),
+      adminPasswordConfigured: Boolean(envPass || store.adminPasswordHash),
+      needsPasswordSetup: canSetupInitialPassword(store.adminPasswordHash, envPass),
     });
   });
 
   app.post('/api/admin/setup-password', (req, res) => {
-    if (!canSetupInitialPassword(store.adminPasswordHash)) {
-      res.status(403).json({ error: 'Admin password is already set. Please sign in.' });
+    const envPass = getEnvAdminPassword();
+    if (!canSetupInitialPassword(store.adminPasswordHash, envPass)) {
+      res.status(403).json({ error: 'Admin password is already configured. Please sign in.' });
       return;
     }
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
@@ -625,15 +943,23 @@ async function startServer() {
 
   app.post('/api/admin/login', (req, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const envPass = getEnvAdminPassword();
+
+    if (!envPass && !store.adminPasswordHash) {
+      res.status(400).json({
+        error: 'ADMIN_PASSWORD is not configured in Secrets yet. Set ADMIN_PASSWORD or create a password below.',
+      });
+      return;
+    }
 
     const passOk = verifyAdminPasswordInput({
       input: password,
       storedHash: store.adminPasswordHash,
-      envPassword: process.env.ADMIN_PASSWORD_V2,
+      envPassword: envPass,
     });
 
     if (!passOk) {
-      res.status(401).json({ error: 'Wrong Admin Password' });
+      res.status(401).json({ error: 'Wrong Password' });
       return;
     }
 
@@ -844,11 +1170,19 @@ async function startServer() {
     }
   });
 
-  // Protected: Add Movie (Title + YouTube Link ONLY required; TMDB auto-fetches top 5 cast!)
+  // Protected: Add Movie (Option 1: Uploaded Video OR Option 2: YouTube Link / TMDB ID)
   app.post('/api/admin/movies', requireAdminAuth, async (req, res) => {
-    const title = String(req.body?.title || '').trim();
+    const rawTitle = String(req.body?.title || '').trim();
     const youtubeInput = String(req.body?.youtubeUrl || '').trim();
-    const youtubeId = extractYouTubeVideoId(youtubeInput);
+    const rawTmdbInput = String(req.body?.tmdbId || '').trim();
+    const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
+    const rawVideoUrl = String(req.body?.videoUrl || '').trim();
+    const hasUploadedVideo = isSafeLocalVideoUrl(rawVideoUrl);
+    const requestedVideoType: VideoSourceType =
+      hasUploadedVideo || req.body?.videoType === 'upload' ? 'upload' : 'youtube';
+
+    let youtubeId = youtubeInput ? extractYouTubeVideoId(youtubeInput) || '' : '';
+
     const rawMovieCat: unknown = req.body?.category;
     const category: Exclude<CategoryKey, 'All'> = isValidCategory(rawMovieCat)
       ? rawMovieCat
@@ -857,9 +1191,27 @@ async function startServer() {
     const rawYear = Number(req.body?.year || 0);
     const rawDescription = String(req.body?.description || '').trim();
 
-    if (!title || !youtubeId) {
-      res.status(400).json({ error: 'Movie Title and valid YouTube Link are required.' });
+    if (!rawTitle && !parsedTmdbId) {
+      res.status(400).json({ error: 'Movie Title or TMDB ID is required.' });
       return;
+    }
+    if (!hasUploadedVideo && !youtubeId && !parsedTmdbId) {
+      res.status(400).json({
+        error: 'Upload a video file OR paste a valid YouTube Link / TMDB ID.',
+      });
+      return;
+    }
+
+    const cleanInputTitle =
+      rawTitle.replace(/\s*[-|]\s*full\s+movie.*/i, '').trim() || rawTitle;
+
+    const tmdb = parsedTmdbId
+      ? await fetchTmdbById(parsedTmdbId, 'movie')
+      : await fetchTmdbCastAndDetails(cleanInputTitle, 'movie');
+
+    const cleanTitle = cleanInputTitle || tmdb.title || 'Untitled Movie';
+    if (!hasUploadedVideo && !youtubeId && tmdb.trailerYoutubeId) {
+      youtubeId = tmdb.trailerYoutubeId;
     }
 
     // Optional YouTube API metadata lookup when duration is omitted
@@ -867,7 +1219,7 @@ async function startServer() {
     let ytThumb: string | null = null;
     let ytDesc: string | null = null;
     const ytKey = (process.env.YOUTUBE_API_KEY || '').trim();
-    if (ytKey) {
+    if (ytKey && youtubeId) {
       try {
         const details = await fetchYouTubeVideosDetails([youtubeId], ytKey);
         const first = details[0];
@@ -887,8 +1239,10 @@ async function startServer() {
       }
     }
 
-    const youtubeTitle = /full\s+movie/i.test(title) ? title : `${title} - Full Movie`;
-    if (rawDurationMins > 0) {
+    const youtubeTitle = /full\s+movie/i.test(cleanTitle)
+      ? cleanTitle
+      : `${cleanTitle} - Full Movie`;
+    if (rawDurationMins > 0 && !hasUploadedVideo && youtubeId && !parsedTmdbId) {
       const check = classifyAndFilterYouTubeVideo({
         title: youtubeTitle,
         description: rawDescription,
@@ -896,14 +1250,13 @@ async function startServer() {
       });
       if (!check.valid || check.kind !== 'movie') {
         res.status(400).json({
-          error: check.reason || 'Movies must exceed 40 minutes and exclude trailers/clips/shorts.',
+          error:
+            check.reason ||
+            'Movies must exceed 40 minutes and exclude trailers/clips/shorts.',
         });
         return;
       }
     }
-
-    const cleanTitle = title.replace(/\s*[-|]\s*full\s+movie.*/i, '').trim() || title;
-    const tmdb = await fetchTmdbCastAndDetails(cleanTitle, 'movie');
 
     const posterByCategory: Record<Exclude<CategoryKey, 'All'>, string> = {
       'Hollywood Action': '/src/assets/images/poster_hollywood_action_1796499196891.jpg',
@@ -918,13 +1271,16 @@ async function startServer() {
     const newMovie: MovieItem = {
       id: `mov-${crypto.randomUUID().slice(0, 8)}`,
       youtubeId,
+      videoType: hasUploadedVideo ? requestedVideoType : 'youtube',
+      videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
+      tmdbId: tmdb.tmdbId || parsedTmdbId || undefined,
       title: cleanTitle,
       youtubeTitle,
       year: resolvedYear,
       durationSeconds,
       durationLabel: formatDuration(durationSeconds),
-      rating: 7.8,
-      genres: [category.split(' ')[0]],
+      rating: tmdb.rating || 7.8,
+      genres: tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]],
       category,
       description:
         rawDescription ||
@@ -976,21 +1332,25 @@ async function startServer() {
     res.json({ deletedId: req.params.id, stats: computeAdminStats(store) });
   });
 
-  // Protected: Create Series (Title + YouTube Link ONLY required; TMDB auto-fetches top 5 cast!)
+  // Protected: Create Series (Option 1: Uploaded Ep 1 OR Option 2: YouTube Link / TMDB ID)
   app.post('/api/admin/series', requireAdminAuth, async (req, res) => {
-    const title = String(req.body?.title || '').trim();
+    const rawTitle = String(req.body?.title || '').trim();
     const youtubeInput = String(req.body?.youtubeUrl || '').trim();
-    const youtubeId = youtubeInput ? extractYouTubeVideoId(youtubeInput) : null;
+    const rawTmdbInput = String(req.body?.tmdbId || '').trim();
+    const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
+    const rawVideoUrl = String(req.body?.videoUrl || '').trim();
+    const hasUploadedVideo = isSafeLocalVideoUrl(rawVideoUrl);
+    let youtubeId = youtubeInput ? extractYouTubeVideoId(youtubeInput) : null;
     const rawYear = Number(req.body?.year || 0);
     const rawSeriesCat: unknown = req.body?.category;
     const category: Exclude<CategoryKey, 'All'> = isValidCategory(rawSeriesCat)
       ? rawSeriesCat
       : 'Hollywood Action';
     const rawDescription = String(req.body?.description || '').trim();
-    const genresInput = String(req.body?.genres || 'Thriller, Drama');
+    const genresInput = String(req.body?.genres || '');
 
-    if (!title) {
-      res.status(400).json({ error: 'Series Title is required.' });
+    if (!rawTitle && !parsedTmdbId) {
+      res.status(400).json({ error: 'Series Title or TMDB ID is required.' });
       return;
     }
     if (youtubeInput && !youtubeId) {
@@ -998,7 +1358,14 @@ async function startServer() {
       return;
     }
 
-    const tmdb = await fetchTmdbCastAndDetails(title, 'tv');
+    const tmdb = parsedTmdbId
+      ? await fetchTmdbById(parsedTmdbId, 'tv')
+      : await fetchTmdbCastAndDetails(rawTitle, 'tv');
+
+    const resolvedTitle = rawTitle || tmdb.title || 'Untitled Series';
+    if (!hasUploadedVideo && !youtubeId && tmdb.trailerYoutubeId) {
+      youtubeId = tmdb.trailerYoutubeId;
+    }
 
     const posterByCategory: Record<Exclude<CategoryKey, 'All'>, string> = {
       'Hollywood Action': '/src/assets/images/series_nightbound_1796499196494.jpg',
@@ -1012,31 +1379,43 @@ async function startServer() {
     const resolvedYear =
       rawYear >= 1950 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
 
-    const initialEpisodes: Episode[] = youtubeId
-      ? [
-          {
-            id: `ep-${crypto.randomUUID().slice(0, 8)}`,
-            episodeNumber: 1,
-            title: 'Episode 1',
-            youtubeId,
-            durationSeconds: 2700,
-            durationLabel: '45m',
-            description: rawDescription || tmdb.overview || 'Season 1 premiere episode.',
-            thumbnailUrl: backdrop,
-          },
-        ]
-      : [];
+    const initialEpisodes: Episode[] =
+      hasUploadedVideo || youtubeId
+        ? [
+            {
+              id: `ep-${crypto.randomUUID().slice(0, 8)}`,
+              episodeNumber: 1,
+              title: 'Episode 1',
+              youtubeId: youtubeId || '',
+              videoType: hasUploadedVideo ? 'upload' : 'youtube',
+              videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
+              durationSeconds: 2700,
+              durationLabel: '45m',
+              description:
+                rawDescription || tmdb.overview || 'Season 1 premiere episode.',
+              thumbnailUrl: backdrop,
+            },
+          ]
+        : [];
+
+    const parsedGenres = genresInput
+      ? genresInput
+          .split(',')
+          .map((g) => g.trim())
+          .filter(Boolean)
+      : tmdb.genres.length > 0
+        ? tmdb.genres
+        : ['Thriller', 'Drama'];
 
     const newSeries: SeriesItem = {
       id: `ser-${crypto.randomUUID().slice(0, 8)}`,
-      title: title.toUpperCase(),
+      tmdbId: tmdb.tmdbId || parsedTmdbId || undefined,
+      trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
+      title: resolvedTitle.toUpperCase(),
       year: resolvedYear,
-      rating: 8.0,
+      rating: tmdb.rating || 8.0,
       maturityRating: '16+',
-      genres: genresInput
-        .split(',')
-        .map((g) => g.trim())
-        .filter(Boolean),
+      genres: parsedGenres,
       category,
       description: rawDescription || tmdb.overview || 'Full-length episodic series.',
       posterUrl: poster,
@@ -1063,18 +1442,20 @@ async function startServer() {
     const seasonNumber = Math.max(1, Number(req.body?.seasonNumber || 1));
     const episodeNumber = Math.max(1, Number(req.body?.episodeNumber || 1));
     const title = String(req.body?.title || '').trim() || `Episode ${episodeNumber}`;
-    const youtubeId = extractYouTubeVideoId(String(req.body?.youtubeUrl || ''));
+    const youtubeId = extractYouTubeVideoId(String(req.body?.youtubeUrl || '')) || '';
+    const rawVideoUrl = String(req.body?.videoUrl || '').trim();
+    const hasUploadedVideo = isSafeLocalVideoUrl(rawVideoUrl);
     const rawDurationMins = Number(req.body?.durationMinutes || 0);
     const durationMinutes = rawDurationMins > 0 ? rawDurationMins : 45;
     const description = String(req.body?.description || '').trim();
 
-    if (!youtubeId) {
-      res.status(400).json({ error: 'Valid YouTube link/ID is required.' });
+    if (!hasUploadedVideo && !youtubeId) {
+      res.status(400).json({ error: 'Upload a video file or provide a valid YouTube link.' });
       return;
     }
 
     const durationSeconds = Math.round(durationMinutes * 60);
-    if (rawDurationMins > 0) {
+    if (rawDurationMins > 0 && !hasUploadedVideo && youtubeId) {
       const check = classifyAndFilterYouTubeVideo({
         title: /full\s+(episode|series)/i.test(title) ? title : `${title} Full Episode`,
         description,
@@ -1102,6 +1483,8 @@ async function startServer() {
       episodeNumber,
       title,
       youtubeId,
+      videoType: hasUploadedVideo ? 'upload' : 'youtube',
+      videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
       durationSeconds,
       durationLabel: formatDuration(durationSeconds),
       description: description || 'Full episode presentation.',
@@ -1127,13 +1510,18 @@ async function startServer() {
   });
 
   // ============================================================================
-  // ADMIN-ONLY FUNZONE TRAILERS MANAGEMENT
+  // ADMIN-ONLY FUNZONE TRAILERS MANAGEMENT (Upload OR YouTube / TMDB)
   // ============================================================================
 
   app.post('/api/admin/trailers', requireAdminAuth, async (req, res) => {
-    const title = String(req.body?.title || '').trim();
+    const rawTitle = String(req.body?.title || '').trim();
     const youtubeInput = String(req.body?.youtubeUrl || '').trim();
-    const youtubeId = extractYouTubeVideoId(youtubeInput);
+    const rawTmdbInput = String(req.body?.tmdbId || '').trim();
+    const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
+    const rawVideoUrl = String(req.body?.videoUrl || '').trim();
+    const hasUploadedVideo = isSafeLocalVideoUrl(rawVideoUrl);
+
+    let youtubeId = youtubeInput ? extractYouTubeVideoId(youtubeInput) || '' : '';
     const rawCat: unknown = req.body?.category;
     const category: Exclude<CategoryKey, 'All'> = isValidCategory(rawCat)
       ? rawCat
@@ -1141,8 +1529,20 @@ async function startServer() {
     const year = Number(req.body?.year || 2025);
     const description = String(req.body?.description || '').trim();
 
-    if (!title || !youtubeId) {
-      res.status(400).json({ error: 'Trailer Title and valid YouTube Link are required.' });
+    if (!rawTitle && !parsedTmdbId) {
+      res.status(400).json({ error: 'Trailer Title or TMDB ID is required.' });
+      return;
+    }
+
+    const tmdb = parsedTmdbId ? await fetchTmdbById(parsedTmdbId, 'movie') : null;
+    if (!hasUploadedVideo && !youtubeId && tmdb?.trailerYoutubeId) {
+      youtubeId = tmdb.trailerYoutubeId;
+    }
+
+    if (!hasUploadedVideo && !youtubeId) {
+      res.status(400).json({
+        error: 'Upload a trailer video OR paste a valid YouTube Link / TMDB ID.',
+      });
       return;
     }
 
@@ -1155,12 +1555,20 @@ async function startServer() {
 
     const trailer: AdminTrailer = {
       id: `trl-${crypto.randomUUID().slice(0, 8)}`,
-      title,
+      title: rawTitle || `${tmdb?.title || 'Spotlight'} — Official Trailer`,
       youtubeId,
+      videoType: hasUploadedVideo ? 'upload' : 'youtube',
+      videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
       category,
-      year: year >= 1950 && year <= 2035 ? year : 2025,
-      description: description || 'Official trailer spotlight on StreamWilly FunZone.',
-      posterUrl: `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg` || posterByCategory[category],
+      year: year >= 1950 && year <= 2035 ? year : tmdb?.year || 2025,
+      description:
+        description || tmdb?.overview || 'Official trailer spotlight on StreamWilly FunZone.',
+      posterUrl:
+        tmdb?.backdropUrl ||
+        tmdb?.posterUrl ||
+        (youtubeId
+          ? `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`
+          : posterByCategory[category]),
       createdAt: new Date().toISOString(),
     };
 

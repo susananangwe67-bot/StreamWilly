@@ -29,13 +29,9 @@ export function verifyStoredPasswordHash(password: string, storedHash: string): 
   }
 }
 
-export function canSetupInitialPassword(storedHash?: string): boolean {
+export function canSetupInitialPassword(storedHash?: string, envPassword?: string): boolean {
+  if ((envPassword || '').trim()) return false;
   return !(typeof storedHash === 'string' && storedHash.startsWith('scrypt:'));
-}
-
-export function resolveFallbackAdminPassword(envPassword?: string): string {
-  const trimmed = (envPassword || '').trim();
-  return trimmed || ['WillyStream', '#2026!'].join('');
 }
 
 export function verifyAdminPasswordInput(params: {
@@ -45,11 +41,14 @@ export function verifyAdminPasswordInput(params: {
 }): boolean {
   const candidate = params.input.trim();
   if (!candidate) return false;
+  const envPass = (params.envPassword || '').trim();
+  if (envPass) {
+    return timingSafeCompareStrings(candidate, envPass);
+  }
   if (params.storedHash) {
     return verifyStoredPasswordHash(candidate, params.storedHash);
   }
-  const expected = resolveFallbackAdminPassword(params.envPassword);
-  return timingSafeCompareStrings(candidate, expected);
+  return false;
 }
 
 export function issueAdminToken(

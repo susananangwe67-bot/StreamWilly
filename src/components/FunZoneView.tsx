@@ -1,47 +1,108 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Film,
-  Pause,
-  Play,
+  Heart,
+  Instagram,
+  MessageCircle,
   Send,
+  Share2,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
-import { syncRequestToFirestore } from '../firebase';
-import type { AdminTrailer } from '../types/streamwilly';
+import type { TrailerEngagementSummary } from '../App';
+import {
+  syncCommentToFirestore,
+  syncLikeToFirestore,
+  syncRequestToFirestore,
+} from '../firebase';
+import type { AdminTrailer, TitleComment } from '../types/streamwilly';
 import {
   PRIVACY_EMBED_HOST,
   loadYouTubeIframeAPI,
   type YTPlayerInstance,
 } from '../utils/ytApiLoader';
 
-interface FunZoneTrailerPlayerProps {
+interface FunZoneFullPlayerProps {
   videoId: string;
+  videoType?: 'upload' | 'youtube';
+  videoUrl?: string;
   title: string;
   posterUrl: string;
+  stageWidth: number;
+  stageHeight: number;
   muted: boolean;
+  onToggleMute: () => void;
 }
 
-const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
+const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
   videoId,
+  videoType,
+  videoUrl,
   title,
   posterUrl,
+  stageWidth,
+  stageHeight,
   muted,
+  onToggleMute,
 }) => {
   const domId = `sw-fz-${useId().replace(/:/g, '')}`;
   const playerRef = useRef<YTPlayerInstance | null>(null);
+  const directVideoRef = useRef<HTMLVideoElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [unavailable, setUnavailable] = useState(false);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+
+  const useDirectVideo =
+    (videoType === 'upload' && Boolean(videoUrl)) ||
+    (Boolean(videoUrl) && !videoId);
 
   useEffect(() => {
     let active = true;
     setIsPlaying(false);
-    setProgress(0);
     setUnavailable(false);
+
+    if (useDirectVideo) {
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        playerRef.current = null;
+      }
+      const vid = directVideoRef.current;
+      if (!vid) return;
+
+      const onCanPlay = () => {
+        if (!active) return;
+        setIsPlaying(true);
+        vid.muted = mutedRef.current;
+        vid.play().catch(() => {});
+      };
+      const onError = () => {
+        if (active) setUnavailable(true);
+      };
+      vid.addEventListener('canplay', onCanPlay);
+      vid.addEventListener('playing', onCanPlay);
+      vid.addEventListener('error', onError);
+      return () => {
+        active = false;
+        vid.removeEventListener('canplay', onCanPlay);
+        vid.removeEventListener('playing', onCanPlay);
+        vid.removeEventListener('error', onError);
+      };
+    }
+
+    if (!videoId) {
+      setUnavailable(true);
+      return;
+    }
 
     loadYouTubeIframeAPI().then(() => {
       if (!active || !window.YT || !window.YT.Player) return;
@@ -58,7 +119,10 @@ const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
         host: PRIVACY_EMBED_HOST,
         videoId,
         playerVars: {
-          autoplay: 0,
+          autoplay: 1,
+          mute: 1,
+          loop: 1,
+          playlist: videoId,
           playsinline: 1,
           rel: 0,
           modestbranding: 1,
@@ -66,21 +130,36 @@ const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
           iv_load_policy: 3,
           disablekb: 1,
           fs: 0,
+          enablejsapi: 1,
         },
         events: {
           onReady: (ev) => {
             if (!active) return;
             try {
-              if (muted) ev.target.mute();
-              else ev.target.unMute();
+              if (mutedRef.current) {
+                ev.target.mute();
+              } else {
+                ev.target.unMute();
+                ev.target.setVolume(100);
+              }
+              ev.target.playVideo();
             } catch {
               // ignore
             }
           },
           onStateChange: (ev) => {
             if (!active) return;
-            if (ev.data === 1) setIsPlaying(true);
-            else if (ev.data === 2 || ev.data === 0) setIsPlaying(false);
+            if (ev.data === 1) {
+              setIsPlaying(true);
+            } else if (ev.data === 0) {
+              // Seamless loop without showing native end suggestions
+              try {
+                ev.target.seekTo(0, true);
+                ev.target.playVideo();
+              } catch {
+                // ignore
+              }
+            }
           },
           onError: () => {
             if (active) setUnavailable(true);
@@ -89,23 +168,8 @@ const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
       });
     });
 
-    const interval = window.setInterval(() => {
-      const p = playerRef.current;
-      if (!p || typeof p.getCurrentTime !== 'function') return;
-      try {
-        const cur = p.getCurrentTime() || 0;
-        const dur = p.getDuration() || 0;
-        if (dur > 0) {
-          setProgress(Math.min(100, Math.max(0, (cur / dur) * 100)));
-        }
-      } catch {
-        // ignore
-      }
-    }, 500);
-
     return () => {
       active = false;
-      window.clearInterval(interval);
       if (playerRef.current) {
         try {
           playerRef.current.destroy();
@@ -115,92 +179,101 @@ const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
         playerRef.current = null;
       }
     };
-  }, [videoId, domId]);
+  }, [videoId, videoUrl, useDirectVideo, domId]);
 
   useEffect(() => {
-    const p = playerRef.current;
-    if (!p) return;
-    try {
-      if (muted) p.mute();
-      else p.unMute();
-    } catch {
-      // ignore
+    if (useDirectVideo && directVideoRef.current) {
+      directVideoRef.current.muted = muted;
+      if (!muted) {
+        directVideoRef.current.play().catch(() => {});
+      }
+      return;
     }
-  }, [muted]);
-
-  const handleTogglePlay = () => {
     const p = playerRef.current;
     if (!p) return;
     try {
-      if (isPlaying) {
-        p.pauseVideo();
+      if (muted) {
+        p.mute();
       } else {
-        if (muted) p.mute();
-        else p.unMute();
+        p.unMute();
+        p.setVolume(100);
         p.playVideo();
       }
     } catch {
       // ignore
     }
-  };
+  }, [muted, useDirectVideo]);
+
+  // Compute full-bleed cover dimensions so video fills 100% of vertical screen edge-to-edge
+  const safeW = Math.max(320, stageWidth);
+  const safeH = Math.max(480, stageHeight);
+  const coverW = Math.max(safeW, safeH * (16 / 9)) * 1.08;
+  const coverH = Math.max(safeH, safeW * (9 / 16)) * 1.08;
 
   return (
-    <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
-      <div id={domId} className="w-full h-full object-cover" title={title} />
+    <div className="absolute inset-0 bg-black overflow-hidden">
+      {/* Poster backdrop visible before stream starts */}
+      <img
+        src={posterUrl}
+        alt={title}
+        referrerPolicy="no-referrer"
+        className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-300 ${
+          isPlaying ? 'opacity-0' : 'opacity-80'
+        }`}
+      />
 
-      {/* StreamWilly custom tap shield + poster overlay when idle/paused (no YouTube logos/buttons) */}
-      <button
-        type="button"
-        onClick={handleTogglePlay}
-        aria-label={isPlaying ? `Pause ${title}` : `Play ${title}`}
-        className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center bg-transparent"
-      >
-        {!isPlaying && !unavailable && (
-          <div className="absolute inset-0 bg-black flex items-center justify-center">
-            <img
-              src={posterUrl}
-              alt={title}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-70"
-            />
-            <span className="relative z-10 w-14 h-14 rounded-full bg-[#E50914] hover:bg-[#c80812] text-white flex items-center justify-center shadow-2xl border border-white/20">
-              <Play className="w-6 h-6 fill-current ml-0.5" />
-            </span>
-          </div>
-        )}
-      </button>
-
-      {isPlaying && (
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 z-20">
-          <div className="px-3 pb-2 flex items-center justify-between">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 text-[10px] font-semibold text-white/90">
-              <Pause className="w-3 h-3" />
-              <span>Tap to pause</span>
-            </span>
-          </div>
-          <div className="w-full h-1 bg-white/20">
-            <div
-              className="h-full bg-[#E50914] transition-all duration-300"
-              style={{ width: `${progress}%` }}
-            />
-          </div>
+      {useDirectVideo ? (
+        <video
+          ref={directVideoRef}
+          src={videoUrl}
+          poster={posterUrl}
+          autoPlay
+          loop
+          muted={muted}
+          playsInline
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+        />
+      ) : (
+        <div
+          style={{
+            width: `${coverW}px`,
+            height: `${coverH}px`,
+          }}
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+        >
+          <div id={domId} className="w-full h-full pointer-events-none" title={title} />
         </div>
       )}
 
+      {/* Loading spinner while buffering */}
+      {!isPlaying && !unavailable && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+          <div className="w-10 h-10 rounded-full border-2 border-white/25 border-t-[#E50914] animate-spin" />
+        </div>
+      )}
+
+      {/* Full-screen Tap Shield: taps unmute/mute, blocks all iframe interactions */}
+      <button
+        type="button"
+        onClick={onToggleMute}
+        aria-label={muted ? `Tap to unmute ${title}` : `Tap to mute ${title}`}
+        className="absolute inset-0 z-10 bg-transparent cursor-pointer"
+      />
+
       {unavailable && (
-        <div className="absolute inset-0 z-20 bg-black flex flex-col items-center justify-center p-4 text-center overflow-hidden">
+        <div className="absolute inset-0 z-20 bg-black/80 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
           <img
             src={posterUrl}
             alt={title}
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-35"
           />
-          <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/80 border border-white/10">
+          <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/85 border border-white/10">
             <p className="text-sm font-semibold text-white">
-              Trailer temporarily unavailable
+              Trailer preview unavailable
             </p>
             <p className="text-xs text-neutral-400 mt-1">
-              Tap Request below to ask Admin for the full release.
+              Swipe up for the next trailer or request the full title on the right.
             </p>
           </div>
         </div>
@@ -211,25 +284,107 @@ const FunZoneTrailerPlayer: React.FC<FunZoneTrailerPlayerProps> = ({
 
 interface FunZoneViewProps {
   trailers: AdminTrailer[];
+  trailerEngagement: Record<string, TrailerEngagementSummary>;
   viewerId: string;
   viewerName: string;
   requestedTrailerIds: string[];
   onTrailerRequested: (trailerId: string, title: string) => void;
+  onTrailerEngagementUpdate: (
+    trailerId: string,
+    patch: Partial<TrailerEngagementSummary>
+  ) => void;
   onShowToast: (msg: string) => void;
+}
+
+function inferTrailerRequestType(trailer: AdminTrailer): 'movie' | 'series' {
+  const hay = `${trailer.title} ${trailer.description}`.toLowerCase();
+  if (hay.includes('series') || hay.includes('season') || hay.includes('episode')) {
+    return 'series';
+  }
+  return 'movie';
 }
 
 export const FunZoneView: React.FC<FunZoneViewProps> = ({
   trailers,
+  trailerEngagement,
   viewerId,
   viewerName,
   requestedTrailerIds,
   onTrailerRequested,
+  onTrailerEngagementUpdate,
   onShowToast,
 }) => {
   const feedRef = useRef<HTMLDivElement>(null);
+  const wheelCooldownRef = useRef(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(true);
+  const [soundFeedback, setSoundFeedback] = useState<'muted' | 'unmuted' | null>(null);
+  const [stageSize, setStageSize] = useState({
+    width: typeof window !== 'undefined' ? window.innerWidth : 390,
+    height: typeof window !== 'undefined' ? window.innerHeight - 64 : 780,
+  });
+
   const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [likingId, setLikingId] = useState<string | null>(null);
+
+  // Comments bottom sheet state
+  const [commentTrailer, setCommentTrailer] = useState<AdminTrailer | null>(null);
+  const [commentsList, setCommentsList] = useState<TitleComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentInput, setCommentInput] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+
+  // Share bottom sheet state
+  const [shareTrailer, setShareTrailer] = useState<AdminTrailer | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setStageSize({
+          width: entry.contentRect.width || window.innerWidth,
+          height: entry.contentRect.height || window.innerHeight - 64,
+        });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const scrollToIndex = useCallback(
+    (idx: number) => {
+      const container = feedRef.current;
+      if (!container || trailers.length === 0) return;
+      const bounded = Math.max(0, Math.min(trailers.length - 1, idx));
+      container.scrollTo({
+        top: bounded * container.clientHeight,
+        behavior: 'smooth',
+      });
+      setActiveIndex(bounded);
+    },
+    [trailers.length]
+  );
+
+  // Desktop ArrowUp / ArrowDown support
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (commentTrailer || shareTrailer) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault();
+        scrollToIndex(activeIndex + 1);
+      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        scrollToIndex(activeIndex - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeIndex, commentTrailer, shareTrailer, scrollToIndex]);
 
   const handleFeedScroll = () => {
     const container = feedRef.current;
@@ -240,23 +395,155 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
     }
   };
 
-  const scrollToIndex = (idx: number) => {
-    const container = feedRef.current;
-    if (!container) return;
-    const bounded = Math.max(0, Math.min(trailers.length - 1, idx));
-    container.scrollTo({
-      top: bounded * container.clientHeight,
-      behavior: 'smooth',
+  const handleDesktopWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (commentTrailer || shareTrailer) return;
+    const now = Date.now();
+    if (now - wheelCooldownRef.current < 420) return;
+    if (Math.abs(e.deltaY) < 25) return;
+    wheelCooldownRef.current = now;
+    if (e.deltaY > 0) {
+      scrollToIndex(activeIndex + 1);
+    } else {
+      scrollToIndex(activeIndex - 1);
+    }
+  };
+
+  const handleToggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      setSoundFeedback(next ? 'muted' : 'unmuted');
+      window.setTimeout(() => setSoundFeedback(null), 1100);
+      return next;
     });
-    setActiveIndex(bounded);
+  };
+
+  const handleToggleLike = async (trailer: AdminTrailer) => {
+    if (likingId === trailer.id) return;
+    const current = trailerEngagement[trailer.id] || {
+      likesCount: 0,
+      likedByMe: false,
+      commentsCount: 0,
+    };
+    const nextLiked = !current.likedByMe;
+    const optimisticCount = Math.max(0, current.likesCount + (nextLiked ? 1 : -1));
+
+    onTrailerEngagementUpdate(trailer.id, {
+      likedByMe: nextLiked,
+      likesCount: optimisticCount,
+    });
+
+    setLikingId(trailer.id);
+    try {
+      const resp = await fetch('/api/likes/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'trailer',
+          targetId: trailer.id,
+          viewerId,
+        }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        onTrailerEngagementUpdate(trailer.id, {
+          likesCount: Number(data.likesCount ?? optimisticCount),
+          likedByMe: Boolean(data.likedByMe),
+        });
+        void syncLikeToFirestore({
+          targetType: 'trailer',
+          targetId: trailer.id,
+          liked: Boolean(data.likedByMe),
+        }).catch(() => {});
+      }
+    } catch {
+      onTrailerEngagementUpdate(trailer.id, current);
+      onShowToast('Could not update like right now.');
+    } finally {
+      setLikingId(null);
+    }
+  };
+
+  const openCommentsSheet = async (trailer: AdminTrailer) => {
+    setCommentTrailer(trailer);
+    setCommentInput('');
+    setCommentsLoading(true);
+    try {
+      const resp = await fetch(
+        `/api/engagement/trailer/${encodeURIComponent(trailer.id)}?viewerId=${encodeURIComponent(viewerId)}`
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        const list = Array.isArray(data.comments) ? (data.comments as TitleComment[]) : [];
+        setCommentsList(list);
+        onTrailerEngagementUpdate(trailer.id, {
+          commentsCount: list.length,
+          likesCount: Number(data.likesCount ?? 0),
+          likedByMe: Boolean(data.likedByMe),
+        });
+      }
+    } catch {
+      // ignore transient fetch error
+    } finally {
+      setCommentsLoading(false);
+    }
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentTrailer) return;
+    const text = commentInput.trim();
+    if (!text || postingComment) return;
+
+    setPostingComment(true);
+    try {
+      const resp = await fetch('/api/comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetType: 'trailer',
+          targetId: commentTrailer.id,
+          viewerId,
+          authorName: viewerName || 'StreamWilly Viewer',
+          text,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        onShowToast(data.error || 'Could not post comment.');
+        return;
+      }
+      const nextComments = Array.isArray(data.comments)
+        ? (data.comments as TitleComment[])
+        : [];
+      setCommentsList(nextComments);
+      setCommentInput('');
+      onTrailerEngagementUpdate(commentTrailer.id, {
+        commentsCount: nextComments.length,
+      });
+
+      if (data.comment?.id) {
+        void syncCommentToFirestore({
+          commentId: data.comment.id,
+          targetType: 'trailer',
+          targetId: commentTrailer.id,
+          authorName: viewerName || 'StreamWilly Viewer',
+          text,
+        }).catch(() => {});
+      }
+    } catch {
+      onShowToast('Network error posting comment.');
+    } finally {
+      setPostingComment(false);
+    }
   };
 
   const handleRequestMovieOrSeries = async (trailer: AdminTrailer) => {
     if (requestedTrailerIds.includes(trailer.id)) {
-      onShowToast(`Already requested "${trailer.title}"`);
+      onShowToast('Request Sent to Admin');
       return;
     }
 
+    const reqType = inferTrailerRequestType(trailer);
     setRequestingId(trailer.id);
     try {
       const resp = await fetch('/api/requests', {
@@ -267,6 +554,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           requesterName: viewerName || 'StreamWilly Viewer',
           trailerId: trailer.id,
           title: trailer.title,
+          type: reqType,
         }),
       });
       const data = await resp.json();
@@ -276,7 +564,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
       }
 
       onTrailerRequested(trailer.id, trailer.title);
-      onShowToast(`Request sent to Admin: "${trailer.title}"`);
+      onShowToast('Request Sent to Admin');
 
       if (data.request?.id) {
         void syncRequestToFirestore({
@@ -293,34 +581,67 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
     }
   };
 
+  const getShareUrl = (trailer: AdminTrailer) =>
+    `${window.location.origin}/?funzone=${encodeURIComponent(trailer.id)}`;
+
+  const handleCopyShareLink = async (trailer: AdminTrailer) => {
+    const url = getShareUrl(trailer);
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // ignore fallback
+    }
+    setCopiedLink(true);
+    onShowToast('StreamWilly FunZone link copied!');
+    window.setTimeout(() => setCopiedLink(false), 2200);
+  };
+
   return (
-    <div className="relative w-full h-[calc(100dvh-64px)] bg-[#0A0A0A] overflow-hidden">
-      {/* Top Overlay Header (Admin Trailers Only — zero user upload controls) */}
-      <header className="absolute top-0 inset-x-0 z-30 px-4 py-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent pointer-events-none">
+    <div className="relative w-full h-[calc(100dvh-64px)] bg-black overflow-hidden select-none">
+      {/* Minimal Top Overlay Bar */}
+      <header className="absolute top-0 inset-x-0 z-30 px-4 py-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/70 via-black/25 to-transparent pointer-events-none">
         <div className="flex items-center gap-2 pointer-events-auto">
-          <span className="font-display text-lg font-extrabold tracking-tight text-white">
+          <span className="font-display text-lg font-extrabold tracking-tight text-white drop-shadow">
             Fun<span className="text-[#E50914]">Zone</span>
-          </span>
-          <span className="px-2 py-0.5 rounded-md bg-[#E50914]/20 border border-[#E50914]/40 text-[#ff8086] text-[10px] font-bold uppercase tracking-wider">
-            Official Trailers
           </span>
         </div>
 
         <button
           type="button"
-          onClick={() => setMuted((m) => !m)}
+          onClick={handleToggleMute}
           aria-label={muted ? 'Unmute trailer sound' : 'Mute trailer sound'}
-          className="pointer-events-auto min-h-[38px] px-3 rounded-full bg-black/60 hover:bg-black/80 border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+          className="pointer-events-auto min-h-[36px] px-3 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 backdrop-blur-md"
         >
           {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          <span>{muted ? 'Muted' : 'Sound On'}</span>
+          <span>{muted ? 'Tap to unmute' : 'Sound On'}</span>
         </button>
       </header>
 
-      {/* Vertical Snap Trailer Feed */}
+      {/* Center Tap Mute/Unmute Feedback Pill */}
+      {soundFeedback && (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 px-4 py-3 rounded-full bg-black/75 border border-white/20 backdrop-blur-md flex items-center gap-2 text-white text-xs font-bold"
+        >
+          {soundFeedback === 'muted' ? (
+            <>
+              <VolumeX className="w-4 h-4 text-[#E50914]" />
+              <span>Muted</span>
+            </>
+          ) : (
+            <>
+              <Volume2 className="w-4 h-4 text-emerald-400" />
+              <span>Sound On</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 100% TikTok-Style Full-Screen Vertical Snap Feed */}
       <div
         ref={feedRef}
         onScroll={handleFeedScroll}
+        onWheel={handleDesktopWheel}
         data-testid="funzone-trailers-feed"
         className="w-full h-full overflow-y-auto snap-y snap-mandatory no-scrollbar"
       >
@@ -328,111 +649,178 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           const isRequested = requestedTrailerIds.includes(trailer.id);
           const isBusy = requestingId === trailer.id;
           const isActiveSlide = index === activeIndex;
+          const engagement = trailerEngagement[trailer.id] || {
+            likesCount: 0,
+            likedByMe: false,
+            commentsCount: 0,
+          };
 
           return (
             <section
               key={trailer.id}
               data-testid={`trailer-slide-${trailer.id}`}
-              className="relative w-full h-[calc(100dvh-64px)] snap-start snap-always overflow-hidden bg-[#0A0A0A] flex items-center justify-center"
+              className="relative w-full h-[calc(100dvh-64px)] snap-start snap-always overflow-hidden bg-black"
             >
-              <div className="relative w-full max-w-lg h-full bg-black flex flex-col justify-between overflow-hidden">
-                {/* Background poster blur */}
+              {/* Full-Screen Vertical Autoplay Looping Video (Active Slide) or Poster */}
+              {isActiveSlide ? (
+                <FunZoneFullPlayer
+                  videoId={trailer.youtubeId}
+                  videoType={trailer.videoType}
+                  videoUrl={trailer.videoUrl}
+                  title={trailer.title}
+                  posterUrl={trailer.posterUrl}
+                  stageWidth={stageSize.width}
+                  stageHeight={stageSize.height}
+                  muted={muted}
+                  onToggleMute={handleToggleMute}
+                />
+              ) : (
                 <img
                   src={trailer.posterUrl}
                   alt={trailer.title}
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover opacity-25 blur-sm pointer-events-none"
+                  className="absolute inset-0 w-full h-full object-cover"
                 />
+              )}
 
-                {/* Top spacer under header */}
-                <div className="relative z-10 pt-14 px-4">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/70 border border-white/15 text-[11px] font-semibold text-neutral-200">
-                    <Film className="w-3.5 h-3.5 text-[#E50914]" />
-                    <span>
-                      {trailer.category} · {trailer.year}
-                    </span>
-                  </div>
+              {/* Bottom & Right Scrim for high-contrast TikTok legibility */}
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/95 via-black/55 to-transparent z-10" />
+
+              {/* BOTTOM LEFT: Movie/Series Title (bold), @StreamWilly, Short Description */}
+              <div className="pointer-events-none absolute left-4 right-24 bottom-5 z-20 space-y-1.5 max-w-md">
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="w-5 h-5 rounded-full bg-[#E50914] flex items-center justify-center font-display font-extrabold text-[10px] text-white">
+                    S
+                  </span>
+                  <span className="text-sm font-bold text-white drop-shadow">
+                    @StreamWilly
+                  </span>
+                  <span className="text-[11px] text-neutral-300 drop-shadow">
+                    · {trailer.category} · {trailer.year}
+                  </span>
                 </div>
 
-                {/* Centered 16:9 StreamWilly Trailer Player (No YouTube UI or branding) */}
-                <div className="relative z-20 w-full px-3">
-                  {isActiveSlide ? (
-                    <FunZoneTrailerPlayer
-                      videoId={trailer.youtubeId}
-                      title={trailer.title}
-                      posterUrl={trailer.posterUrl}
-                      muted={muted}
+                <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight drop-shadow">
+                  {trailer.title}
+                </h2>
+
+                <p className="text-xs sm:text-sm text-neutral-200 line-clamp-2 leading-relaxed drop-shadow">
+                  {trailer.description}
+                </p>
+              </div>
+
+              {/* RIGHT SIDE: TikTok-Style Vertical Action Buttons */}
+              <div className="absolute right-3 bottom-5 z-30 flex flex-col items-center gap-4">
+                {/* Desktop quick up/down arrows subtle above action rail */}
+                {trailers.length > 1 && (
+                  <div className="hidden sm:flex flex-col gap-1.5 mb-1">
+                    <button
+                      type="button"
+                      onClick={() => scrollToIndex(activeIndex - 1)}
+                      disabled={activeIndex === 0}
+                      aria-label="Previous trailer"
+                      className="w-9 h-9 rounded-full bg-black/60 hover:bg-black/80 disabled:opacity-30 border border-white/15 flex items-center justify-center text-white"
+                    >
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollToIndex(activeIndex + 1)}
+                      disabled={activeIndex >= trailers.length - 1}
+                      aria-label="Next trailer"
+                      className="w-9 h-9 rounded-full bg-black/60 hover:bg-black/80 disabled:opacity-30 border border-white/15 flex items-center justify-center text-white"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {/* a) Like */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleLike(trailer)}
+                  aria-label="Like trailer"
+                  aria-pressed={engagement.likedByMe}
+                  data-testid={`funzone-like-btn-${trailer.id}`}
+                  className="flex flex-col items-center gap-1 group"
+                >
+                  <span className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-md flex items-center justify-center transition-transform active:scale-90">
+                    <Heart
+                      className={`w-6 h-6 transition-colors ${
+                        engagement.likedByMe
+                          ? 'text-[#E50914] fill-[#E50914]'
+                          : 'text-white'
+                      }`}
                     />
-                  ) : (
-                    <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
-                      <img
-                        src={trailer.posterUrl}
-                        alt={trailer.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  )}
-                </div>
+                  </span>
+                  <span className="text-[11px] font-bold text-white tabular-nums drop-shadow">
+                    {engagement.likesCount}
+                  </span>
+                </button>
 
-                {/* Bottom Info + Mandatory "Request This Movie/Series" Button */}
-                <div className="relative z-20 px-4 pb-5 pt-3 bg-gradient-to-t from-black via-black/90 to-transparent space-y-3">
-                  <div className="space-y-1">
-                    <h2 className="font-display text-lg sm:text-xl font-extrabold text-white leading-tight">
-                      {trailer.title}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-neutral-300 line-clamp-2 leading-relaxed">
-                      {trailer.description}
-                    </p>
-                  </div>
+                {/* b) Comment */}
+                <button
+                  type="button"
+                  onClick={() => openCommentsSheet(trailer)}
+                  aria-label="Open comments"
+                  data-testid={`funzone-comment-btn-${trailer.id}`}
+                  className="flex flex-col items-center gap-1 group"
+                >
+                  <span className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-md flex items-center justify-center transition-transform active:scale-90">
+                    <MessageCircle className="w-6 h-6 text-white" />
+                  </span>
+                  <span className="text-[11px] font-bold text-white tabular-nums drop-shadow">
+                    {engagement.commentsCount}
+                  </span>
+                </button>
 
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleRequestMovieOrSeries(trailer)}
-                    data-testid={`request-trailer-btn-${trailer.id}`}
-                    className={`w-full min-h-[46px] px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors ${
+                {/* c) Share */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCopiedLink(false);
+                    setShareTrailer(trailer);
+                  }}
+                  aria-label="Share trailer"
+                  data-testid={`funzone-share-btn-${trailer.id}`}
+                  className="flex flex-col items-center gap-1 group"
+                >
+                  <span className="w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-md flex items-center justify-center transition-transform active:scale-90">
+                    <Share2 className="w-6 h-6 text-white" />
+                  </span>
+                  <span className="text-[11px] font-bold text-white drop-shadow">
+                    Share
+                  </span>
+                </button>
+
+                {/* d) Request This Movie/Series */}
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => handleRequestMovieOrSeries(trailer)}
+                  data-testid={`request-trailer-btn-${trailer.id}`}
+                  className="flex flex-col items-center gap-1 max-w-[82px]"
+                >
+                  <span
+                    className={`w-11 h-11 rounded-full border backdrop-blur-md flex items-center justify-center transition-transform active:scale-90 ${
                       isRequested
-                        ? 'bg-emerald-600/20 border border-emerald-500/40 text-emerald-300'
-                        : 'bg-[#E50914] hover:bg-[#c80812] text-white'
+                        ? 'bg-emerald-600/80 border-emerald-400 text-white'
+                        : 'bg-[#E50914] hover:bg-[#c80812] border-white/20 text-white shadow-lg'
                     }`}
                   >
                     {isRequested ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Requested ✓</span>
-                      </>
+                      <CheckCircle2 className="w-5 h-5" />
                     ) : (
-                      <>
-                        <Send className="w-4 h-4" />
-                        <span>
-                          {isBusy ? 'Sending Request...' : 'Request This Movie/Series'}
-                        </span>
-                      </>
+                      <Send className="w-5 h-5" />
                     )}
-                  </button>
-                </div>
-              </div>
-
-              {/* Desktop Quick Up/Down Navigation */}
-              <div className="hidden sm:flex flex-col gap-2 ml-4">
-                <button
-                  type="button"
-                  onClick={() => scrollToIndex(activeIndex - 1)}
-                  disabled={activeIndex === 0}
-                  aria-label="Previous trailer"
-                  className="w-11 h-11 rounded-full bg-[#1C1C1E] hover:bg-[#2A2A2E] disabled:opacity-35 border border-white/10 flex items-center justify-center text-white"
-                >
-                  <ChevronUp className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => scrollToIndex(activeIndex + 1)}
-                  disabled={activeIndex >= trailers.length - 1}
-                  aria-label="Next trailer"
-                  className="w-11 h-11 rounded-full bg-[#1C1C1E] hover:bg-[#2A2A2E] disabled:opacity-35 border border-white/10 flex items-center justify-center text-white"
-                >
-                  <ChevronDown className="w-5 h-5" />
+                  </span>
+                  <span className="text-[10px] font-bold text-center leading-tight text-white drop-shadow">
+                    {isRequested
+                      ? 'Request Sent to Admin'
+                      : isBusy
+                      ? 'Sending...'
+                      : 'Request This Movie/Series'}
+                  </span>
                 </button>
               </div>
             </section>
@@ -449,6 +837,176 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Comments Bottom Sheet */}
+      {commentTrailer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="FunZone Comments"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center"
+          onClick={() => setCommentTrailer(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[75dvh] rounded-t-3xl bg-[#141416] border-t border-white/15 flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-bold text-white">
+                  Comments ({commentsList.length})
+                </h3>
+                <p className="text-[11px] text-neutral-400 truncate max-w-[260px]">
+                  {commentTrailer.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCommentTrailer(null)}
+                aria-label="Close comments"
+                className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+              {commentsLoading ? (
+                <p className="text-xs text-neutral-400 text-center py-6">
+                  Loading comments...
+                </p>
+              ) : commentsList.length === 0 ? (
+                <p className="text-xs text-neutral-400 text-center py-6">
+                  No comments yet. Be the first to comment!
+                </p>
+              ) : (
+                commentsList.map((cmt) => (
+                  <div
+                    key={cmt.id}
+                    className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3.5 py-2.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white">
+                        {cmt.authorName}
+                      </span>
+                      <span className="text-[10px] text-neutral-500">
+                        {new Date(cmt.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-neutral-200 leading-relaxed">
+                      {cmt.text}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form
+              onSubmit={handlePostComment}
+              className="p-3 border-t border-white/10 bg-[#0F0F11] flex items-center gap-2"
+            >
+              <input
+                type="text"
+                required
+                maxLength={500}
+                value={commentInput}
+                onChange={(e) => setCommentInput(e.target.value)}
+                placeholder={`Comment as ${viewerName || 'Guest'}...`}
+                aria-label="Write a comment"
+                className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-[#1A1A1D] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white"
+              />
+              <button
+                type="submit"
+                disabled={postingComment || !commentInput.trim()}
+                className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Post</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Share Bottom Sheet: WhatsApp, Copy Link, Instagram */}
+      {shareTrailer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share Trailer"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShareTrailer(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-[#141416] border border-white/15 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-white">
+                  Share Trailer
+                </h3>
+                <p className="text-xs text-neutral-400 truncate max-w-[260px]">
+                  {shareTrailer.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareTrailer(null)}
+                aria-label="Close share sheet"
+                className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `Watch "${shareTrailer.title}" on StreamWilly FunZone: ${getShareUrl(shareTrailer)}`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShareTrailer(null)}
+                className="min-h-[78px] rounded-2xl bg-[#0A0A0A] hover:bg-[#1E1E22] border border-white/10 flex flex-col items-center justify-center gap-2 text-xs font-semibold text-white"
+              >
+                <span className="w-10 h-10 rounded-full bg-emerald-600/20 text-emerald-400 flex items-center justify-center">
+                  <MessageCircle className="w-5 h-5" />
+                </span>
+                <span>WhatsApp</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => handleCopyShareLink(shareTrailer)}
+                className="min-h-[78px] rounded-2xl bg-[#0A0A0A] hover:bg-[#1E1E22] border border-white/10 flex flex-col items-center justify-center gap-2 text-xs font-semibold text-white"
+              >
+                <span className="w-10 h-10 rounded-full bg-white/10 text-white flex items-center justify-center">
+                  <Copy className="w-5 h-5" />
+                </span>
+                <span>{copiedLink ? 'Copied!' : 'Copy Link'}</span>
+              </button>
+
+              <a
+                href="https://www.instagram.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  void handleCopyShareLink(shareTrailer);
+                  onShowToast('Link copied — paste in Instagram!');
+                  setShareTrailer(null);
+                }}
+                className="min-h-[78px] rounded-2xl bg-[#0A0A0A] hover:bg-[#1E1E22] border border-white/10 flex flex-col items-center justify-center gap-2 text-xs font-semibold text-white"
+              >
+                <span className="w-10 h-10 rounded-full bg-pink-600/20 text-pink-400 flex items-center justify-center">
+                  <Instagram className="w-5 h-5" />
+                </span>
+                <span>Instagram</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

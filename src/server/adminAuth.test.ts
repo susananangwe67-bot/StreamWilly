@@ -9,13 +9,14 @@ import {
   verifyAdminToken,
 } from './adminAuth';
 
-test('canSetupInitialPassword is true only before a custom hash is configured', () => {
-  assert.equal(canSetupInitialPassword(undefined), true);
-  assert.equal(canSetupInitialPassword(''), true);
-  assert.equal(canSetupInitialPassword(hashAdminPassword('Secret123')), false);
+test('canSetupInitialPassword is true only when neither envPassword nor storedHash is set', () => {
+  assert.equal(canSetupInitialPassword(undefined, ''), true);
+  assert.equal(canSetupInitialPassword('', ''), true);
+  assert.equal(canSetupInitialPassword(undefined, 'EnvSecret'), false);
+  assert.equal(canSetupInitialPassword(hashAdminPassword('Secret123'), ''), false);
 });
 
-test('password-only auth honors env override when present and fallback when unset', () => {
+test('password-only auth honors env override when present and rejects when unset', () => {
   assert.equal(
     verifyAdminPasswordInput({
       input: 'CustomPass99',
@@ -32,28 +33,36 @@ test('password-only auth honors env override when present and fallback when unse
   );
   assert.equal(
     verifyAdminPasswordInput({
-      input: 'WillyStream#2026!',
+      input: 'Anything',
       envPassword: '',
     }),
-    true
+    false
   );
 });
 
-test('scrypt storedHash overrides env password cleanly when admin updates password', () => {
+test('envPassword takes precedence when set, otherwise falls back to scrypt storedHash', () => {
   const hash = hashAdminPassword('Nairobi2026!');
+  assert.equal(
+    verifyAdminPasswordInput({
+      input: 'EnvOverride2026!',
+      storedHash: hash,
+      envPassword: 'EnvOverride2026!',
+    }),
+    true
+  );
   assert.equal(
     verifyAdminPasswordInput({
       input: 'Nairobi2026!',
       storedHash: hash,
-      envPassword: 'OldEnvPassword',
+      envPassword: '',
     }),
     true
   );
   assert.equal(
     verifyAdminPasswordInput({
-      input: 'OldEnvPassword',
+      input: 'WrongPass',
       storedHash: hash,
-      envPassword: 'OldEnvPassword',
+      envPassword: '',
     }),
     false
   );

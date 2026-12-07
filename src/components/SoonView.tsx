@@ -9,6 +9,7 @@ interface SoonViewProps {
   remindedIds: string[];
   onToggleRemind: (id: string) => void;
   onSelectMovie: (movie: MovieItem) => void;
+  onSelectSeries?: (series: SeriesItem) => void;
   onRemoveWatchLater: (id: string) => void;
 }
 
@@ -38,12 +39,16 @@ const UPCOMING_RELEASES = [
 export const SoonView: React.FC<SoonViewProps> = ({
   watchLaterIds,
   movies,
+  series,
   remindedIds,
   onToggleRemind,
   onSelectMovie,
+  onSelectSeries,
   onRemoveWatchLater,
 }) => {
   const savedMovies = movies.filter((m) => watchLaterIds.includes(m.id));
+  const savedSeries = series.filter((s) => watchLaterIds.includes(s.id));
+  const totalSaved = savedMovies.length + savedSeries.length;
 
   return (
     <div className="w-full max-w-4xl mx-auto px-4 pt-4 pb-24 space-y-6">
@@ -61,13 +66,13 @@ export const SoonView: React.FC<SoonViewProps> = ({
         <div className="flex items-center gap-2">
           <Bookmark className="w-4 h-4 text-[#E50914]" />
           <h2 className="font-display text-lg font-bold text-white">
-            Watch Later ({savedMovies.length})
+            My List / Watch Later ({totalSaved})
           </h2>
         </div>
 
-        {savedMovies.length === 0 ? (
+        {totalSaved === 0 ? (
           <div className="rounded-2xl bg-[#141414] border border-white/10 p-5 text-center text-xs text-neutral-400">
-            Tap &ldquo;Add to Watch Later&rdquo; on any movie to queue it here.
+            Tap &ldquo;+ My List&rdquo; on any movie or series to queue it here.
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -103,6 +108,48 @@ export const SoonView: React.FC<SoonViewProps> = ({
                     type="button"
                     onClick={() => onRemoveWatchLater(m.id)}
                     aria-label={`Remove ${m.title} from Watch Later`}
+                    className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-white/10 text-neutral-400 flex items-center justify-center transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {savedSeries.map((s) => (
+              <div
+                key={s.id}
+                className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex items-center gap-3"
+              >
+                <img
+                  src={s.posterUrl}
+                  alt={s.title}
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-20 rounded-xl object-cover shrink-0"
+                />
+                <div className="flex-1 min-w-0">
+                  <h3 className="font-display text-sm font-bold text-white truncate">
+                    {s.title}
+                  </h3>
+                  <p className="text-xs text-neutral-400 tabular-nums">
+                    {s.year} · {s.seasons.length} Seasons · {s.category}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onSelectSeries && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectSeries(s)}
+                      aria-label={`Open ${s.title}`}
+                      className="min-h-[44px] min-w-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white flex items-center justify-center transition-colors"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onRemoveWatchLater(s.id)}
+                    aria-label={`Remove ${s.title} from Watch Later`}
                     className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-white/10 text-neutral-400 flex items-center justify-center transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />

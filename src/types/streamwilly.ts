@@ -5,6 +5,8 @@ export type CategoryKey =
   | 'Bollywood'
   | 'Kenyan Movies';
 
+export type VideoSourceType = 'upload' | 'youtube';
+
 export interface CastMember {
   name: string;
   role: string;
@@ -15,6 +17,10 @@ export interface CastMember {
 export interface MovieItem {
   id: string;
   youtubeId: string;
+  videoType?: VideoSourceType;
+  videoUrl?: string;
+  tmdbId?: number;
+  isTmdbTrending?: boolean;
   title: string;
   youtubeTitle: string;
   year: number;
@@ -41,6 +47,8 @@ export interface Episode {
   episodeNumber: number;
   title: string;
   youtubeId: string;
+  videoType?: VideoSourceType;
+  videoUrl?: string;
   durationSeconds: number;
   durationLabel: string;
   description: string;
@@ -54,6 +62,9 @@ export interface Season {
 
 export interface SeriesItem {
   id: string;
+  tmdbId?: number;
+  isTmdbTrending?: boolean;
+  trailerYoutubeId?: string;
   title: string;
   year: number;
   rating: number;
@@ -74,6 +85,8 @@ export interface AdminTrailer {
   id: string;
   title: string;
   youtubeId: string;
+  videoType?: VideoSourceType;
+  videoUrl?: string;
   category: Exclude<CategoryKey, 'All'>;
   year: number;
   description: string;
@@ -81,10 +94,29 @@ export interface AdminTrailer {
   createdAt: string;
 }
 
+export interface WatchProgressItem {
+  id: string;
+  viewerId: string;
+  itemType: 'movie' | 'series';
+  itemId: string;
+  title: string;
+  posterUrl: string;
+  backdropUrl: string;
+  seasonNumber?: number;
+  episodeId?: string;
+  episodeNumber?: number;
+  episodeTitle?: string;
+  positionSeconds: number;
+  durationSeconds: number;
+  updatedAt: number;
+}
+
+export type EngagementTargetType = 'movie' | 'series' | 'trailer';
+
 export interface TitleComment {
   id: string;
   targetId: string;
-  targetType: 'movie' | 'series';
+  targetType: EngagementTargetType;
   userId: string;
   authorName: string;
   text: string;
@@ -94,7 +126,7 @@ export interface TitleComment {
 export interface TitleLikeRecord {
   id: string;
   targetId: string;
-  targetType: 'movie' | 'series';
+  targetType: EngagementTargetType;
   userId: string;
   createdAt: string;
 }
@@ -124,8 +156,18 @@ export interface MovieRequestEntry {
   requesterName: string;
   trailerId: string;
   title: string;
+  type?: 'movie' | 'series';
   status: 'pending' | 'fulfilled';
   createdAt: string;
+}
+
+export interface ViewerProfile {
+  id: string;
+  displayName: string;
+  phoneNumber?: string;
+  authMode: 'guest' | 'phone';
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface LocalAd {
@@ -189,6 +231,10 @@ export interface CatalogPayload {
   movies: MovieItem[];
   series: SeriesItem[];
   trailers: AdminTrailer[];
+  tmdbTrending?: {
+    movies: MovieItem[];
+    series: SeriesItem[];
+  };
   localAds: LocalAd[];
   adConfig: AdConfig;
   youtubeApiConfigured: boolean;

@@ -1,5 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, Play, Search, User } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Film,
+  Play,
+  Plus,
+  Search,
+  Share2,
+  Star,
+  User,
+  X,
+} from 'lucide-react';
 import type {
   AdConfig,
   ContinueWatchingEntry,
@@ -9,38 +20,91 @@ import type {
 import { formatTimecode } from '../utils/youtubeFilter';
 import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
+import { PosterCard } from './PosterCard';
 import { YouTubePlayerFrame } from './YouTubePlayerFrame';
 
 interface SeriesViewProps {
   series: SeriesItem;
+  similarSeries?: SeriesItem[];
   adConfig: AdConfig;
   initialEpisodeId?: string;
   continueWatching: ContinueWatchingEntry | null;
+  isInMyList?: boolean;
   viewerId: string;
   viewerName: string;
   onBack: () => void;
   onOpenSearch: () => void;
   onOpenProfile: () => void;
   onSaveProgress: (entry: ContinueWatchingEntry) => void;
+  onToggleMyList?: (seriesId: string) => void;
+  onSelectSimilarSeries?: (series: SeriesItem) => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
   onShowToast?: (msg: string) => void;
 }
 
 export const SeriesView: React.FC<SeriesViewProps> = ({
   series,
+  similarSeries = [],
   adConfig,
   initialEpisodeId,
   continueWatching,
+  isInMyList = false,
   viewerId,
   viewerName,
   onBack,
   onOpenSearch,
   onOpenProfile,
   onSaveProgress,
+  onToggleMyList,
+  onSelectSimilarSeries,
   onLandscapeChange,
   onShowToast,
 }) => {
   const [isLandscape, setIsLandscape] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [showTrailerModal, setShowTrailerModal] = useState(false);
+  const [resolvedCast, setResolvedCast] = useState(series.cast || []);
+  const [resolvedTrailerId, setResolvedTrailerId] = useState(
+    series.trailerYoutubeId || series.seasons[0]?.episodes[0]?.youtubeId || ''
+  );
+  const lastProgressSyncRef = useRef(0);
+
+  useEffect(() => {
+    setResolvedCast(series.cast || []);
+    setResolvedTrailerId(
+      series.trailerYoutubeId || series.seasons[0]?.episodes[0]?.youtubeId || ''
+    );
+    if (
+      (series.cast && series.cast.length > 0 && resolvedTrailerId) ||
+      !series.title
+    ) {
+      return;
+    }
+
+    let active = true;
+    const params = new URLSearchParams({
+      kind: 'tv',
+      title: series.title,
+    });
+    if (series.tmdbId) params.set('tmdbId', String(series.tmdbId));
+
+    fetch(`/api/tmdb/play-info?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if ((!series.cast || series.cast.length === 0) && Array.isArray(data.cast)) {
+          setResolvedCast(data.cast);
+        }
+        if (data.trailerYoutubeId && !resolvedTrailerId) {
+          setResolvedTrailerId(data.trailerYoutubeId);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [series]);
 
   const handleLandscapeChange = (next: boolean) => {
     setIsLandscape(next);
@@ -95,10 +159,14 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
       continueWatching.episodeId === ep.id
         ? continueWatching.positionSeconds
         : 0;
+    const epWithFallback =
+      !ep.youtubeId && !ep.videoUrl && resolvedTrailerId
+        ? { ...ep, youtubeId: resolvedTrailerId }
+        : ep;
     setSelectedSeason(seasonNum);
     setActiveEpisode({
       seasonNumber: seasonNum,
-      episode: ep,
+      episode: epWithFallback,
       startSeconds: resumeSec,
     });
   };
@@ -140,6 +208,30 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     if (nextSeason && nextSeason.episodes.length > 0) {
       handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0]);
     }
+  };
+
+  const handleShare = async () => {
+    const shareUrl = `${window.location.origin}/?series=${encodeURIComponent(series.id)}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${series.title} on StreamWilly`,
+          text: series.description,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // fallback to copy
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      // ignore
+    }
+    setShareCopied(true);
+    onShowToast?.('Series link copied!');
+    window.setTimeout(() => setShareCopied(false), 2500);
   };
 
   return (
@@ -187,27 +279,55 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
         </header>
       )}
 
-      {/* Active Episode YouTube Player */}
+      {/* Custom Hybrid StreamWilly Series Player */}
       {activeEpisode ? (
         <div>
           <YouTubePlayerFrame
-            key={activeEpisode.episode.id}
+            key={`${activeEpisode.episode.id}-${activeEpisode.episode.youtubeId}-${activeEpisode.episode.videoUrl || ''}`}
             youtubeId={activeEpisode.episode.youtubeId}
+            videoType={activeEpisode.episode.videoType}
+            videoUrl={activeEpisode.episode.videoUrl}
             title={`${series.title} - ${activeEpisode.episode.title}`}
             posterUrl={activeEpisode.episode.thumbnailUrl || series.backdropUrl}
             initialStartSeconds={activeEpisode.startSeconds}
             fallbackDurationSeconds={activeEpisode.episode.durationSeconds}
+            nextLabel="Next Episode on StreamWilly"
+            onNextItem={() => {
+              const seasonIdx = series.seasons.findIndex(
+                (s) => s.seasonNumber === activeEpisode.seasonNumber
+              );
+              if (seasonIdx !== -1) {
+                const currentS = series.seasons[seasonIdx];
+                const epIdx = currentS.episodes.findIndex(
+                  (e) => e.id === activeEpisode.episode.id
+                );
+                if (epIdx !== -1 && epIdx + 1 < currentS.episodes.length) {
+                  handlePlayEpisode(currentS.seasonNumber, currentS.episodes[epIdx + 1]);
+                  return;
+                }
+                const nextSeason = series.seasons[seasonIdx + 1];
+                if (nextSeason && nextSeason.episodes.length > 0) {
+                  handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0]);
+                  return;
+                }
+              }
+              onBack();
+            }}
             onProgress={(cur, dur) => {
-              onSaveProgress({
-                seriesId: series.id,
-                seasonNumber: activeEpisode.seasonNumber,
-                episodeId: activeEpisode.episode.id,
-                episodeNumber: activeEpisode.episode.episodeNumber,
-                episodeTitle: activeEpisode.episode.title,
-                positionSeconds: Math.floor(cur),
-                durationSeconds: Math.floor(dur),
-                updatedAt: Date.now(),
-              });
+              const now = Date.now();
+              if (cur >= 4 && now - lastProgressSyncRef.current >= 4000) {
+                lastProgressSyncRef.current = now;
+                onSaveProgress({
+                  seriesId: series.id,
+                  seasonNumber: activeEpisode.seasonNumber,
+                  episodeId: activeEpisode.episode.id,
+                  episodeNumber: activeEpisode.episode.episodeNumber,
+                  episodeTitle: activeEpisode.episode.title,
+                  positionSeconds: Math.floor(cur),
+                  durationSeconds: Math.floor(dur),
+                  updatedAt: now,
+                });
+              }
             }}
             onEnded={handleEpisodeEnded}
             onLandscapeChange={handleLandscapeChange}
@@ -242,40 +362,117 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 
       {!isLandscape && (
         <div className="px-4 pt-4 space-y-5">
-          {/* Top Series Banner (NO Download button) */}
+          {/* Full Series Details Hero */}
           <section className="relative rounded-2xl overflow-hidden bg-[#141414] border border-white/10">
-            <div className="relative h-[220px] sm:h-[280px] w-full">
+            <div className="relative h-[240px] sm:h-[320px] w-full">
               <img
-                src={series.backdropUrl}
+                src={series.backdropUrl || series.posterUrl}
                 alt={series.title}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/45 to-black/15" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/55 to-black/15" />
 
-              <div className="absolute inset-x-4 bottom-4 sm:inset-x-6 sm:bottom-6 space-y-2.5">
-                <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
-                  {series.title}
-                </h1>
-                <p className="text-xs sm:text-sm text-neutral-200 tabular-nums">
-                  {series.year} · {series.seasons.length} Seasons ·{' '}
-                  {series.genres.join(' · ')} · {series.maturityRating}
-                </p>
+              <div className="absolute inset-x-4 bottom-4 sm:inset-x-6 sm:bottom-6 flex items-end gap-4">
+                <img
+                  src={series.posterUrl}
+                  alt={series.title}
+                  referrerPolicy="no-referrer"
+                  className="hidden sm:block w-24 aspect-[3/4] rounded-xl object-cover border border-white/20 shadow-2xl shrink-0"
+                />
+                <div className="space-y-2 flex-1 min-w-0">
+                  {series.isTmdbTrending && (
+                    <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold uppercase text-amber-300">
+                      Trending from TMDB
+                    </span>
+                  )}
+                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
+                    {series.title}
+                  </h1>
+                  <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-neutral-200 tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-amber-400 font-bold">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      {series.rating.toFixed(1)}
+                    </span>
+                    <span>·</span>
+                    <span>{series.year}</span>
+                    <span>·</span>
+                    <span>{series.seasons.length} Seasons</span>
+                    <span>·</span>
+                    <span>{series.genres.join(' · ')}</span>
+                    <span>·</span>
+                    <span>{series.maturityRating}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
 
-                <div className="flex items-center gap-2.5 pt-1">
+            <div className="p-4 sm:p-6 pt-3 space-y-4">
+              <p className="text-sm text-neutral-300 leading-relaxed max-w-3xl">
+                {series.description}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleMainPlay}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>
+                    {continueWatching && continueWatching.seriesId === series.id
+                      ? `Resume S${continueWatching.seasonNumber} E${continueWatching.episodeNumber}`
+                      : 'Play'}
+                  </span>
+                </button>
+
+                {resolvedTrailerId && (
                   <button
                     type="button"
-                    onClick={handleMainPlay}
-                    className="min-h-[44px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                    onClick={() => setShowTrailerModal(true)}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2"
                   >
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>
-                      {continueWatching && continueWatching.seriesId === series.id
-                        ? `Resume S${continueWatching.seasonNumber} E${continueWatching.episodeNumber}`
-                        : 'Play'}
-                    </span>
+                    <Film className="w-4 h-4 text-[#E50914]" />
+                    <span>Trailer</span>
                   </button>
-                </div>
+                )}
+
+                {onToggleMyList && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleMyList(series.id)}
+                    className={`min-h-[44px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 ${
+                      isInMyList
+                        ? 'bg-white text-black border-white'
+                        : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
+                    }`}
+                  >
+                    {isInMyList ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>In My List</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-4 h-4" />
+                        <span>Add to My List</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2"
+                >
+                  {shareCopied ? (
+                    <Check className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Share2 className="w-4 h-4" />
+                  )}
+                  <span>{shareCopied ? 'Copied' : 'Share'}</span>
+                </button>
               </div>
             </div>
           </section>
@@ -315,7 +512,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             </span>
           </div>
 
-          {/* Vertical List of Episodes (NO Download button) */}
+          {/* Vertical List of Episodes */}
           <div className="divide-y divide-white/10">
             {episodes.length === 0 ? (
               <div className="py-10 text-center text-sm text-neutral-400">
@@ -393,11 +590,70 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             targetType="series"
             targetId={series.id}
             views={series.views || 0}
-            cast={series.cast || []}
+            cast={resolvedCast}
             viewerId={viewerId}
             viewerName={viewerName}
             onShowToast={onShowToast}
           />
+
+          {/* More Like This */}
+          {similarSeries.length > 0 && onSelectSimilarSeries && (
+            <section className="space-y-3 pt-1">
+              <h2 className="font-display text-lg font-bold text-white">More Like This</h2>
+              <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-2">
+                {similarSeries.map((rel) => (
+                  <PosterCard
+                    key={rel.id}
+                    title={rel.title}
+                    posterUrl={rel.posterUrl}
+                    year={rel.year}
+                    durationOrSeasons={`${rel.seasons.length} Seasons`}
+                    rating={rel.rating}
+                    badgeText={`S${rel.seasons.length}`}
+                    isTmdbTrending={rel.isTmdbTrending}
+                    onClick={() => onSelectSimilarSeries(rel)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Trailer Modal */}
+      {showTrailerModal && resolvedTrailerId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${series.title} Trailer`}
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setShowTrailerModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl"
+          >
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-[#121214]">
+              <h3 className="font-display text-sm font-bold text-white truncate">
+                {series.title} — Trailer
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowTrailerModal(false)}
+                aria-label="Close trailer"
+                className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <YouTubePlayerFrame
+              youtubeId={resolvedTrailerId}
+              title={`${series.title} Trailer`}
+              posterUrl={series.backdropUrl || series.posterUrl}
+              fallbackDurationSeconds={150}
+              onEnded={() => setShowTrailerModal(false)}
+            />
+          </div>
         </div>
       )}
     </div>

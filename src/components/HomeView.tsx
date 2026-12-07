@@ -1,15 +1,22 @@
 import React from 'react';
-import { ChevronRight, Info, Play, Search, User } from 'lucide-react';
+import { Bell, ChevronRight, Search, User } from 'lucide-react';
 import type {
   AdConfig,
   CategoryKey,
-  ContinueWatchingEntry,
   LocalAd,
   MovieItem,
   SeriesItem,
+  WatchProgressItem,
 } from '../types/streamwilly';
 import { resolveInFeedAdSlot, resolveTopHomeAdSlot } from '../utils/adsEngine';
 import { AdMobBannerSlot, NativeOrLocalAdSlot } from './AdMobWidgets';
+import {
+  ContinueWatchingRow,
+  HeroBannerCarousel,
+  LegendaryEmptyState,
+  Top10Row,
+  type HeroSlideItem,
+} from './NetflixUiParts';
 import { PosterCard } from './PosterCard';
 import { PWAInstallHeaderButton } from './PWAInstallControls';
 
@@ -24,50 +31,158 @@ const CATEGORIES: CategoryKey[] = [
 interface HomeViewProps {
   movies: MovieItem[];
   series: SeriesItem[];
+  tmdbTrendingMovies?: MovieItem[];
+  tmdbTrendingSeries?: SeriesItem[];
   localAds: LocalAd[];
   adConfig: AdConfig;
   selectedCategory: CategoryKey;
-  continueWatching: ContinueWatchingEntry | null;
+  watchProgress: WatchProgressItem[];
+  myListIds: string[];
   onSelectCategory: (cat: CategoryKey) => void;
   onOpenSearch: () => void;
+  onOpenSoon: () => void;
   onOpenProfile: () => void;
-  onSelectMovie: (movie: MovieItem) => void;
+  onOpenFunZone: () => void;
+  onSelectMovieDetails: (movie: MovieItem) => void;
+  onPlayMovie: (movie: MovieItem, startSeconds?: number) => void;
   onSelectSeries: (series: SeriesItem, resumeEpisodeId?: string) => void;
+  onToggleMyList: (id: string) => void;
+  onResumeProgress: (item: WatchProgressItem) => void;
+  onRemoveProgress: (item: WatchProgressItem) => void;
+  onRequestMovie: (title?: string) => void;
+  onBrowseTrendingTmdb: () => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   movies,
   series,
+  tmdbTrendingMovies = [],
+  tmdbTrendingSeries = [],
   localAds,
   adConfig,
   selectedCategory,
-  continueWatching,
+  watchProgress,
+  myListIds,
   onSelectCategory,
   onOpenSearch,
+  onOpenSoon,
   onOpenProfile,
-  onSelectMovie,
+  onOpenFunZone,
+  onSelectMovieDetails,
+  onPlayMovie,
   onSelectSeries,
+  onToggleMyList,
+  onResumeProgress,
+  onRemoveProgress,
+  onRequestMovie,
+  onBrowseTrendingTmdb,
 }) => {
+  // Auto-fill with TMDB Trending movies when catalog has zero items
+  const effectiveMovies =
+    movies.length > 0 ? movies : tmdbTrendingMovies;
+  const effectiveSeries =
+    series.length > 0 ? series : tmdbTrendingSeries;
+
+  // Combine unique trending list (local catalog + TMDB trending enrichment)
+  const mergedWithTmdbMovies = [
+    ...effectiveMovies,
+    ...tmdbTrendingMovies.filter(
+      (tm) =>
+        !effectiveMovies.some(
+          (m) => m.title.toLowerCase() === tm.title.toLowerCase()
+        )
+    ),
+  ];
+
   const filteredMovies =
     selectedCategory === 'All'
-      ? movies
-      : movies.filter((m) => m.category === selectedCategory);
+      ? mergedWithTmdbMovies
+      : mergedWithTmdbMovies.filter((m) => m.category === selectedCategory);
 
-  const heroMovie =
-    filteredMovies.find((m) => m.frontPage) || filteredMovies[0] || movies[0];
+  const filteredSeries =
+    selectedCategory === 'All'
+      ? effectiveSeries
+      : effectiveSeries.filter((s) => s.category === selectedCategory);
 
-  const trendingMovies = filteredMovies.filter((m) => m.trending);
-  const hollywoodMovies = movies.filter((m) => m.category === 'Hollywood Action');
-  const nollywoodMovies = movies.filter((m) => m.category === 'Nollywood');
-  const bollywoodMovies = movies.filter((m) => m.category === 'Bollywood');
-  const kenyanMovies = movies.filter((m) => m.category === 'Kenyan Movies');
+  const heroPoolMovies = filteredMovies.filter((m) => m.frontPage).slice(0, 4);
+  const heroPool =
+    heroPoolMovies.length > 0 ? heroPoolMovies : filteredMovies.slice(0, 4);
+
+  const heroSlides: HeroSlideItem[] = [
+    ...heroPool.map((m) => ({
+      id: m.id,
+      itemType: 'movie' as const,
+      title: m.title,
+      backdropUrl: m.backdropUrl || m.posterUrl,
+      posterUrl: m.posterUrl,
+      rating: m.rating,
+      year: m.year,
+      genres: m.genres,
+      durationOrSeasons: m.durationLabel,
+      description: m.description,
+      isTmdbTrending: m.isTmdbTrending,
+    })),
+    ...filteredSeries.slice(0, 2).map((s) => ({
+      id: s.id,
+      itemType: 'series' as const,
+      title: s.title,
+      backdropUrl: s.backdropUrl || s.posterUrl,
+      posterUrl: s.posterUrl,
+      rating: s.rating,
+      year: s.year,
+      genres: s.genres,
+      durationOrSeasons: `${s.seasons.length} Seasons`,
+      description: s.description,
+      isTmdbTrending: s.isTmdbTrending,
+    })),
+  ];
+
+  const trendingMovies = filteredMovies.filter((m) => m.trending || m.isTmdbTrending);
+  const top10Movies = [...filteredMovies]
+    .sort((a, b) => b.views - a.views)
+    .slice(0, 10);
+  const newReleases = [...filteredMovies].sort((a, b) => b.year - a.year).slice(0, 12);
+  const topRated = [...filteredMovies].sort((a, b) => b.rating - a.rating).slice(0, 12);
+
+  const hollywoodMovies = mergedWithTmdbMovies.filter(
+    (m) => m.category === 'Hollywood Action'
+  );
+  const nollywoodMovies = mergedWithTmdbMovies.filter((m) => m.category === 'Nollywood');
+  const bollywoodMovies = mergedWithTmdbMovies.filter((m) => m.category === 'Bollywood');
+  const kenyanMovies = mergedWithTmdbMovies.filter((m) => m.category === 'Kenyan Movies');
+
+  const actionGenreMovies = filteredMovies.filter((m) =>
+    m.genres.some((g) => /action|adventure/i.test(g))
+  );
+  const comedyGenreMovies = filteredMovies.filter((m) =>
+    m.genres.some((g) => /comedy/i.test(g))
+  );
+  const dramaGenreMovies = filteredMovies.filter((m) =>
+    m.genres.some((g) => /drama|crime|mystery/i.test(g))
+  );
 
   const topAdSlot = resolveTopHomeAdSlot(adConfig.adsEnabled, localAds);
   const inFeedAdSlot = resolveInFeedAdSlot(adConfig.adsEnabled, localAds);
 
-  const resumeSeries = continueWatching
-    ? series.find((s) => s.id === continueWatching.seriesId)
-    : null;
+  const handleHeroPlay = (slide: HeroSlideItem) => {
+    if (slide.itemType === 'series') {
+      const ser = effectiveSeries.find((s) => s.id === slide.id);
+      if (ser) onSelectSeries(ser);
+      return;
+    }
+    const mov = mergedWithTmdbMovies.find((m) => m.id === slide.id);
+    if (mov) onPlayMovie(mov);
+  };
+
+  const handleHeroInfo = (slide: HeroSlideItem) => {
+    if (slide.itemType === 'series') {
+      const ser = effectiveSeries.find((s) => s.id === slide.id);
+      if (ser) onSelectSeries(ser);
+      return;
+    }
+    const mov = mergedWithTmdbMovies.find((m) => m.id === slide.id);
+    if (mov) onSelectMovieDetails(mov);
+  };
 
   const renderMovieRow = (
     heading: string,
@@ -76,8 +191,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   ) => {
     if (items.length === 0) return null;
     return (
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
             {heading}
           </h2>
@@ -86,7 +201,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={() =>
               categoryTarget ? onSelectCategory(categoryTarget) : onOpenSearch()
             }
-            className="text-xs font-medium text-neutral-400 hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
+            className="text-xs font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
           >
             <span>See all</span>
             <ChevronRight className="w-3.5 h-3.5" />
@@ -95,18 +210,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
           {items.map((movie) => (
             <PosterCard
-              key={movie.id}
+              key={`${heading}-${movie.id}`}
               title={movie.title}
               posterUrl={movie.posterUrl}
               year={movie.year}
               durationOrSeasons={movie.durationLabel}
-              onClick={() => onSelectMovie(movie)}
+              rating={movie.rating}
+              badgeText={movie.trending && !movie.isTmdbTrending ? 'TRENDING' : undefined}
+              isTmdbTrending={movie.isTmdbTrending}
+              onClick={() => onSelectMovieDetails(movie)}
+              onQuickPlay={() => onPlayMovie(movie)}
             />
           ))}
         </div>
       </section>
     );
   };
+
+  const trulyEmpty =
+    mergedWithTmdbMovies.length === 0 && effectiveSeries.length === 0;
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 pt-3 pb-24 space-y-5">
@@ -130,15 +252,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
             type="button"
             onClick={onOpenSearch}
             aria-label="Open search"
-            className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
           >
             <Search className="w-5 h-5" />
           </button>
           <button
             type="button"
+            onClick={onOpenSoon}
+            aria-label="Watch Later and Coming Soon"
+            className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+          >
+            <Bell className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
             onClick={onOpenProfile}
             aria-label="Open profile and settings"
-            className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
           >
             <span className="w-8 h-8 rounded-full bg-white/10 border border-white/25 flex items-center justify-center">
               <User className="w-4 h-4" />
@@ -147,29 +277,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </header>
 
-      {/* Greeting & Search Bar */}
-      <section className="space-y-3">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#E50914]">
-            Good Evening
-          </p>
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-white mt-0.5">
-            What do you want to watch today?
-          </h1>
-        </div>
-
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          className="w-full min-h-[46px] rounded-full bg-[#1C1C1E] border border-white/10 hover:border-white/20 px-4 flex items-center gap-3 text-left transition-colors"
-        >
-          <Search className="w-4 h-4 text-neutral-400 shrink-0" />
-          <span className="text-sm text-neutral-400">Search movies, series...</span>
-        </button>
-      </section>
-
-      {/* Category Filter Pills */}
-      <nav aria-label="Movie categories" className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+      {/* Category Filter Chips */}
+      <nav
+        aria-label="Movie categories"
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+      >
         {CATEGORIES.map((category) => {
           const active = selectedCategory === category;
           return (
@@ -189,7 +301,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         })}
       </nav>
 
-      {/* Top Local Ads Slot (or AdMob Native fallback) */}
+      {/* Top Local Ads Slot */}
       {topAdSlot.type !== 'none' && (
         <NativeOrLocalAdSlot
           adConfig={adConfig}
@@ -198,140 +310,135 @@ export const HomeView: React.FC<HomeViewProps> = ({
         />
       )}
 
-      {/* Hero Featured Banner */}
-      {heroMovie && (
-        <section
-          aria-label={`Featured: ${heroMovie.title}`}
-          className="relative w-full rounded-2xl overflow-hidden bg-[#141414] border border-white/10"
-        >
-          <div className="relative h-[220px] sm:h-[300px] lg:h-[360px] w-full">
-            <img
-              src={heroMovie.backdropUrl}
-              alt={heroMovie.title}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/45 to-black/15" />
-
-            <div className="absolute inset-x-4 bottom-4 sm:inset-x-6 sm:bottom-6 space-y-2.5 max-w-xl">
-              <h2 className="font-display text-2xl sm:text-4xl font-extrabold uppercase tracking-tight text-white">
-                {heroMovie.title}
-              </h2>
-              <p className="text-xs sm:text-sm text-neutral-200 font-medium tabular-nums">
-                Now Streaming · {heroMovie.genres.join(' · ')} · {heroMovie.year} ·{' '}
-                {heroMovie.durationLabel}
-              </p>
-
-              <div className="flex items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onSelectMovie(heroMovie)}
-                  className="min-h-[44px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Play</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectMovie(heroMovie)}
-                  className="min-h-[44px] px-5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-sm text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Info className="w-4 h-4" />
-                  <span>More Info</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Continue Watching Bar if user has saved progress */}
-      {resumeSeries && continueWatching && (
-        <section className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#E50914]">
-              Continue Watching
-            </p>
-            <p className="text-sm font-bold text-white truncate">
-              {resumeSeries.title} · S{continueWatching.seasonNumber} E
-              {continueWatching.episodeNumber}: {continueWatching.episodeTitle}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onSelectSeries(resumeSeries, continueWatching.episodeId)
-            }
-            className="shrink-0 min-h-[40px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            <span>Resume</span>
-          </button>
-        </section>
-      )}
-
-      {/* Rows */}
-      {selectedCategory === 'All' ? (
-        <div className="space-y-6">
-          {renderMovieRow('Trending Now', trendingMovies)}
-
-          {series.length > 0 && (
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
-                  Featured Series
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => onSelectSeries(series[0])}
-                  className="text-xs font-medium text-neutral-400 hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
-                >
-                  <span>Explore</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
-                {series.map((ser) => (
-                  <PosterCard
-                    key={ser.id}
-                    title={ser.title}
-                    posterUrl={ser.posterUrl}
-                    year={ser.year}
-                    durationOrSeasons={`${ser.seasons.length} Seasons`}
-                    badgeText="Series"
-                    onClick={() => onSelectSeries(ser)}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
-
-          {renderMovieRow('Hollywood Hits', hollywoodMovies, 'Hollywood Action')}
-
-          {/* Native Ad inside Home feed between rows */}
-          {inFeedAdSlot.type !== 'none' && (
-            <NativeOrLocalAdSlot
-              adConfig={adConfig}
-              localAd={inFeedAdSlot.type === 'local' ? inFeedAdSlot.ad : null}
-              variant="in_feed"
-            />
-          )}
-
-          {renderMovieRow('Nollywood', nollywoodMovies, 'Nollywood')}
-          {renderMovieRow('Bollywood', bollywoodMovies, 'Bollywood')}
-          {renderMovieRow('Kenyan Movies', kenyanMovies, 'Kenyan Movies')}
-        </div>
+      {trulyEmpty ? (
+        <LegendaryEmptyState
+          onRequestMovie={onRequestMovie}
+          onExploreFunZone={onOpenFunZone}
+          onBrowseTrendingTmdb={onBrowseTrendingTmdb}
+        />
       ) : (
-        <div className="space-y-6">
-          {renderMovieRow(`${selectedCategory}`, filteredMovies, selectedCategory)}
-          {inFeedAdSlot.type !== 'none' && (
-            <NativeOrLocalAdSlot
-              adConfig={adConfig}
-              localAd={inFeedAdSlot.type === 'local' ? inFeedAdSlot.ad : null}
-              variant="in_feed"
-            />
+        <>
+          {/* Hero Auto-Sliding Carousel */}
+          <HeroBannerCarousel
+            slides={heroSlides}
+            myListIds={myListIds}
+            onPlay={handleHeroPlay}
+            onToggleMyList={(slide) => onToggleMyList(slide.id)}
+            onInfo={handleHeroInfo}
+            onRequestMovie={onRequestMovie}
+          />
+
+          {/* Continue Watching Row */}
+          <ContinueWatchingRow
+            items={watchProgress}
+            onResume={onResumeProgress}
+            onRemove={onRemoveProgress}
+          />
+
+          {selectedCategory === 'All' ? (
+            <div className="space-y-6">
+              {renderMovieRow('Trending Now 🔥', trendingMovies)}
+
+              <Top10Row
+                title="Top 10 This Week"
+                items={top10Movies.map((m) => ({
+                  id: m.id,
+                  title: m.title,
+                  posterUrl: m.posterUrl,
+                  year: m.year,
+                  durationOrSeasons: m.durationLabel,
+                  rating: m.rating,
+                  isTmdbTrending: m.isTmdbTrending,
+                }))}
+                onSelect={(item) => {
+                  const found = mergedWithTmdbMovies.find((m) => m.id === item.id);
+                  if (found) onSelectMovieDetails(found);
+                }}
+                onSeeAll={onOpenSearch}
+              />
+
+              {renderMovieRow('New Releases', newReleases)}
+              {renderMovieRow('Top Rated', topRated)}
+
+              {effectiveSeries.length > 0 && (
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+                      Featured Series
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => onSelectSeries(effectiveSeries[0])}
+                      className="text-xs font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
+                    >
+                      <span>See all</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
+                    {effectiveSeries.map((ser) => (
+                      <PosterCard
+                        key={ser.id}
+                        title={ser.title}
+                        posterUrl={ser.posterUrl}
+                        year={ser.year}
+                        durationOrSeasons={`${ser.seasons.length} Seasons`}
+                        rating={ser.rating}
+                        badgeText={`S${ser.seasons.length}`}
+                        isTmdbTrending={ser.isTmdbTrending}
+                        onClick={() => onSelectSeries(ser)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {renderMovieRow('Hollywood Action', hollywoodMovies, 'Hollywood Action')}
+
+              {inFeedAdSlot.type !== 'none' && (
+                <NativeOrLocalAdSlot
+                  adConfig={adConfig}
+                  localAd={inFeedAdSlot.type === 'local' ? inFeedAdSlot.ad : null}
+                  variant="in_feed"
+                />
+              )}
+
+              {renderMovieRow('Nollywood', nollywoodMovies, 'Nollywood')}
+              {renderMovieRow('Bollywood', bollywoodMovies, 'Bollywood')}
+              {renderMovieRow('Kenyan Movies', kenyanMovies, 'Kenyan Movies')}
+              {renderMovieRow('Action', actionGenreMovies)}
+              {renderMovieRow('Comedy', comedyGenreMovies)}
+              {renderMovieRow('Drama & Crime', dramaGenreMovies)}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {renderMovieRow(`${selectedCategory} Trending`, filteredMovies, selectedCategory)}
+              <Top10Row
+                title={`Top 10 ${selectedCategory}`}
+                items={top10Movies.map((m) => ({
+                  id: m.id,
+                  title: m.title,
+                  posterUrl: m.posterUrl,
+                  year: m.year,
+                  durationOrSeasons: m.durationLabel,
+                  rating: m.rating,
+                  isTmdbTrending: m.isTmdbTrending,
+                }))}
+                onSelect={(item) => {
+                  const found = mergedWithTmdbMovies.find((m) => m.id === item.id);
+                  if (found) onSelectMovieDetails(found);
+                }}
+              />
+              {inFeedAdSlot.type !== 'none' && (
+                <NativeOrLocalAdSlot
+                  adConfig={adConfig}
+                  localAd={inFeedAdSlot.type === 'local' ? inFeedAdSlot.ad : null}
+                  variant="in_feed"
+                />
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
 
       {/* Banner Ad at bottom of Home page (never on video) */}

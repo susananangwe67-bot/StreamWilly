@@ -116,6 +116,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
+  const [adminPasswordConfigured, setAdminPasswordConfigured] = useState(true);
   const [showSetupForm, setShowSetupForm] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -145,31 +146,50 @@ export const AdminView: React.FC<AdminViewProps> = ({
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [importingChannel, setImportingChannel] = useState(false);
 
-  // Simplified Add Movie (Title + YouTube Link only required; TMDB auto-fetches cast)
+  // Hybrid Add Movie (Option 1: Upload MP4 OR Option 2: YouTube Link / TMDB ID)
   const [movieTitle, setMovieTitle] = useState('');
+  const [movieSourceMode, setMovieSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [movieYtUrl, setMovieYtUrl] = useState('');
+  const [movieTmdbId, setMovieTmdbId] = useState('');
+  const [movieUploadedUrl, setMovieUploadedUrl] = useState('');
+  const [movieUploadProgress, setMovieUploadProgress] = useState<number | null>(null);
+  const [movieUploadName, setMovieUploadName] = useState('');
   const [movieCategory, setMovieCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [addingMovie, setAddingMovie] = useState(false);
 
-  // Simplified Create Series (Title + YouTube Link; TMDB auto-fetches cast)
+  // Hybrid Create Series (Option 1: Upload Ep1 OR Option 2: YouTube Link / TMDB ID)
   const [seriesTitle, setSeriesTitle] = useState('');
+  const [seriesSourceMode, setSeriesSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [seriesYtUrl, setSeriesYtUrl] = useState('');
+  const [seriesTmdbId, setSeriesTmdbId] = useState('');
+  const [seriesUploadedUrl, setSeriesUploadedUrl] = useState('');
+  const [seriesUploadProgress, setSeriesUploadProgress] = useState<number | null>(null);
+  const [seriesUploadName, setSeriesUploadName] = useState('');
   const [seriesCategory, setSeriesCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [addingSeries, setAddingSeries] = useState(false);
 
-  // Add Episode to Existing Series
+  // Add Episode to Existing Series (Upload OR YouTube)
   const [epSeriesId, setEpSeriesId] = useState('');
   const [epSeasonNum, setEpSeasonNum] = useState('1');
   const [epNumber, setEpNumber] = useState('1');
   const [epTitle, setEpTitle] = useState('');
+  const [epSourceMode, setEpSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [epYtUrl, setEpYtUrl] = useState('');
+  const [epUploadedUrl, setEpUploadedUrl] = useState('');
+  const [epUploadProgress, setEpUploadProgress] = useState<number | null>(null);
+  const [epUploadName, setEpUploadName] = useState('');
   const [epDurationMins, setEpDurationMins] = useState('45');
 
-  // Add Official Trailer to FunZone
+  // Add Official Trailer to FunZone (Option 1: Upload to "funzone" OR Option 2: YouTube / TMDB)
   const [trailerTitle, setTrailerTitle] = useState('');
+  const [trailerSourceMode, setTrailerSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [trailerYtUrl, setTrailerYtUrl] = useState('');
+  const [trailerTmdbId, setTrailerTmdbId] = useState('');
+  const [trailerUploadedUrl, setTrailerUploadedUrl] = useState('');
+  const [trailerUploadProgress, setTrailerUploadProgress] = useState<number | null>(null);
+  const [trailerUploadName, setTrailerUploadName] = useState('');
   const [trailerCategory, setTrailerCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [trailerYear, setTrailerYear] = useState('2025');
@@ -206,6 +226,58 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setStatusMessage(null);
     setErrorMessage(msg);
   };
+
+  const uploadVideoFile = useCallback(
+    (
+      file: File,
+      bucket: 'movies' | 'funzone',
+      onProgress: (pct: number) => void
+    ): Promise<string> => {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(
+          'POST',
+          `/api/admin/upload-video?bucket=${encodeURIComponent(bucket)}`,
+          true
+        );
+        xhr.withCredentials = true;
+        const activeToken = sessionToken || readStoredAdminToken();
+        if (activeToken) {
+          xhr.setRequestHeader('Authorization', `Bearer ${activeToken}`);
+        }
+        xhr.setRequestHeader('X-File-Name', file.name);
+        xhr.setRequestHeader('X-Upload-Bucket', bucket);
+        xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+
+        xhr.onload = () => {
+          try {
+            const payload = JSON.parse(xhr.responseText || '{}') as {
+              videoUrl?: string;
+              error?: string;
+            };
+            if (xhr.status >= 200 && xhr.status < 300 && payload.videoUrl) {
+              onProgress(100);
+              resolve(payload.videoUrl);
+            } else {
+              reject(new Error(payload.error || 'Video upload failed.'));
+            }
+          } catch {
+            reject(new Error('Video upload failed.'));
+          }
+        };
+
+        xhr.onerror = () => reject(new Error('Network error uploading video.'));
+        xhr.send(file);
+      });
+    },
+    [sessionToken]
+  );
 
   const handleAdminLogout = useCallback(async () => {
     await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' }).catch(
@@ -253,29 +325,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    const saved = readStoredAdminToken();
-    const headers: Record<string, string> = {};
-    if (saved) headers.Authorization = `Bearer ${saved}`;
-
-    fetch('/api/admin/auth-status', { credentials: 'include', headers })
+    fetch('/api/admin/auth-status', { credentials: 'include' })
       .then(async (r) => {
         if (!r.ok) return null;
         return (await r.json()) as {
           authenticated?: boolean;
+          adminPasswordConfigured?: boolean;
           needsPasswordSetup?: boolean;
         };
       })
       .then((d) => {
         if (!active || !d) return;
         const setupNeeded = Boolean(d.needsPasswordSetup);
+        setAdminPasswordConfigured(d.adminPasswordConfigured !== false);
         setNeedsPasswordSetup(setupNeeded);
         setShowSetupForm(setupNeeded);
-        if (d.authenticated) {
-          setAuthenticated(true);
-        } else if (saved) {
-          writeStoredAdminToken(null);
-          setSessionToken(null);
-        }
       })
       .catch(() => {})
       .finally(() => {
@@ -307,7 +371,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       });
       const data = (await resp.json()) as { token?: string; error?: string };
       if (!resp.ok || !data.token) {
-        setAuthError(data.error || 'Wrong Admin Password');
+        setAuthError(data.error || 'Wrong Password');
       } else {
         writeStoredAdminToken(data.token);
         setSessionToken(data.token);
@@ -315,7 +379,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setAuthenticated(true);
       }
     } catch {
-      setAuthError('Wrong Admin Password');
+      setAuthError('Wrong Password');
     } finally {
       setAuthSubmitting(false);
     }
@@ -467,6 +531,74 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleMovieVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMovieUploadName(file.name);
+    setMovieUploadProgress(1);
+    setMovieSourceMode('upload');
+    try {
+      const url = await uploadVideoFile(file, 'movies', setMovieUploadProgress);
+      setMovieUploadedUrl(url);
+      flashSuccess(`Uploaded "${file.name}" ready to publish!`);
+    } catch (err) {
+      setMovieUploadProgress(null);
+      setMovieUploadedUrl('');
+      flashError(err instanceof Error ? err.message : 'Video upload failed.');
+    }
+  };
+
+  const handleSeriesVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSeriesUploadName(file.name);
+    setSeriesUploadProgress(1);
+    setSeriesSourceMode('upload');
+    try {
+      const url = await uploadVideoFile(file, 'movies', setSeriesUploadProgress);
+      setSeriesUploadedUrl(url);
+      flashSuccess(`Uploaded Episode 1 video "${file.name}"!`);
+    } catch (err) {
+      setSeriesUploadProgress(null);
+      setSeriesUploadedUrl('');
+      flashError(err instanceof Error ? err.message : 'Video upload failed.');
+    }
+  };
+
+  const handleEpisodeVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setEpUploadName(file.name);
+    setEpUploadProgress(1);
+    setEpSourceMode('upload');
+    try {
+      const url = await uploadVideoFile(file, 'movies', setEpUploadProgress);
+      setEpUploadedUrl(url);
+      flashSuccess(`Uploaded episode video "${file.name}"!`);
+    } catch (err) {
+      setEpUploadProgress(null);
+      setEpUploadedUrl('');
+      flashError(err instanceof Error ? err.message : 'Video upload failed.');
+    }
+  };
+
+  const handleTrailerVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setTrailerUploadName(file.name);
+    setTrailerUploadProgress(1);
+    setTrailerSourceMode('upload');
+    try {
+      const url = await uploadVideoFile(file, 'funzone', setTrailerUploadProgress);
+      setTrailerUploadedUrl(url);
+      flashSuccess(`Uploaded FunZone video "${file.name}"!`);
+    } catch (err) {
+      setTrailerUploadProgress(null);
+      setTrailerUploadedUrl('');
+      flashError(err instanceof Error ? err.message : 'Video upload failed.');
+    }
+  };
+
   const handleCreateMovie = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddingMovie(true);
@@ -477,7 +609,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
         headers: buildAuthHeaders(true),
         body: JSON.stringify({
           title: movieTitle,
+          videoType: movieSourceMode === 'upload' && movieUploadedUrl ? 'upload' : 'youtube',
+          videoUrl: movieSourceMode === 'upload' ? movieUploadedUrl : undefined,
           youtubeUrl: movieYtUrl,
+          tmdbId: movieTmdbId,
           category: movieCategory,
           frontPage: true,
         }),
@@ -491,9 +626,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setStats(data.stats);
       setMovieTitle('');
       setMovieYtUrl('');
+      setMovieTmdbId('');
+      setMovieUploadedUrl('');
+      setMovieUploadProgress(null);
+      setMovieUploadName('');
       flashSuccess(
         `Added "${data.movie.title}" (${
-          data.movie.cast?.length ? `${data.movie.cast.length} TMDB cast fetched` : 'Cast: Not Available'
+          data.movie.videoType === 'upload' ? 'Uploaded MP4' : 'YouTube/TMDB Stream'
         }).`
       );
       onCatalogMutated();
@@ -512,7 +651,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
         headers: buildAuthHeaders(true),
         body: JSON.stringify({
           title: seriesTitle,
+          videoType: seriesSourceMode === 'upload' && seriesUploadedUrl ? 'upload' : 'youtube',
+          videoUrl: seriesSourceMode === 'upload' ? seriesUploadedUrl : undefined,
           youtubeUrl: seriesYtUrl,
+          tmdbId: seriesTmdbId,
           category: seriesCategory,
         }),
       });
@@ -526,9 +668,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setStats(data.stats);
       setSeriesTitle('');
       setSeriesYtUrl('');
+      setSeriesTmdbId('');
+      setSeriesUploadedUrl('');
+      setSeriesUploadProgress(null);
+      setSeriesUploadName('');
       flashSuccess(
         `Created series "${data.series.title}" (${
-          data.series.cast?.length ? `${data.series.cast.length} TMDB cast fetched` : 'Cast: Not Available'
+          data.series.cast?.length ? `${data.series.cast.length} TMDB cast fetched` : 'Cast synced'
         }).`
       );
       onCatalogMutated();
@@ -565,6 +711,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
           seasonNumber: Number(epSeasonNum),
           episodeNumber: Number(epNumber),
           title: epTitle,
+          videoType: epSourceMode === 'upload' && epUploadedUrl ? 'upload' : 'youtube',
+          videoUrl: epSourceMode === 'upload' ? epUploadedUrl : undefined,
           youtubeUrl: epYtUrl,
           durationMinutes: Number(epDurationMins),
         }),
@@ -578,6 +726,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setSeries((prev) => prev.map((s) => (s.id === epSeriesId ? data.series : s)));
     setEpTitle('');
     setEpYtUrl('');
+    setEpUploadedUrl('');
+    setEpUploadProgress(null);
+    setEpUploadName('');
     flashSuccess(`Added episode to Season ${epSeasonNum}.`);
     onCatalogMutated();
   };
@@ -590,7 +741,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       headers: buildAuthHeaders(true),
       body: JSON.stringify({
         title: trailerTitle,
+        videoType:
+          trailerSourceMode === 'upload' && trailerUploadedUrl ? 'upload' : 'youtube',
+        videoUrl: trailerSourceMode === 'upload' ? trailerUploadedUrl : undefined,
         youtubeUrl: trailerYtUrl,
+        tmdbId: trailerTmdbId,
         category: trailerCategory,
         year: Number(trailerYear),
         description: trailerDesc,
@@ -605,8 +760,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setStats(data.stats);
     setTrailerTitle('');
     setTrailerYtUrl('');
+    setTrailerTmdbId('');
+    setTrailerUploadedUrl('');
+    setTrailerUploadProgress(null);
+    setTrailerUploadName('');
     setTrailerDesc('');
-    flashSuccess(`Added FunZone trailer "${data.trailer.title}".`);
+    flashSuccess(`Added FunZone video "${data.trailer.title}".`);
     onCatalogMutated();
   };
 
@@ -843,9 +1002,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </h1>
             <p className="text-xs text-neutral-400">
               {showSetupForm
-                ? 'Choose your new Admin Password below (4+ characters). Once saved, your login stays remembered until you tap Logout.'
-                : 'Enter your Admin Password to manage Movies, Series, Trailers, Requests, and Feedback. Your login stays remembered until you tap Logout.'}
+                ? 'Choose your Admin Password below (4+ characters) or configure ADMIN_PASSWORD in Secrets.'
+                : 'Enter the Admin Password to unlock Movies, Series, Trailers, Requests, and Feedback.'}
             </p>
+            {!adminPasswordConfigured && (
+              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                Tip: ADMIN_PASSWORD is not set in Secrets yet. Set ADMIN_PASSWORD in Secrets or create one below.
+              </p>
+            )}
           </div>
 
           <form
@@ -1228,36 +1392,51 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'movies' && (
           <div className="space-y-5">
-            {/* Simplified Add Movie: Title + YouTube Link only required + auto TMDB cast */}
-            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+            {/* Hybrid Add Movie: Option 1 Upload Video File OR Option 2 YouTube Link / TMDB ID */}
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-base font-bold text-white">
-                  Add Movie (Title &amp; YouTube Link)
+                  Add Movie (Upload Video OR YouTube / TMDB)
                 </h2>
                 <span className="text-[11px] text-neutral-400">
                   {tmdbConfigured ? 'TMDB Auto-Cast Active' : 'TMDB_API_KEY optional'}
                 </span>
               </div>
-              <p className="text-xs text-neutral-400">
-                Enter the Movie Title and YouTube Link — StreamWilly automatically fetches the top 5 cast portraits from TMDB.
-              </p>
-              <form onSubmit={handleCreateMovie} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMovieSourceMode('upload')}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    movieSourceMode === 'upload'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Option 1: Upload Video File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMovieSourceMode('youtube')}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    movieSourceMode === 'youtube'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Youtube className="w-3.5 h-3.5" />
+                  <span>Option 2: YouTube / TMDB ID</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleCreateMovie} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
-                  required
                   value={movieTitle}
                   onChange={(e) => setMovieTitle(e.target.value)}
-                  placeholder="Movie Title (e.g. Black Panther)"
+                  placeholder="Movie Title (or leave blank if TMDB ID entered)"
                   aria-label="Movie Title"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  required
-                  value={movieYtUrl}
-                  onChange={(e) => setMovieYtUrl(e.target.value)}
-                  placeholder="YouTube Link or Video ID"
-                  aria-label="Movie YouTube Link"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <select
@@ -1274,12 +1453,67 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </option>
                   ))}
                 </select>
+
+                {movieSourceMode === 'upload' ? (
+                  <div className="sm:col-span-2 space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <span className="text-xs text-neutral-300 truncate">
+                        {movieUploadName || 'Choose MP4, WebM, or MOV video file from phone/PC'}
+                      </span>
+                      <span className="px-3 py-1.5 rounded-lg bg-[#E50914] text-white text-xs font-bold shrink-0">
+                        Upload Video File
+                      </span>
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
+                        onChange={handleMovieVideoSelect}
+                        className="hidden"
+                      />
+                    </label>
+                    {movieUploadProgress !== null && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] font-semibold text-neutral-300 tabular-nums">
+                          <span>
+                            {movieUploadProgress === 100 ? 'Upload complete' : 'Uploading...'}
+                          </span>
+                          <span>{movieUploadProgress}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#E50914] transition-all"
+                            style={{ width: `${movieUploadProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={movieYtUrl}
+                      onChange={(e) => setMovieYtUrl(e.target.value)}
+                      placeholder="YouTube Link or Video ID (optional if TMDB ID)"
+                      aria-label="Movie YouTube Link"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                    <input
+                      type="text"
+                      value={movieTmdbId}
+                      onChange={(e) => setMovieTmdbId(e.target.value)}
+                      placeholder="TMDB ID or Link (e.g. 533535)"
+                      aria-label="Movie TMDB ID"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                  </>
+                )}
+
                 <button
                   type="submit"
                   disabled={addingMovie}
-                  className="sm:col-span-3 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
+                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  {addingMovie ? 'Fetching TMDB Cast & Publishing...' : 'Publish Movie'}
+                  {addingMovie ? 'Fetching TMDB & Publishing...' : 'Publish Movie'}
                 </button>
               </form>
             </section>
@@ -1294,9 +1528,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-display text-sm font-bold text-white truncate">
                         {movie.title}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
+                        {movie.videoType === 'upload' ? 'UPLOAD' : 'YOUTUBE/TMDB'}
                       </span>
                       <span className="text-[11px] text-neutral-400 tabular-nums">
                         {movie.category} · {movie.durationLabel}
@@ -1340,30 +1577,46 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'series' && (
           <div className="space-y-5">
-            {/* Simplified Create Series: Title + YouTube Link + auto TMDB cast */}
+            {/* Hybrid Create Series: Option 1 Upload OR Option 2 YouTube Link / TMDB ID */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
               <h2 className="font-display text-base font-bold text-white">
-                Add Series (Title &amp; YouTube Link)
+                Add Series (Upload Episode 1 OR YouTube / TMDB)
               </h2>
-              <p className="text-xs text-neutral-400">
-                Provide Series Title and Episode 1 YouTube Link — TMDB automatically fetches the top 5 cast members.
-              </p>
-              <form onSubmit={handleCreateSeries} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSeriesSourceMode('upload')}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 ${
+                    seriesSourceMode === 'upload'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Option 1: Upload Video File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSeriesSourceMode('youtube')}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 ${
+                    seriesSourceMode === 'youtube'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Youtube className="w-3.5 h-3.5" />
+                  <span>Option 2: YouTube / TMDB ID</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleCreateSeries} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
-                  required
                   value={seriesTitle}
                   onChange={(e) => setSeriesTitle(e.target.value)}
-                  placeholder="Series Title"
+                  placeholder="Series Title (or leave blank if TMDB ID)"
                   aria-label="Series Title"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  value={seriesYtUrl}
-                  onChange={(e) => setSeriesYtUrl(e.target.value)}
-                  placeholder="Episode 1 YouTube Link"
-                  aria-label="Series YouTube Link"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <select
@@ -1380,12 +1633,65 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </option>
                   ))}
                 </select>
+
+                {seriesSourceMode === 'upload' ? (
+                  <div className="sm:col-span-2 space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <span className="text-xs text-neutral-300 truncate">
+                        {seriesUploadName || 'Upload Episode 1 MP4 / WebM'}
+                      </span>
+                      <span className="px-3 py-1.5 rounded-lg bg-[#E50914] text-white text-xs font-bold shrink-0">
+                        Upload Video File
+                      </span>
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
+                        onChange={handleSeriesVideoSelect}
+                        className="hidden"
+                      />
+                    </label>
+                    {seriesUploadProgress !== null && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] font-semibold text-neutral-300 tabular-nums">
+                          <span>Uploading Episode 1...</span>
+                          <span>{seriesUploadProgress}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#E50914] transition-all"
+                            style={{ width: `${seriesUploadProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={seriesYtUrl}
+                      onChange={(e) => setSeriesYtUrl(e.target.value)}
+                      placeholder="Episode 1 YouTube Link (optional)"
+                      aria-label="Series YouTube Link"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                    <input
+                      type="text"
+                      value={seriesTmdbId}
+                      onChange={(e) => setSeriesTmdbId(e.target.value)}
+                      placeholder="TMDB TV ID or Link (e.g. 94605)"
+                      aria-label="Series TMDB ID"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                  </>
+                )}
+
                 <button
                   type="submit"
                   disabled={addingSeries}
-                  className="sm:col-span-3 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
+                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  {addingSeries ? 'Fetching TMDB Cast & Creating...' : 'Publish Series'}
+                  {addingSeries ? 'Fetching TMDB & Creating...' : 'Publish Series'}
                 </button>
               </form>
             </section>
@@ -1395,6 +1701,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <h2 className="font-display text-base font-bold text-white">
                 Add More Episodes to Series
               </h2>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEpSourceMode('upload')}
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 ${
+                    epSourceMode === 'upload'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Episode Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEpSourceMode('youtube')}
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 ${
+                    epSourceMode === 'youtube'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Youtube className="w-3.5 h-3.5" />
+                  <span>Paste YouTube Link</span>
+                </button>
+              </div>
               <form onSubmit={handleAddEpisode} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
                   value={epSeriesId}
@@ -1433,14 +1765,41 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   placeholder="Episode Title"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
-                <input
-                  type="text"
-                  required
-                  value={epYtUrl}
-                  onChange={(e) => setEpYtUrl(e.target.value)}
-                  placeholder="YouTube Link or Video ID"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
+                {epSourceMode === 'upload' ? (
+                  <div className="space-y-1.5 rounded-xl bg-[#0A0A0A] border border-white/15 p-2.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-xs text-neutral-300 truncate">
+                        {epUploadName || 'Select Episode MP4'}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-[#E50914] text-white text-[11px] font-bold shrink-0">
+                        Upload File
+                      </span>
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
+                        onChange={handleEpisodeVideoSelect}
+                        className="hidden"
+                      />
+                    </label>
+                    {epUploadProgress !== null && (
+                      <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-[#E50914] transition-all"
+                          style={{ width: `${epUploadProgress}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    value={epYtUrl}
+                    onChange={(e) => setEpYtUrl(e.target.value)}
+                    placeholder="YouTube Link or Video ID"
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                  />
+                )}
                 <input
                   type="number"
                   min={21}
@@ -1495,28 +1854,93 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
               <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
                 <Video className="w-4 h-4 text-[#E50914]" />
-                <span>Add FunZone Trailer (Admin Only)</span>
+                <span>Add FunZone Video (Upload OR YouTube / TMDB)</span>
               </h2>
               <p className="text-xs text-neutral-400">
-                Trailers added here appear inside FunZone with a &ldquo;Request This Movie/Series&rdquo; button for viewers.
+                Videos added here appear in the FunZone TikTok feed with Like, Comment, Share, and &ldquo;Request This Movie/Series&rdquo;.
               </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTrailerSourceMode('upload')}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 ${
+                    trailerSourceMode === 'upload'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Option 1: Upload Video File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrailerSourceMode('youtube')}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 ${
+                    trailerSourceMode === 'youtube'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                  }`}
+                >
+                  <Youtube className="w-3.5 h-3.5" />
+                  <span>Option 2: YouTube / TMDB ID</span>
+                </button>
+              </div>
               <form onSubmit={handleCreateTrailer} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
-                  required
                   value={trailerTitle}
                   onChange={(e) => setTrailerTitle(e.target.value)}
                   placeholder="Trailer Title (e.g. Gladiator II — Official Trailer)"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
-                <input
-                  type="text"
-                  required
-                  value={trailerYtUrl}
-                  onChange={(e) => setTrailerYtUrl(e.target.value)}
-                  placeholder="YouTube Trailer Link or Video ID"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
+                {trailerSourceMode === 'upload' ? (
+                  <div className="space-y-1.5 rounded-xl bg-[#0A0A0A] border border-white/15 p-2.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-xs text-neutral-300 truncate">
+                        {trailerUploadName || 'Upload MP4/WebM to bucket "funzone"'}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-[#E50914] text-white text-[11px] font-bold shrink-0">
+                        Upload Video
+                      </span>
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
+                        onChange={handleTrailerVideoSelect}
+                        className="hidden"
+                      />
+                    </label>
+                    {trailerUploadProgress !== null && (
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#E50914] transition-all"
+                            style={{ width: `${trailerUploadProgress}%` }}
+                          />
+                        </div>
+                        <span className="text-[11px] text-neutral-300 tabular-nums">
+                          {trailerUploadProgress}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={trailerYtUrl}
+                      onChange={(e) => setTrailerYtUrl(e.target.value)}
+                      placeholder="YouTube Link"
+                      className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                    <input
+                      type="text"
+                      value={trailerTmdbId}
+                      onChange={(e) => setTrailerTmdbId(e.target.value)}
+                      placeholder="or TMDB ID"
+                      className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                  </div>
+                )}
                 <select
                   value={trailerCategory}
                   onChange={(e) =>
@@ -1574,7 +1998,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         {trl.title}
                       </p>
                       <p className="text-[11px] text-neutral-400 truncate">
-                        {trl.category} · {trl.year} · YouTube: {trl.youtubeId}
+                        {trl.category} · {trl.year} ·{' '}
+                        {trl.videoType === 'upload' ? 'Uploaded MP4' : `YouTube: ${trl.youtubeId}`}
                       </p>
                     </div>
                   </div>
@@ -1618,6 +2043,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <span className="font-display text-sm font-bold text-white">
                             {reqItem.title}
                           </span>
+                          {reqItem.type && (
+                            <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
+                              {reqItem.type}
+                            </span>
+                          )}
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                               reqItem.status === 'fulfilled'

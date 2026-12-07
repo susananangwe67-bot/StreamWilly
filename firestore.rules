@@ -36,7 +36,7 @@ service cloud.firestore {
       return data.keys().hasAll(['targetId', 'targetType', 'userId', 'authorName', 'text', 'visibility', 'createdAt']) &&
         data.keys().hasOnly(['targetId', 'targetType', 'userId', 'authorName', 'text', 'visibility', 'createdAt']) &&
         isValidId(data.targetId) &&
-        data.targetType in ['movie', 'series'] &&
+        data.targetType in ['movie', 'series', 'trailer'] &&
         isValidId(data.userId) &&
         data.userId == request.auth.uid &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
@@ -49,7 +49,7 @@ service cloud.firestore {
       return data.keys().hasAll(['targetId', 'targetType', 'userId', 'createdAt']) &&
         data.keys().hasOnly(['targetId', 'targetType', 'userId', 'createdAt']) &&
         isValidId(data.targetId) &&
-        data.targetType in ['movie', 'series'] &&
+        data.targetType in ['movie', 'series', 'trailer'] &&
         isValidId(data.userId) &&
         data.userId == request.auth.uid &&
         data.createdAt == request.time;

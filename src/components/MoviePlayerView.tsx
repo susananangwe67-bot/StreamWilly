@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -18,12 +18,18 @@ interface MoviePlayerViewProps {
   relatedMovies: MovieItem[];
   adConfig: AdConfig;
   isInWatchLater: boolean;
+  initialStartSeconds?: number;
   viewerId: string;
   viewerName: string;
   onBack: () => void;
   onToggleWatchLater: (movieId: string) => void;
   onSelectRelated: (movie: MovieItem) => void;
   onMovieEnded: (movieId: string) => void;
+  onSaveProgress?: (
+    movie: MovieItem,
+    positionSeconds: number,
+    durationSeconds: number
+  ) => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
   onShowToast?: (msg: string) => void;
 }
@@ -33,18 +39,56 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   relatedMovies,
   adConfig,
   isInWatchLater,
+  initialStartSeconds = 0,
   viewerId,
   viewerName,
   onBack,
   onToggleWatchLater,
   onSelectRelated,
   onMovieEnded,
+  onSaveProgress,
   onLandscapeChange,
   onShowToast,
 }) => {
   const [shareCopied, setShareCopied] = useState(false);
   const [playNonce, setPlayNonce] = useState(0);
   const [isLandscape, setIsLandscape] = useState(false);
+  const [resolvedYoutubeId, setResolvedYoutubeId] = useState(movie.youtubeId);
+  const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
+  const lastSavedAtRef = useRef(0);
+
+  useEffect(() => {
+    setResolvedYoutubeId(movie.youtubeId);
+    setResolvedCast(movie.cast || []);
+
+    // If this is a TMDB Trending movie without a direct upload or youtubeId yet, resolve on demand
+    if (movie.videoType === 'upload' && movie.videoUrl) return;
+    if (movie.youtubeId && movie.cast && movie.cast.length > 0) return;
+
+    let active = true;
+    const params = new URLSearchParams({
+      kind: 'movie',
+      title: movie.title,
+    });
+    if (movie.tmdbId) params.set('tmdbId', String(movie.tmdbId));
+
+    fetch(`/api/tmdb/play-info?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (!movie.youtubeId && data.trailerYoutubeId) {
+          setResolvedYoutubeId(data.trailerYoutubeId);
+        }
+        if ((!movie.cast || movie.cast.length === 0) && Array.isArray(data.cast)) {
+          setResolvedCast(data.cast);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [movie]);
 
   const handleLandscapeChange = (next: boolean) => {
     setIsLandscape(next);
@@ -114,13 +158,31 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         </header>
       )}
 
-      {/* In-App YouTube Player (No ads overlaid on top of video) */}
+      {/* Custom Hybrid StreamWilly Player (Priority #1 Upload, Fallback #2 YouTube/TMDB) */}
       <YouTubePlayerFrame
-        key={`${movie.id}-${playNonce}`}
-        youtubeId={movie.youtubeId}
+        key={`${movie.id}-${resolvedYoutubeId}-${movie.videoUrl || ''}-${playNonce}`}
+        youtubeId={resolvedYoutubeId}
+        videoType={movie.videoType}
+        videoUrl={movie.videoUrl}
         title={movie.title}
         posterUrl={movie.backdropUrl}
+        initialStartSeconds={initialStartSeconds}
         fallbackDurationSeconds={movie.durationSeconds}
+        nextLabel="Next Movie from StreamWilly"
+        onNextItem={() => {
+          if (relatedMovies.length > 0) {
+            onSelectRelated(relatedMovies[0]);
+          } else {
+            setPlayNonce((n) => n + 1);
+          }
+        }}
+        onProgress={(cur, dur) => {
+          if (!onSaveProgress || cur < 5) return;
+          const now = Date.now();
+          if (now - lastSavedAtRef.current < 4000) return;
+          lastSavedAtRef.current = now;
+          onSaveProgress(movie, cur, dur);
+        }}
         onEnded={() => onMovieEnded(movie.id)}
         onLandscapeChange={handleLandscapeChange}
       />
@@ -154,7 +216,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             </p>
           </section>
 
-          {/* Action Buttons Row (NO Download button) */}
+          {/* Action Buttons Row */}
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -206,17 +268,17 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             targetType="movie"
             targetId={movie.id}
             views={movie.views}
-            cast={movie.cast || []}
+            cast={resolvedCast}
             viewerId={viewerId}
             viewerName={viewerName}
             onShowToast={onShowToast}
           />
 
-          {/* Related Movies Row */}
+          {/* More Like This */}
           {relatedMovies.length > 0 && (
             <section className="space-y-3 pt-1">
               <h2 className="font-display text-lg font-bold text-white">
-                Related Movies
+                More Like This
               </h2>
               <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-2">
                 {relatedMovies.map((rel) => (
@@ -225,7 +287,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                     title={rel.title}
                     posterUrl={rel.posterUrl}
                     year={rel.year}
-                    durationOrSeasons={`★ ${rel.rating.toFixed(1)}`}
+                    durationOrSeasons={rel.durationLabel}
+                    rating={rel.rating}
+                    isTmdbTrending={rel.isTmdbTrending}
                     onClick={() => onSelectRelated(rel)}
                   />
                 ))}

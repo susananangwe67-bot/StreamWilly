@@ -1,15 +1,13 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
-  Lock,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
   RotateCw,
-  Smartphone,
+  SkipForward,
   Sun,
-  Unlock,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -18,7 +16,6 @@ import {
   isLandscapeActive,
   needsCssRotationTransform,
   reduceExitFullscreen,
-  reduceLockToggle,
   reduceOrientationChange,
   reduceRotateClick,
   type LandscapeState,
@@ -41,43 +38,59 @@ import {
 
 interface YouTubePlayerFrameProps {
   youtubeId: string;
+  videoType?: 'upload' | 'youtube';
+  videoUrl?: string;
   title: string;
   posterUrl?: string;
   initialStartSeconds?: number;
   fallbackDurationSeconds?: number;
+  nextLabel?: string;
+  onNextItem?: () => void;
   onProgress?: (currentSeconds: number, durationSeconds: number) => void;
   onEnded?: () => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
 }
 
 /**
- * 100% YouTube / VidMate-style Video Player:
- * - Zero ad overlays on top of video
- * - Portrait mode: clean video + timeline/transport/Rotate/Fullscreen controls below
- * - Fullscreen Landscape mode: 100vw x 100dvh object-cover fill (zero black bars)
- *   - Controls auto-hide after 3 seconds leaving ONLY the video; tap screen to toggle
- *   - Swipe UP/DOWN on RIGHT half = Volume (0-100%)
- *   - Swipe UP/DOWN on LEFT half = Brightness (30-130%)
- *   - Double-tap RIGHT half = Forward +10s; Double-tap LEFT half = Back -10s
- *   - Works on Android Chrome & WebView even when system auto-rotate is OFF
+ * Custom StreamWilly Player:
+ * - Source A (Priority #1): Admin-uploaded MP4/WebM via <video> with zero browser chrome
+ * - Source B (Fallback #2): Hidden YouTube/TMDB trailer stream with zero YouTube branding
+ * - Minimal UI: Play/Pause, Small StreamWilly Logo, Landscape Icon [ ], Progress Bar, Current / Total Time
+ * - Auto-hides controls after 3s of no touch; tap once to show/hide
+ * - Swipe Right Up/Down = Volume, Swipe Left Up/Down = Brightness
+ * - Double-tap Right = +10s, Double-tap Left = -10s
+ * - Landscape Icon rotates to fullscreen landscape and hides all other UI
+ * - Custom End Screen: ONLY "Replay" and "Next Movie from StreamWilly"
  */
 export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   youtubeId,
+  videoType,
+  videoUrl,
   title,
   posterUrl,
   initialStartSeconds = 0,
   fallbackDurationSeconds = 5400,
+  nextLabel = 'Next Movie from StreamWilly',
+  onNextItem,
   onProgress,
   onEnded,
   onLandscapeChange,
 }) => {
   const reactId = useId().replace(/:/g, '');
-  const playerDomId = `yt-player-${reactId}`;
+  const playerDomId = `sw-player-${reactId}`;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
 
+  const useDirectVideo =
+    (videoType === 'upload' && Boolean(videoUrl)) ||
+    (Boolean(videoUrl) && !youtubeId);
+
+  const [playerReady, setPlayerReady] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [hasEnded, setHasEnded] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialStartSeconds);
   const [duration, setDuration] = useState(fallbackDurationSeconds);
   const [volume, setVolume] = useState(85);
@@ -135,23 +148,26 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     viewport.height
   );
 
-  const scheduleAutoHide = useCallback(() => {
+  const clearAutoHideTimer = useCallback(() => {
     if (hideTimerRef.current) {
       window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
     }
-    if (!landscapeActive) return;
+  }, []);
+
+  const scheduleAutoHide = useCallback(() => {
+    clearAutoHideTimer();
     hideTimerRef.current = window.setTimeout(() => {
       setControlsVisible(false);
     }, AUTO_HIDE_CONTROLS_MS);
-  }, [landscapeActive]);
+  }, [clearAutoHideTimer]);
 
   const revealControlsTemporarily = useCallback(() => {
     setControlsVisible(true);
     scheduleAutoHide();
   }, [scheduleAutoHide]);
 
-  // Sync orientation changes & resize events (Android Chrome, WebView, Mobile Emulators)
+  // Sync orientation changes & resize events
   useEffect(() => {
     const syncViewport = () => {
       const w = window.innerWidth;
@@ -172,7 +188,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     };
   }, []);
 
-  // Notify parent views & manage 3s auto-hide + body lock when in landscape
+  // Notify parent views & lock body scroll in landscape
   useEffect(() => {
     onLandscapeChangeRef.current?.(landscapeActive);
     if (landscapeActive) {
@@ -183,29 +199,22 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     } else {
       delete document.body.dataset.landscape;
       document.body.style.overflow = '';
-      if (hideTimerRef.current) {
-        window.clearTimeout(hideTimerRef.current);
-        hideTimerRef.current = null;
-      }
       setGestureHud(null);
       setDoubleTapFeedback(null);
     }
     return () => {
       delete document.body.dataset.landscape;
       document.body.style.overflow = '';
-      if (hideTimerRef.current) {
-        window.clearTimeout(hideTimerRef.current);
-        hideTimerRef.current = null;
-      }
     };
   }, [landscapeActive, scheduleAutoHide]);
 
-  // Cleanup orientation lock & timers on unmount
+  // Start 3s auto-hide timer on initial mount as well
   useEffect(() => {
+    scheduleAutoHide();
     return () => {
       onLandscapeChangeRef.current?.(false);
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      clearAutoHideTimer();
       try {
         window.screen?.orientation?.unlock?.();
       } catch {
@@ -213,14 +222,134 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       }
       window.AndroidInterface?.setLandscape?.(false);
     };
-  }, []);
+  }, [clearAutoHideTimer, scheduleAutoHide]);
 
-  // Initialize YouTube IFrame Player API with clean YouTube-controlled UI (controls: 0 so gestures work reliably)
+  // Initialize active video source (Priority #1: Direct upload <video>, Fallback #2: hidden YT.Player)
   useEffect(() => {
     let active = true;
+    setPlayerReady(false);
+    setIsBuffering(true);
+    setHasEnded(false);
     setEmbedUnavailable(false);
     setCurrentTime(initialStartSeconds);
     setDuration(fallbackDurationSeconds);
+
+    if (useDirectVideo) {
+      if (playerRef.current) {
+        try {
+          playerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        playerRef.current = null;
+      }
+
+      const vid = videoElRef.current;
+      if (!vid) return;
+
+      const handleLoadedMetadata = () => {
+        if (!active) return;
+        setPlayerReady(true);
+        setIsBuffering(false);
+        if (Number.isFinite(vid.duration) && vid.duration > 0) {
+          setDuration(vid.duration);
+        }
+        if (initialStartSeconds > 0 && initialStartSeconds < (vid.duration || Infinity)) {
+          try {
+            vid.currentTime = initialStartSeconds;
+          } catch {
+            // ignore
+          }
+        }
+        vid.volume = Math.max(0, Math.min(1, volume / 100));
+        vid.muted = muted;
+        vid
+          .play()
+          .then(() => {
+            if (active) setIsPlaying(true);
+          })
+          .catch(() => {
+            if (active) setIsPlaying(false);
+          });
+      };
+
+      const handleTimeUpdate = () => {
+        if (!active) return;
+        const cur = vid.currentTime || 0;
+        const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : fallbackDurationSeconds;
+        setDuration(dur);
+        setCurrentTime(cur);
+        onProgressRef.current?.(cur, dur);
+      };
+
+      const handlePlay = () => {
+        if (!active) return;
+        setPlayerReady(true);
+        setIsBuffering(false);
+        setHasEnded(false);
+        setIsPlaying(true);
+        scheduleAutoHide();
+      };
+
+      const handlePause = () => {
+        if (!active) return;
+        setIsPlaying(false);
+      };
+
+      const handleWaiting = () => {
+        if (active) setIsBuffering(true);
+      };
+
+      const handleCanPlay = () => {
+        if (active) {
+          setPlayerReady(true);
+          setIsBuffering(false);
+        }
+      };
+
+      const handleEnded = () => {
+        if (!active) return;
+        setIsPlaying(false);
+        setIsBuffering(false);
+        setHasEnded(true);
+        setControlsVisible(false);
+        onEndedRef.current?.();
+      };
+
+      const handleError = () => {
+        if (active) {
+          setIsBuffering(false);
+          setEmbedUnavailable(true);
+        }
+      };
+
+      vid.addEventListener('loadedmetadata', handleLoadedMetadata);
+      vid.addEventListener('timeupdate', handleTimeUpdate);
+      vid.addEventListener('play', handlePlay);
+      vid.addEventListener('pause', handlePause);
+      vid.addEventListener('waiting', handleWaiting);
+      vid.addEventListener('canplay', handleCanPlay);
+      vid.addEventListener('ended', handleEnded);
+      vid.addEventListener('error', handleError);
+
+      return () => {
+        active = false;
+        vid.removeEventListener('loadedmetadata', handleLoadedMetadata);
+        vid.removeEventListener('timeupdate', handleTimeUpdate);
+        vid.removeEventListener('play', handlePlay);
+        vid.removeEventListener('pause', handlePause);
+        vid.removeEventListener('waiting', handleWaiting);
+        vid.removeEventListener('canplay', handleCanPlay);
+        vid.removeEventListener('ended', handleEnded);
+        vid.removeEventListener('error', handleError);
+      };
+    }
+
+    if (!youtubeId) {
+      setIsBuffering(false);
+      setEmbedUnavailable(true);
+      return;
+    }
 
     loadYouTubeIframeAPI().then(() => {
       if (!active || !window.YT || !window.YT.Player) {
@@ -247,11 +376,14 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           iv_load_policy: 3,
           disablekb: 1,
           fs: 0,
+          enablejsapi: 1,
           start: Math.floor(initialStartSeconds),
         },
         events: {
           onReady: (ev) => {
             if (!active) return;
+            setPlayerReady(true);
+            setIsBuffering(false);
             const dur = ev.target.getDuration();
             if (dur > 0) setDuration(dur);
             try {
@@ -263,16 +395,36 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           onStateChange: (ev) => {
             if (!active) return;
             if (ev.data === 1) {
+              setPlayerReady(true);
+              setIsBuffering(false);
+              setHasEnded(false);
               setIsPlaying(true);
+              scheduleAutoHide();
             } else if (ev.data === 2) {
+              setIsBuffering(false);
               setIsPlaying(false);
+            } else if (ev.data === 3) {
+              setIsBuffering(true);
             } else if (ev.data === 0) {
               setIsPlaying(false);
+              setIsBuffering(false);
+              setHasEnded(true);
+              setControlsVisible(false);
+              // Immediately rewind & pause background player so native end-screen suggestions NEVER appear
+              try {
+                ev.target.seekTo(0, true);
+                ev.target.pauseVideo();
+              } catch {
+                // ignore
+              }
               onEndedRef.current?.();
             }
           },
           onError: () => {
-            if (active) setEmbedUnavailable(true);
+            if (active) {
+              setIsBuffering(false);
+              setEmbedUnavailable(true);
+            }
           },
         },
       });
@@ -284,13 +436,13 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       try {
         const cur = p.getCurrentTime() || 0;
         const dur = p.getDuration() || fallbackDurationSeconds;
-        setCurrentTime(cur);
         if (dur > 0) setDuration(dur);
+        setCurrentTime(cur);
         onProgressRef.current?.(cur, dur);
       } catch {
         // player not ready
       }
-    }, 1000);
+    }, 500);
 
     return () => {
       active = false;
@@ -304,7 +456,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         playerRef.current = null;
       }
     };
-  }, [youtubeId, initialStartSeconds, fallbackDurationSeconds, playerDomId]);
+  }, [youtubeId, videoUrl, useDirectVideo, initialStartSeconds, fallbackDurationSeconds, playerDomId, scheduleAutoHide]);
 
   const tryNativeOrientationLock = async (enable: boolean) => {
     window.AndroidInterface?.setLandscape?.(enable);
@@ -316,7 +468,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           await el.requestFullscreen();
         }
       } catch {
-        // Fallback CSS rotation covers Android WebView / automated browser
+        // Fallback CSS rotation covers Android WebView / automated browsers
       }
 
       try {
@@ -341,35 +493,36 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     }
   };
 
-  const handleRotateClick = () => {
-    const next = reduceRotateClick(landscapeState);
-    setLandscapeState(next);
-    const willBeLandscape = isLandscapeActive(next);
-    void tryNativeOrientationLock(willBeLandscape);
-  };
-
-  const handleLockToggle = () => {
-    const next = reduceLockToggle(landscapeState);
-    setLandscapeState(next);
-    void tryNativeOrientationLock(isLandscapeActive(next));
+  const handleLandscapeToggle = () => {
+    if (landscapeActive) {
+      const next = reduceExitFullscreen(landscapeState);
+      setLandscapeState(next);
+      void tryNativeOrientationLock(false);
+    } else {
+      const next = reduceRotateClick(landscapeState);
+      setLandscapeState(next);
+      void tryNativeOrientationLock(isLandscapeActive(next));
+    }
     revealControlsTemporarily();
   };
 
-  const handleExitFullscreen = () => {
-    const next = reduceExitFullscreen(landscapeState);
-    setLandscapeState(next);
-    void tryNativeOrientationLock(false);
-  };
-
-  const handleFullscreenButton = () => {
-    if (landscapeActive) {
-      handleExitFullscreen();
-    } else {
-      handleRotateClick();
-    }
-  };
-
   const handleTogglePlay = () => {
+    if (hasEnded) {
+      handleReplay();
+      return;
+    }
+    if (useDirectVideo && videoElRef.current) {
+      const vid = videoElRef.current;
+      if (vid.paused) {
+        vid.play().catch(() => {});
+        setIsPlaying(true);
+      } else {
+        vid.pause();
+        setIsPlaying(false);
+      }
+      revealControlsTemporarily();
+      return;
+    }
     const p = playerRef.current;
     if (p && typeof p.playVideo === 'function') {
       if (isPlaying) {
@@ -382,34 +535,73 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     } else {
       setIsPlaying((prev) => !prev);
     }
-    if (landscapeActive) revealControlsTemporarily();
+    revealControlsTemporarily();
+  };
+
+  const handleReplay = () => {
+    setHasEnded(false);
+    setCurrentTime(0);
+    setIsPlaying(true);
+    if (useDirectVideo && videoElRef.current) {
+      try {
+        videoElRef.current.currentTime = 0;
+        videoElRef.current.play().catch(() => {});
+      } catch {
+        // ignore
+      }
+      revealControlsTemporarily();
+      return;
+    }
+    const p = playerRef.current;
+    if (p) {
+      try {
+        p.seekTo(0, true);
+        p.playVideo();
+      } catch {
+        // ignore
+      }
+    }
+    revealControlsTemporarily();
   };
 
   const handleSeekBy = (delta: number) => {
     const nextTime = Math.max(0, Math.min(duration, currentTime + delta));
     setCurrentTime(nextTime);
-    const p = playerRef.current;
-    if (p && typeof p.seekTo === 'function') {
-      p.seekTo(nextTime, true);
+    if (useDirectVideo && videoElRef.current) {
+      videoElRef.current.currentTime = nextTime;
+    } else {
+      const p = playerRef.current;
+      if (p && typeof p.seekTo === 'function') {
+        p.seekTo(nextTime, true);
+      }
     }
     onProgressRef.current?.(nextTime, duration);
-    if (landscapeActive) revealControlsTemporarily();
+    revealControlsTemporarily();
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
     const nextTime = Number(e.target.value);
     setCurrentTime(nextTime);
-    const p = playerRef.current;
-    if (p && typeof p.seekTo === 'function') {
-      p.seekTo(nextTime, true);
+    if (useDirectVideo && videoElRef.current) {
+      videoElRef.current.currentTime = nextTime;
+    } else {
+      const p = playerRef.current;
+      if (p && typeof p.seekTo === 'function') {
+        p.seekTo(nextTime, true);
+      }
     }
     onProgressRef.current?.(nextTime, duration);
-    if (landscapeActive) revealControlsTemporarily();
+    revealControlsTemporarily();
   };
 
   const applyVolumeValue = (nextVol: number) => {
     setVolume(nextVol);
     setMuted(nextVol === 0);
+    if (useDirectVideo && videoElRef.current) {
+      videoElRef.current.muted = nextVol === 0;
+      videoElRef.current.volume = Math.max(0, Math.min(1, nextVol / 100));
+      return;
+    }
     const p = playerRef.current;
     if (p && typeof p.setVolume === 'function') {
       if (nextVol === 0) {
@@ -421,30 +613,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     }
   };
 
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    applyVolumeValue(Number(e.target.value));
-    if (landscapeActive) revealControlsTemporarily();
-  };
-
-  const handleToggleMute = () => {
-    const nextMuted = !muted;
-    setMuted(nextMuted);
-    const p = playerRef.current;
-    if (p) {
-      if (nextMuted) {
-        p.mute?.();
-      } else {
-        p.unMute?.();
-        p.setVolume?.(volume > 0 ? volume : 80);
-      }
-    }
-    if (landscapeActive) revealControlsTemporarily();
-  };
-
-  // VidMate / YouTube Landscape Gesture Handlers
+  // Portrait & Landscape Touch/Pointer Gesture Handlers
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!landscapeActive) return;
-    const rectEl = wrapperRef.current?.getBoundingClientRect();
+    if (hasEnded || embedUnavailable) return;
+    const rectEl = (
+      landscapeActive ? wrapperRef.current : stageRef.current
+    )?.getBoundingClientRect();
     if (!rectEl) return;
 
     const mapped = mapPointerToStageCoords({
@@ -456,10 +630,10 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         width: rectEl.width,
         height: rectEl.height,
       },
-      cssRotated: cssRotateActive,
+      cssRotated: landscapeActive && cssRotateActive,
     });
 
-    const stageH = cssRotateActive ? rectEl.width : rectEl.height;
+    const stageH = landscapeActive && cssRotateActive ? rectEl.width : rectEl.height;
 
     pointerGestureRef.current = {
       pointerId: e.pointerId,
@@ -468,7 +642,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       side: mapped.side,
       startBrightness: brightness,
       startVolume: muted ? 0 : volume,
-      stageHeight: Math.max(200, stageH),
+      stageHeight: Math.max(160, stageH),
       moved: false,
     };
 
@@ -481,12 +655,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const gesture = pointerGestureRef.current;
-    if (!landscapeActive || !gesture || gesture.pointerId !== e.pointerId) return;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
 
     const swipeUpPx = computeVerticalSwipeUpDelta({
       deltaClientX: e.clientX - gesture.startClientX,
       deltaClientY: e.clientY - gesture.startClientY,
-      cssRotated: cssRotateActive,
+      cssRotated: landscapeActive && cssRotateActive,
     });
 
     if (!gesture.moved && Math.abs(swipeUpPx) < 12) return;
@@ -512,7 +686,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const gesture = pointerGestureRef.current;
     pointerGestureRef.current = null;
-    if (!landscapeActive || !gesture || gesture.pointerId !== e.pointerId) return;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
 
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -548,9 +722,8 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         const next = !visible;
         if (next) {
           scheduleAutoHide();
-        } else if (hideTimerRef.current) {
-          window.clearTimeout(hideTimerRef.current);
-          hideTimerRef.current = null;
+        } else {
+          clearAutoHideTimer();
         }
         return next;
       });
@@ -586,10 +759,10 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       className={
         landscapeActive
           ? 'bg-black overflow-hidden select-none'
-          : 'w-full bg-black'
+          : 'w-full bg-black select-none'
       }
     >
-      {/* Inner Stage: Portrait 16:9 OR Landscape Full-Bleed (rotates 90deg if device stayed portrait) */}
+      {/* Inner Video Stage (Portrait 16:9 OR Fullscreen Landscape) */}
       <div
         ref={stageRef}
         style={{
@@ -618,65 +791,88 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             src={posterUrl}
             alt={title}
             referrerPolicy="no-referrer"
-            style={{ objectFit: 'cover' }}
-            className={`absolute inset-0 w-full h-full object-cover pointer-events-none ${
-              landscapeActive ? 'opacity-55' : 'opacity-50'
-            }`}
+            className="absolute inset-0 w-full h-full object-cover opacity-50 pointer-events-none"
           />
         )}
 
-        <div
-          style={
-            landscapeActive
-              ? {
-                  width: `${coverVideoWidth}px`,
-                  height: `${coverVideoHeight}px`,
-                  objectFit: 'cover',
-                }
-              : undefined
-          }
-          className={
-            landscapeActive
-              ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10'
-              : 'relative z-10 w-full h-full'
-          }
-        >
+        {/* Priority #1: Direct Admin Uploaded Video OR Priority #2: Hidden IFrame Fallback */}
+        {useDirectVideo ? (
           <div
-            id={playerDomId}
-            style={{ objectFit: 'cover' }}
-            className="w-full h-full object-cover"
-            title={title}
-          />
-        </div>
-
-        {/* Portrait tap-to-play/pause shield + clean StreamWilly poster cover when idle/paused */}
-        {!landscapeActive && (
-          <button
-            type="button"
-            onClick={handleTogglePlay}
-            aria-label={isPlaying ? 'Pause video' : 'Play video'}
-            className="absolute inset-0 z-[15] bg-transparent cursor-pointer flex items-center justify-center"
+            style={
+              landscapeActive
+                ? {
+                    width: `${coverVideoWidth}px`,
+                    height: `${coverVideoHeight}px`,
+                  }
+                : undefined
+            }
+            className={
+              landscapeActive
+                ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none'
+                : 'relative z-10 w-full h-full pointer-events-none'
+            }
           >
-            {!isPlaying && !embedUnavailable && (
-              <div className="absolute inset-0 bg-black flex items-center justify-center">
-                {posterUrl && (
-                  <img
-                    src={posterUrl}
-                    alt={title}
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 w-full h-full object-cover opacity-55"
-                  />
-                )}
-                <span className="relative z-10 w-14 h-14 rounded-full bg-[#E50914]/95 hover:bg-[#E50914] text-white flex items-center justify-center shadow-2xl border border-white/20">
-                  <Play className="w-6 h-6 fill-current ml-0.5" />
+            <video
+              ref={videoElRef}
+              src={videoUrl}
+              poster={posterUrl}
+              playsInline
+              preload="metadata"
+              data-testid="streamwilly-direct-video"
+              className="w-full h-full object-contain bg-black pointer-events-none"
+            />
+          </div>
+        ) : (
+          <div
+            style={
+              landscapeActive
+                ? {
+                    width: `${coverVideoWidth * 1.08}px`,
+                    height: `${coverVideoHeight * 1.08}px`,
+                  }
+                : undefined
+            }
+            className={
+              landscapeActive
+                ? 'absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none'
+                : 'relative z-10 w-full h-full scale-[1.08] pointer-events-none'
+            }
+          >
+            <div
+              id={playerDomId}
+              className="w-full h-full pointer-events-none"
+              title={title}
+            />
+          </div>
+        )}
+
+        {/* StreamWilly Custom Loading Overlay (hides any native loading spinner) */}
+        {(!playerReady || isBuffering) && !hasEnded && !embedUnavailable && (
+          <div className="absolute inset-0 z-[18] bg-black/80 flex flex-col items-center justify-center gap-2.5 pointer-events-none">
+            {posterUrl && (
+              <img
+                src={posterUrl}
+                alt={title}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-35"
+              />
+            )}
+            <div className="relative z-10 flex flex-col items-center gap-2">
+              <div className="w-10 h-10 rounded-full border-2 border-white/20 border-t-[#E50914] animate-spin" />
+              <div className="flex items-center gap-1.5">
+                <span className="w-4 h-4 rounded bg-[#E50914] flex items-center justify-center font-display font-bold text-[10px] text-white">
+                  S
+                </span>
+                <span className="font-display text-xs font-bold text-white tracking-wide">
+                  StreamWilly
                 </span>
               </div>
-            )}
-          </button>
+            </div>
+          </div>
         )}
 
-        {/* Landscape Gesture Capture Overlay (Swipe Left=Brightness, Right=Volume, Double-tap -10/+10, Tap=Toggle Controls) */}
-        {landscapeActive && (
+        {/* Full-Stage Transparent Gesture Shield (Portrait + Landscape — blocks all iframe clicks/hovers) */}
+        {!hasEnded && !embedUnavailable && (
           <div
             data-testid="landscape-gesture-layer"
             onPointerDown={handleStagePointerDown}
@@ -686,12 +882,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               pointerGestureRef.current = null;
               setGestureHud(null);
             }}
-            className="absolute inset-0 z-20 touch-none select-none bg-transparent"
+            className="absolute inset-0 z-20 touch-none select-none bg-transparent cursor-pointer"
           />
         )}
 
-        {/* Landscape Swipe Brightness / Volume HUD */}
-        {landscapeActive && gestureHud && (
+        {/* Swipe Brightness (Left) / Volume (Right) Indicator HUD */}
+        {gestureHud && (
           <div
             role="status"
             data-testid="gesture-hud"
@@ -727,12 +923,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
-        {/* Double-Tap Seek Feedback (-10s Left / +10s Right) */}
-        {landscapeActive && doubleTapFeedback && (
+        {/* Double-Tap Seek Animation (-10s Left / +10s Right) */}
+        {doubleTapFeedback && (
           <div
             data-testid="double-tap-feedback"
-            className={`absolute top-1/2 -translate-y-1/2 z-30 px-4 py-2.5 rounded-full bg-black/75 border border-white/20 text-white text-sm font-bold flex items-center gap-1.5 pointer-events-none ${
-              doubleTapFeedback.side === 'left' ? 'left-10' : 'right-10'
+            className={`absolute top-1/2 -translate-y-1/2 z-30 px-4 py-2.5 rounded-full bg-black/75 border border-white/20 text-white text-sm font-bold flex items-center gap-1.5 pointer-events-none animate-pulse ${
+              doubleTapFeedback.side === 'left' ? 'left-8 sm:left-12' : 'right-8 sm:right-12'
             }`}
           >
             {doubleTapFeedback.delta === -10 ? (
@@ -749,8 +945,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
+        {/* Unavailable Stream Fallback */}
         {embedUnavailable && (
-          <div className="absolute inset-0 z-20 pointer-events-none bg-black flex flex-col items-center justify-center p-4 text-center overflow-hidden">
+          <div className="absolute inset-0 z-30 bg-black flex flex-col items-center justify-center p-4 text-center overflow-hidden">
             {posterUrl && (
               <img
                 src={posterUrl}
@@ -759,7 +956,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                 className="absolute inset-0 w-full h-full object-cover opacity-35"
               />
             )}
-            <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/80 border border-white/10">
+            <div className="relative z-10 max-w-xs px-4 py-3 rounded-2xl bg-black/85 border border-white/10">
               <p className="text-sm font-semibold text-white">
                 Video stream temporarily unavailable
               </p>
@@ -770,8 +967,50 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
-        {/* Landscape Top Action Controls: Lock Rotation, Rotate, Exit Fullscreen (Auto-hides after 3s) */}
-        {landscapeActive && controlsVisible && (
+        {/* StreamWilly Custom End Screen (NO YouTube Suggestions — ONLY Replay & Next Movie from StreamWilly) */}
+        {hasEnded && (
+          <div
+            data-testid="streamwilly-end-screen"
+            className="absolute inset-0 z-30 bg-black/95 flex flex-col items-center justify-center p-4 text-center gap-4"
+          >
+            {posterUrl && (
+              <img
+                src={posterUrl}
+                alt={title}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none"
+              />
+            )}
+            <div className="relative z-10 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleReplay}
+                className="min-h-[46px] px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Replay</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNextItem) {
+                    onNextItem();
+                  } else {
+                    handleReplay();
+                  }
+                }}
+                className="min-h-[46px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center gap-2 transition-colors shadow-lg"
+              >
+                <SkipForward className="w-4 h-4" />
+                <span>{nextLabel}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Minimal StreamWilly Controls Overlay (Auto-hides after 3s of no touch; tap once to show/hide) */}
+        {controlsVisible && !hasEnded && !embedUnavailable && (
           <div
             data-testid="landscape-controls-overlay"
             onPointerDown={(e) => e.stopPropagation()}
@@ -779,70 +1018,38 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               e.stopPropagation();
               scheduleAutoHide();
             }}
-            className="absolute top-0 inset-x-0 z-30 p-3 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent"
+            className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between"
           >
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleLockToggle}
-                aria-label={
-                  landscapeState.rotationLocked
-                    ? 'Unlock rotation'
-                    : 'Lock rotation'
-                }
-                aria-pressed={landscapeState.rotationLocked}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                  landscapeState.rotationLocked
-                    ? 'bg-[#E50914] text-white'
-                    : 'bg-black/60 hover:bg-black/80 border border-white/20 text-white'
-                }`}
-              >
-                {landscapeState.rotationLocked ? (
-                  <Lock className="w-4 h-4" />
-                ) : (
-                  <Unlock className="w-4 h-4" />
-                )}
-                <span>{landscapeState.rotationLocked ? 'Locked' : 'Lock'}</span>
-              </button>
+            {/* Top Bar: Small StreamWilly Logo ONLY */}
+            <div className="p-3 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between">
+              <div className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/55 border border-white/10">
+                <span className="w-5 h-5 rounded bg-[#E50914] flex items-center justify-center font-display font-extrabold text-[11px] text-white">
+                  S
+                </span>
+                <span className="font-display text-xs font-bold text-white tracking-tight">
+                  StreamWilly
+                </span>
+              </div>
+            </div>
 
+            {/* Center: Play / Pause */}
+            <div className="flex items-center justify-center">
               <button
                 type="button"
-                onClick={handleRotateClick}
-                aria-label="Rotate screen"
-                className="min-h-[40px] px-3 rounded-xl bg-black/60 hover:bg-black/80 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                onClick={handleTogglePlay}
+                aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                className="pointer-events-auto w-14 h-14 rounded-full bg-[#E50914]/95 hover:bg-[#E50914] text-white flex items-center justify-center shadow-2xl border border-white/20 transition-transform active:scale-95"
               >
-                <Smartphone className="w-4 h-4" />
-                <span>Rotate</span>
+                {isPlaying ? (
+                  <Pause className="w-6 h-6" />
+                ) : (
+                  <Play className="w-6 h-6 fill-current ml-0.5" />
+                )}
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleExitFullscreen}
-              aria-label="Exit fullscreen"
-              className="min-h-[40px] px-3 rounded-xl bg-black/60 hover:bg-black/80 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Minimize2 className="w-4 h-4" />
-              <span>Exit Fullscreen</span>
-            </button>
-          </div>
-        )}
-
-        {/* Landscape Bottom Controls: Timeline, Play/Pause, +/-10s, Volume Slider, Fullscreen Exit (Auto-hides after 3s) */}
-        {landscapeActive && controlsVisible && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              scheduleAutoHide();
-            }}
-            className="absolute bottom-0 inset-x-0 z-30 px-4 pt-6 pb-3 bg-gradient-to-t from-black/90 via-black/65 to-transparent space-y-2.5"
-          >
-            {/* Timeline Slider */}
-            <div className="flex items-center gap-2.5">
-              <span className="text-[11px] text-neutral-200 font-mono-tabular">
-                {formatTimecode(currentTime)}
-              </span>
+            {/* Bottom Bar: Progress Bar + Play/Pause + Current/Total Time + Landscape Icon [ ] */}
+            <div className="pointer-events-auto px-3.5 pt-5 pb-2.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent space-y-2">
               <input
                 type="range"
                 aria-label="Seek video timeline"
@@ -850,170 +1057,49 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                 max={Math.max(1, Math.floor(duration))}
                 value={Math.floor(currentTime)}
                 onChange={handleScrub}
-                className="flex-1 h-1.5 accent-[#E50914] bg-white/25 rounded-full cursor-pointer"
+                className="w-full h-1.5 accent-[#E50914] bg-white/25 rounded-full cursor-pointer"
                 style={{
                   background: `linear-gradient(to right, #E50914 ${progressPct}%, rgba(255,255,255,0.25) ${progressPct}%)`,
                 }}
               />
-              <span className="text-[11px] text-neutral-200 font-mono-tabular">
-                {formatTimecode(duration)}
-              </span>
-            </div>
 
-            {/* Transport + Volume + Exit Row */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleTogglePlay}
+                    aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                    className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-white/15 flex items-center justify-center text-white"
+                  >
+                    {isPlaying ? (
+                      <Pause className="w-4 h-4" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current" />
+                    )}
+                  </button>
+                  <span className="text-xs text-neutral-100 font-mono-tabular">
+                    {formatTimecode(currentTime)} / {formatTimecode(duration)}
+                  </span>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => handleSeekBy(-10)}
-                  aria-label="Back 10 seconds"
-                  className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap"
+                  onClick={handleLandscapeToggle}
+                  aria-label={landscapeActive ? 'Exit landscape' : 'Landscape fullscreen'}
+                  data-testid="landscape-toggle-btn"
+                  className="min-h-[38px] min-w-[38px] rounded-lg hover:bg-white/15 flex items-center justify-center text-white"
                 >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>10s</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleTogglePlay}
-                  aria-label={isPlaying ? 'Pause video' : 'Play video'}
-                  className="w-11 h-11 rounded-full bg-[#E50914] hover:bg-[#c80812] text-white flex items-center justify-center shrink-0"
-                >
-                  {isPlaying ? (
-                    <Pause className="w-5 h-5" />
+                  {landscapeActive ? (
+                    <Minimize2 className="w-4 h-4" />
                   ) : (
-                    <Play className="w-5 h-5 fill-current ml-0.5" />
+                    <Maximize2 className="w-4 h-4" />
                   )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSeekBy(10)}
-                  aria-label="Forward 10 seconds"
-                  className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap"
-                >
-                  <span>10s</span>
-                  <RotateCw className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 min-w-[110px] max-w-[180px] flex-1 justify-end">
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                  className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-white/15 flex items-center justify-center text-white shrink-0"
-                >
-                  {muted || volume === 0 ? (
-                    <VolumeX className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
-                  )}
-                </button>
-                <input
-                  type="range"
-                  aria-label="Volume slider"
-                  min={0}
-                  max={100}
-                  value={muted ? 0 : volume}
-                  onChange={handleVolumeChange}
-                  className="w-20 sm:w-28 h-1.5 accent-[#E50914] bg-white/25 rounded-full cursor-pointer"
-                />
-                <button
-                  type="button"
-                  onClick={handleExitFullscreen}
-                  aria-label="Full screen exit"
-                  className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-white/15 flex items-center justify-center text-white shrink-0"
-                >
-                  <Minimize2 className="w-4 h-4" />
                 </button>
               </div>
             </div>
           </div>
         )}
       </div>
-
-      {/* Portrait Controls BELOW the YouTube iframe (hidden in landscape mode) */}
-      {!landscapeActive && (
-        <div className="px-4 py-3 bg-[#0A0A0A] border-b border-white/10">
-          <div className="flex items-center gap-2 mb-2">
-            <span className="text-[11px] text-neutral-400 font-mono-tabular">
-              {formatTimecode(currentTime)}
-            </span>
-            <div className="relative flex-1 flex items-center">
-              <input
-                type="range"
-                aria-label="Seek video timeline"
-                min={0}
-                max={Math.max(1, Math.floor(duration))}
-                value={Math.floor(currentTime)}
-                onChange={handleScrub}
-                className="w-full h-1.5 accent-[#E50914] bg-white/20 rounded-full cursor-pointer"
-                style={{
-                  background: `linear-gradient(to right, #E50914 ${progressPct}%, rgba(255,255,255,0.2) ${progressPct}%)`,
-                }}
-              />
-            </div>
-            <span className="text-[11px] text-neutral-400 font-mono-tabular">
-              {formatTimecode(duration)}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleSeekBy(-10)}
-                aria-label="Back 10 seconds"
-                className="min-h-[44px] px-2.5 rounded-xl hover:bg-white/10 text-neutral-200 inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap transition-colors"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>10s</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                aria-label={isPlaying ? 'Pause video' : 'Play video'}
-                className="w-11 h-11 rounded-full bg-white/15 hover:bg-[#E50914] text-white flex items-center justify-center transition-colors shrink-0"
-              >
-                {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSeekBy(10)}
-                aria-label="Forward 10 seconds"
-                className="min-h-[44px] px-2.5 rounded-xl hover:bg-white/10 text-neutral-200 inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap transition-colors"
-              >
-                <span>10s</span>
-                <RotateCw className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={handleRotateClick}
-                aria-label="Rotate to landscape"
-                className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
-              >
-                <Smartphone className="w-4 h-4" />
-                <span>Rotate</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleFullscreenButton}
-                aria-label="Toggle fullscreen"
-                className="min-h-[44px] min-w-[44px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
