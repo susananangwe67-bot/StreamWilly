@@ -7,18 +7,34 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   ADMIN_SESSION_TTL_MS,
-  canSetupInitialPassword,
-  hashAdminPassword,
+  isAdminPasswordConfigured,
   issueAdminToken as issueSignedAdminToken,
   verifyAdminPasswordInput,
   verifyAdminToken as verifySignedAdminToken,
 } from './src/server/adminAuth';
+import { AdminLockoutTracker } from './src/server/adminLockout';
 import {
+  computeAdminDashboardV2,
   computeAdminStats,
   loadStore,
   saveStore,
   type PersistentStore,
 } from './src/server/store';
+import {
+  generateSixDigitCode,
+  hashUserPassword,
+  isCodeValid,
+  isValidEmail,
+  issueUserToken,
+  normalizeEmail,
+  OTP_EXPIRY_MS,
+  toPublicUser,
+  USER_COOKIE_NAME,
+  USER_SESSION_TTL_MS,
+  verifyUserPassword,
+  verifyUserToken,
+  type StoredUserAccount,
+} from './src/server/userAuth';
 import {
   extractTmdbIdFromInput,
   fetchTmdbById,
@@ -28,6 +44,7 @@ import {
 } from './src/server/tmdb';
 import type {
   AdminTrailer,
+  AgeRating,
   CategoryKey,
   EngagementTargetType,
   Episode,
@@ -36,13 +53,16 @@ import type {
   LocalAd,
   MovieItem,
   MovieRequestEntry,
+  ReportReason,
   SeriesItem,
   TitleComment,
   VideoSourceType,
   ViewerProfile,
   WatchProgressItem,
 } from './src/types/streamwilly';
+import { sendResetCode, sendVerificationCode } from './src/utils/email';
 import { checkContentSafety } from './src/utils/safetyFilter';
+import { sanitizeStreamWillySettings } from './src/utils/settings';
 import { partitionFunZoneTrailers } from './src/utils/trailerPartition';
 import {
   classifyAndFilterYouTubeVideo,
@@ -62,6 +82,14 @@ const SESSION_SECRET =
   store.adminSessionSecret ||
   crypto.randomBytes(32).toString('hex');
 const ADMIN_COOKIE_NAME = 'sw_admin_session';
+const adminLockout = new AdminLockoutTracker();
+
+function getAdminClientKey(req: Request): string {
+  const forwarded = String(req.headers['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  return forwarded || req.ip || req.socket?.remoteAddress || 'default';
+}
 const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
 const UPLOADS_MOVIES_DIR = path.join(UPLOADS_DIR, 'movies');
 const UPLOADS_FUNZONE_DIR = path.join(UPLOADS_DIR, 'funzone');
@@ -140,12 +168,80 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
     res.status(403).json({ error: 'Cross-origin request rejected.' });
     return;
   }
+  if (!getEnvAdminPassword()) {
+    res.status(503).json({
+      error: 'Admin password is missing. Configure ADMIN_PASSWORD in Vercel Environment Variables.',
+    });
+    return;
+  }
   const token = extractAdminTokenFromRequest(req);
   if (!token || !verifyAdminToken(token)) {
     res.status(401).json({ error: 'Unauthorized: admin sign-in required.' });
     return;
   }
   next();
+}
+
+function extractUserTokenFromRequest(req: Request): string {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token && verifyUserToken(token, SESSION_SECRET)) {
+      return token;
+    }
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[USER_COOKIE_NAME] || '';
+}
+
+function getAuthenticatedUser(req: Request): StoredUserAccount | null {
+  const token = extractUserTokenFromRequest(req);
+  if (!token) return null;
+  const userId = verifyUserToken(token, SESSION_SECRET);
+  if (!userId) return null;
+  return store.users.find((u) => u.id === userId) || null;
+}
+
+function requireUserAuth(req: Request, res: Response, next: NextFunction): void {
+  if (
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    !req.headers.authorization &&
+    !isSameOriginMutation(req)
+  ) {
+    res.status(403).json({ error: 'Cross-origin request rejected.' });
+    return;
+  }
+  const user = getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in to continue.' });
+    return;
+  }
+  (req as Request & { authUser?: StoredUserAccount }).authUser = user;
+  next();
+}
+
+function setUserSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = isHttpsRequest(req);
+  res.cookie(USER_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    ...(isHttps ? { partitioned: true } : {}),
+    maxAge: USER_SESSION_TTL_MS,
+    path: '/',
+  } as express.CookieOptions);
+}
+
+function clearUserSessionCookie(req: Request, res: Response): void {
+  const isHttps = isHttpsRequest(req);
+  res.clearCookie(USER_COOKIE_NAME, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    ...(isHttps ? { partitioned: true } : {}),
+    path: '/',
+  } as express.CookieOptions);
 }
 
 function isSafeHttpUrl(urlStr: string): boolean {
@@ -166,6 +262,32 @@ function isValidCategory(cat: unknown): cat is Exclude<CategoryKey, 'All'> {
   );
 }
 
+function normalizeAgeRating(raw: unknown): AgeRating {
+  if (raw === 'All Ages' || raw === 'PG' || raw === '13+' || raw === '18+') {
+    return raw;
+  }
+  return '13+';
+}
+
+function normalizeGenresInput(raw: unknown, fallback: string[]): string[] {
+  if (Array.isArray(raw)) {
+    const clean = raw
+      .map((g) => String(g || '').trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    return clean.length > 0 ? clean : fallback;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const clean = raw
+      .split(',')
+      .map((g) => g.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    return clean.length > 0 ? clean : fallback;
+  }
+  return fallback;
+}
+
 function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
   if (raw === 'series') return 'series';
   if (raw === 'trailer') return 'trailer';
@@ -173,7 +295,7 @@ function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
 }
 
 function getEnvAdminPassword(): string {
-  return (process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD_V2 || '').trim();
+  return (process.env.ADMIN_PASSWORD || '').trim();
 }
 
 function isSafeCloudinaryMediaUrl(urlStr: string): boolean {
@@ -658,10 +780,22 @@ async function startServer() {
       .filter((c) => c.targetId === targetId && c.targetType === targetType)
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
+    const rated = targetComments.filter(
+      (c) => typeof c.rating === 'number' && c.rating >= 1 && c.rating <= 5
+    );
+    const averageRating =
+      rated.length > 0
+        ? Number(
+            (rated.reduce((sum, c) => sum + (c.rating || 0), 0) / rated.length).toFixed(1)
+          )
+        : null;
+
     res.json({
       likesCount: targetLikes.length,
       likedByMe: viewerId ? targetLikes.some((l) => l.userId === viewerId) : false,
       comments: targetComments,
+      averageRating,
+      ratingsCount: rated.length,
       subscribersCount: store.stats.baseSubscribers + store.subscriptions.length,
       subscribedByMe: viewerId
         ? store.subscriptions.some((s) => s.userId === viewerId)
@@ -706,11 +840,17 @@ async function startServer() {
   });
 
   app.post('/api/comments', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
     const targetId = String(req.body?.targetId || '').trim();
     const targetType = normalizeEngagementTargetType(req.body?.targetType);
-    const viewerId = String(req.body?.viewerId || '').trim() || 'guest';
-    const authorName = String(req.body?.authorName || 'StreamWilly Viewer').trim().slice(0, 60);
+    const viewerId = authUser?.id || String(req.body?.viewerId || '').trim() || 'guest';
+    const authorName =
+      authUser?.name ||
+      String(req.body?.authorName || 'StreamWilly Viewer').trim().slice(0, 60);
     const text = String(req.body?.text || '').trim().slice(0, 500);
+    const rawRating = Number(req.body?.rating || 0);
+    const rating =
+      Number.isInteger(rawRating) && rawRating >= 1 && rawRating <= 5 ? rawRating : undefined;
 
     if (!targetId || !text) {
       res.status(400).json({ error: 'Comment text cannot be empty.' });
@@ -730,6 +870,7 @@ async function startServer() {
       userId: viewerId,
       authorName: authorName || 'StreamWilly Viewer',
       text,
+      rating,
       createdAt: new Date().toISOString(),
     };
 
@@ -740,7 +881,22 @@ async function startServer() {
       .filter((c) => c.targetId === targetId && c.targetType === targetType)
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-    res.status(201).json({ comment: newComment, comments });
+    const rated = comments.filter(
+      (c) => typeof c.rating === 'number' && c.rating >= 1 && c.rating <= 5
+    );
+    const averageRating =
+      rated.length > 0
+        ? Number(
+            (rated.reduce((sum, c) => sum + (c.rating || 0), 0) / rated.length).toFixed(1)
+          )
+        : null;
+
+    res.status(201).json({
+      comment: newComment,
+      comments,
+      averageRating,
+      ratingsCount: rated.length,
+    });
   });
 
   app.post('/api/subscriptions/toggle', (req, res) => {
@@ -833,6 +989,507 @@ async function startServer() {
     store.requests.unshift(entry);
     saveStore(store);
     res.status(201).json({ request: entry });
+  });
+
+  // ============================================================================
+  // USER ACCOUNTS AUTHENTICATION (Email Verification Code + Resend + Reset)
+  // ============================================================================
+
+  app.post('/api/auth/signup', async (req, res) => {
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    const email = normalizeEmail(String(req.body?.email || ''));
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter your name (at least 2 characters).' });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 100) {
+      res.status(400).json({ error: 'Password must be between 6 and 100 characters.' });
+      return;
+    }
+
+    const safety = checkContentSafety([name]);
+    if (!safety.safe) {
+      res.status(400).json({ error: 'Name violates community guidelines.' });
+      return;
+    }
+
+    const existing = store.users.find((u) => u.email === email);
+    if (existing && existing.isVerified) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const code = generateSixDigitCode();
+    const expiry = Date.now() + OTP_EXPIRY_MS;
+    const passwordHash = hashUserPassword(password);
+
+    if (existing && !existing.isVerified) {
+      existing.name = name;
+      existing.passwordHash = passwordHash;
+      existing.verificationCode = code;
+      existing.verificationCodeExpiry = expiry;
+    } else {
+      store.users.unshift({
+        id: `usr-${crypto.randomUUID().slice(0, 10)}`,
+        name,
+        email,
+        passwordHash,
+        isVerified: false,
+        verificationCode: code,
+        verificationCodeExpiry: expiry,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    saveStore(store);
+    try {
+      await sendVerificationCode(email, code);
+      res.status(201).json({
+        ok: true,
+        email,
+        message: 'Verification code sent to your email.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send verification code.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/verify', (req, res) => {
+    const email = normalizeEmail(String(req.body?.email || ''));
+    const code = String(req.body?.code || '').trim();
+    const user = store.users.find((u) => u.email === email);
+
+    if (!user || !isCodeValid(user.verificationCode, user.verificationCodeExpiry, code)) {
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
+      return;
+    }
+
+    user.isVerified = true;
+    user.verificationCode = undefined;
+    user.verificationCodeExpiry = undefined;
+    saveStore(store);
+
+    const token = issueUserToken(user.id, SESSION_SECRET);
+    setUserSessionCookie(req, res, token);
+    res.json({
+      user: toPublicUser(user),
+      token,
+      settings: store.userSettings[user.id] || null,
+    });
+  });
+
+  app.post('/api/auth/resend-code', async (req, res) => {
+    const email = normalizeEmail(String(req.body?.email || ''));
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Valid email is required.' });
+      return;
+    }
+    const user = store.users.find((u) => u.email === email);
+    if (!user) {
+      res.json({ ok: true, message: 'If that email exists, a new code has been sent.' });
+      return;
+    }
+    const code = generateSixDigitCode();
+    user.verificationCode = code;
+    user.verificationCodeExpiry = Date.now() + OTP_EXPIRY_MS;
+    saveStore(store);
+
+    try {
+      await sendVerificationCode(email, code);
+      res.json({ ok: true, message: 'A new 6-digit code has been sent to your email.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send code.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const email = normalizeEmail(String(req.body?.email || ''));
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    const user = store.users.find((u) => u.email === email);
+    if (!user || !verifyUserPassword(password, user.passwordHash)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (!user.isVerified) {
+      const code = generateSixDigitCode();
+      user.verificationCode = code;
+      user.verificationCodeExpiry = Date.now() + OTP_EXPIRY_MS;
+      saveStore(store);
+      try {
+        await sendVerificationCode(user.email, code);
+      } catch {
+        // still inform client verification is required
+      }
+      res.status(403).json({
+        error: 'Please verify your email first. We sent a new code.',
+        needVerification: true,
+        email: user.email,
+      });
+      return;
+    }
+
+    const token = issueUserToken(user.id, SESSION_SECRET);
+    setUserSessionCookie(req, res, token);
+    res.json({
+      user: toPublicUser(user),
+      token,
+      settings: store.userSettings[user.id] || null,
+    });
+  });
+
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const email = normalizeEmail(String(req.body?.email || ''));
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    const user = store.users.find((u) => u.email === email);
+    if (user) {
+      const code = generateSixDigitCode();
+      user.resetCode = code;
+      user.resetCodeExpiry = Date.now() + OTP_EXPIRY_MS;
+      saveStore(store);
+      try {
+        await sendResetCode(user.email, code);
+      } catch {
+        // fail silently to avoid enumeration
+      }
+    }
+    res.json({
+      ok: true,
+      message: 'If an account exists for that email, a 6-digit reset code has been sent.',
+    });
+  });
+
+  app.post('/api/auth/reset-password', (req, res) => {
+    const email = normalizeEmail(String(req.body?.email || ''));
+    const code = String(req.body?.code || '').trim();
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (newPassword.length < 6 || newPassword.length > 100) {
+      res.status(400).json({ error: 'New password must be 6 to 100 characters.' });
+      return;
+    }
+    const user = store.users.find((u) => u.email === email);
+    if (!user || !isCodeValid(user.resetCode, user.resetCodeExpiry, code)) {
+      res.status(400).json({ error: 'Invalid or expired reset code.' });
+      return;
+    }
+
+    user.passwordHash = hashUserPassword(newPassword);
+    user.resetCode = undefined;
+    user.resetCodeExpiry = undefined;
+    user.isVerified = true;
+    saveStore(store);
+    res.json({ ok: true, message: 'Password updated! You can now log in.' });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearUserSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.json({ user: null });
+      return;
+    }
+    const token = issueUserToken(user.id, SESSION_SECRET);
+    res.json({
+      user: toPublicUser(user),
+      token,
+      settings: store.userSettings[user.id] || null,
+    });
+  });
+
+  app.delete('/api/auth/account', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser?: StoredUserAccount }).authUser;
+    if (!authUser) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    if (String(req.body?.confirmation || '').trim() !== 'DELETE') {
+      res.status(400).json({ error: 'Type DELETE to permanently delete your account.' });
+      return;
+    }
+
+    const uid = authUser.id;
+    store.users = store.users.filter((u) => u.id !== uid);
+    store.myList = store.myList.filter((item) => item.userId !== uid);
+    store.downloadHistory = store.downloadHistory.filter((item) => item.userId !== uid);
+    store.follows = store.follows.filter((item) => item.userId !== uid);
+    store.notifications = store.notifications.filter((item) => item.userId !== uid);
+    store.watchProgress = store.watchProgress.filter(
+      (item) => item.viewerId !== uid && item.viewerId !== `user:${uid}`
+    );
+    store.likes = store.likes.filter((item) => item.userId !== uid);
+    store.comments = store.comments.filter((item) => item.userId !== uid);
+    delete store.userSettings[uid];
+
+    saveStore(store);
+    clearUserSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // ============================================================================
+  // USER BENEFITS: MY LIST, DOWNLOAD HISTORY, SERIES FOLLOWS, NOTIFICATIONS, SETTINGS
+  // ============================================================================
+
+  app.get('/api/my-list', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const items = store.myList
+      .filter((item) => item.userId === authUser.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    res.json({ items });
+  });
+
+  app.post('/api/my-list/toggle', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const contentId = String(req.body?.contentId || '').trim();
+    const contentType = req.body?.contentType === 'series' ? 'series' : 'movie';
+    if (!contentId) {
+      res.status(400).json({ error: 'contentId is required.' });
+      return;
+    }
+
+    const existingIdx = store.myList.findIndex(
+      (item) =>
+        item.userId === authUser.id &&
+        item.contentId === contentId &&
+        item.contentType === contentType
+    );
+
+    let saved = false;
+    if (existingIdx >= 0) {
+      store.myList.splice(existingIdx, 1);
+      saved = false;
+    } else {
+      store.myList.unshift({
+        id: `ml-${crypto.randomUUID().slice(0, 8)}`,
+        userId: authUser.id,
+        contentId,
+        contentType,
+        createdAt: new Date().toISOString(),
+      });
+      saved = true;
+    }
+    saveStore(store);
+    const items = store.myList.filter((item) => item.userId === authUser.id);
+    res.json({ saved, items });
+  });
+
+  app.get('/api/download-history', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const items = store.downloadHistory
+      .filter((item) => item.userId === authUser.id)
+      .sort((a, b) => Date.parse(b.downloadedAt) - Date.parse(a.downloadedAt));
+    res.json({ items });
+  });
+
+  app.post('/api/download-history', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
+    const contentId = String(req.body?.contentId || '').trim();
+    const contentType: 'movie' | 'episode' =
+      req.body?.contentType === 'episode' ? 'episode' : 'movie';
+    const title = String(req.body?.title || '').trim().slice(0, 160);
+    if (!contentId || !title) {
+      res.status(400).json({ error: 'contentId and title are required.' });
+      return;
+    }
+
+    const entry = {
+      id: `dlh-${crypto.randomUUID().slice(0, 8)}`,
+      userId: authUser?.id || 'guest',
+      contentId,
+      contentType,
+      title,
+      seasonNumber:
+        typeof req.body?.seasonNumber === 'number' ? req.body.seasonNumber : undefined,
+      episodeNumber:
+        typeof req.body?.episodeNumber === 'number' ? req.body.episodeNumber : undefined,
+      posterUrl: typeof req.body?.posterUrl === 'string' ? req.body.posterUrl : undefined,
+      downloadedAt: new Date().toISOString(),
+    };
+    store.downloadHistory.unshift(entry);
+    if (store.downloadHistory.length > 2000) {
+      store.downloadHistory = store.downloadHistory.slice(0, 2000);
+    }
+    saveStore(store);
+    res.status(201).json({ item: entry });
+  });
+
+  app.get('/api/follows', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const items = store.follows.filter((f) => f.userId === authUser.id);
+    const seriesIds = items.map((f) => f.seriesId);
+    res.json({ seriesIds, items });
+  });
+
+  app.post('/api/follows/toggle', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const seriesId = String(req.body?.seriesId || '').trim();
+    if (!seriesId) {
+      res.status(400).json({ error: 'seriesId is required.' });
+      return;
+    }
+
+    const idx = store.follows.findIndex(
+      (f) => f.userId === authUser.id && f.seriesId === seriesId
+    );
+    let following = false;
+    if (idx >= 0) {
+      store.follows.splice(idx, 1);
+      following = false;
+    } else {
+      store.follows.unshift({
+        id: `flw-${crypto.randomUUID().slice(0, 8)}`,
+        userId: authUser.id,
+        seriesId,
+        createdAt: new Date().toISOString(),
+      });
+      following = true;
+    }
+    saveStore(store);
+    const items = store.follows.filter((f) => f.userId === authUser.id);
+    const seriesIds = items.map((f) => f.seriesId);
+    res.json({ following, seriesIds, items });
+  });
+
+  app.get('/api/notifications', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const items = store.notifications
+      .filter((n) => n.userId === authUser.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const unreadCount = items.filter((n) => !n.read).length;
+    res.json({ items, unreadCount });
+  });
+
+  app.patch('/api/notifications/read-all', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    for (const item of store.notifications) {
+      if (item.userId === authUser.id) {
+        item.read = true;
+      }
+    }
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/notifications/:id/read', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const item = store.notifications.find(
+      (n) => n.id === req.params.id && n.userId === authUser.id
+    );
+    if (item) {
+      item.read = true;
+      saveStore(store);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/user-settings', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    res.json({ settings: store.userSettings[authUser.id] || null });
+  });
+
+  app.put('/api/user-settings', requireUserAuth, (req, res) => {
+    const authUser = (req as Request & { authUser: StoredUserAccount }).authUser;
+    const clean = sanitizeStreamWillySettings(req.body?.settings || req.body);
+    store.userSettings[authUser.id] = clean;
+    saveStore(store);
+    res.json({ settings: clean });
+  });
+
+  // ============================================================================
+  // PUBLIC REPORTS & CONTACT SUPPORT
+  // ============================================================================
+
+  app.post('/api/reports', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
+    const contentId = String(req.body?.contentId || '').trim();
+    const contentType: 'movie' | 'series' =
+      req.body?.contentType === 'series' ? 'series' : 'movie';
+    const title = String(req.body?.title || '').trim().slice(0, 160);
+    const rawReason = String(req.body?.reason || '').trim();
+    const validReasons = new Set<ReportReason>([
+      'Video not playing',
+      'Wrong movie',
+      'Bad quality',
+      'Audio problem',
+      'Other',
+    ]);
+    const reason: ReportReason = validReasons.has(rawReason as ReportReason)
+      ? (rawReason as ReportReason)
+      : 'Other';
+    const message = String(req.body?.message || '').trim().slice(0, 600);
+
+    if (!contentId || !title) {
+      res.status(400).json({ error: 'Title and contentId are required.' });
+      return;
+    }
+
+    const report = {
+      id: `rep-${crypto.randomUUID().slice(0, 8)}`,
+      userId: authUser?.id,
+      contentId,
+      contentType,
+      title,
+      reason,
+      message: message || undefined,
+      status: 'new' as const,
+      createdAt: new Date().toISOString(),
+    };
+    store.reports.unshift(report);
+    saveStore(store);
+    res.status(201).json({ report });
+  });
+
+  app.post('/api/contact', (req, res) => {
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    const email = normalizeEmail(String(req.body?.email || ''));
+    const message = String(req.body?.message || '').trim().slice(0, 1200);
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter your name.' });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (message.length < 5) {
+      res.status(400).json({ error: 'Please write a message (at least 5 characters).' });
+      return;
+    }
+
+    const safety = checkContentSafety([name, message]);
+    if (!safety.safe) {
+      res.status(400).json({ error: 'Message violates community guidelines.' });
+      return;
+    }
+
+    const contact = {
+      id: `msg-${crypto.randomUUID().slice(0, 8)}`,
+      name,
+      email,
+      message,
+      read: false,
+      createdAt: new Date().toISOString(),
+    };
+    store.contactMessages.unshift(contact);
+    saveStore(store);
+    res.status(201).json({ contact });
   });
 
   // Public YouTube Data API v3 search with strict Full Movie / Full Episode filtering
@@ -933,73 +1590,81 @@ async function startServer() {
   // ============================================================================
 
   app.get('/api/admin/auth-status', (req, res) => {
+    const envPass = getEnvAdminPassword();
+    const configured = isAdminPasswordConfigured(envPass);
+    const lockout = adminLockout.getStatus(getAdminClientKey(req));
     const token = extractAdminTokenFromRequest(req);
-    const authenticated = Boolean(token && verifyAdminToken(token));
+    const authenticated = Boolean(configured && token && verifyAdminToken(token));
     res.json({
       authenticated,
       requiresSecretValue: false,
-      adminPasswordConfigured: Boolean(store.adminPasswordHash),
-      needsPasswordSetup: canSetupInitialPassword(store.adminPasswordHash, ''),
+      adminPasswordConfigured: configured,
+      locked: lockout.locked,
+      lockedUntil: lockout.lockedUntil,
+      remainingSeconds: lockout.remainingSeconds,
+      error: lockout.locked
+        ? 'Access Denied'
+        : configured
+          ? null
+          : 'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.',
     });
   });
 
-  app.post('/api/admin/setup-password', (req, res) => {
-    if (!canSetupInitialPassword(store.adminPasswordHash, '')) {
-      res.status(403).json({ error: 'Admin password is already configured. Please sign in.' });
-      return;
-    }
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    const confirmPassword =
-      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword.trim() : '';
-    if (password.length < 4 || password.length > 100) {
-      res.status(400).json({ error: 'Password must be 4 to 100 characters.' });
-      return;
-    }
-    if (confirmPassword && password !== confirmPassword) {
-      res.status(400).json({ error: 'Passwords do not match.' });
-      return;
-    }
-
-    store.adminPasswordHash = hashAdminPassword(password);
-    saveStore(store);
-
-    const token = issueAdminToken();
-    const maxAgeMs = ADMIN_SESSION_TTL_MS;
-    const isHttps = isHttpsRequest(req);
-
-    res.cookie(ADMIN_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: isHttps,
-      sameSite: isHttps ? 'none' : 'lax',
-      ...(isHttps ? { partitioned: true } : {}),
-      maxAge: maxAgeMs,
-      path: '/',
-    } as express.CookieOptions);
-
-    res.json({ token, expiresAt: Date.now() + maxAgeMs });
+  app.post('/api/admin/setup-password', (_req, res) => {
+    res.status(403).json({
+      error: 'Admin password is managed strictly via the ADMIN_PASSWORD environment variable.',
+    });
   });
 
   app.post('/api/admin/login', (req, res) => {
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-
-    if (!store.adminPasswordHash) {
-      res.status(400).json({
-        error: 'Admin password is not configured yet.',
+    const envPass = getEnvAdminPassword();
+    if (!isAdminPasswordConfigured(envPass)) {
+      res.status(503).json({
+        error: 'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.',
       });
       return;
     }
 
-    const passOk = verifyAdminPasswordInput({
-      input: password,
-      storedHash: store.adminPasswordHash,
-      envPassword: '',
-    });
-
-    if (!passOk) {
-      res.status(401).json({ error: 'Wrong Password' });
+    const clientKey = getAdminClientKey(req);
+    const existingLock = adminLockout.getStatus(clientKey);
+    if (existingLock.locked) {
+      res.status(429).json({
+        error: 'Access Denied',
+        locked: true,
+        lockedUntil: existingLock.lockedUntil,
+        remainingSeconds: existingLock.remainingSeconds,
+        remainingAttempts: 0,
+      });
       return;
     }
 
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const passOk = verifyAdminPasswordInput({
+      input: password,
+      envPassword: envPass,
+    });
+
+    if (!passOk) {
+      const failStatus = adminLockout.recordFailure(clientKey);
+      if (failStatus.locked) {
+        res.status(429).json({
+          error: 'Access Denied',
+          locked: true,
+          lockedUntil: failStatus.lockedUntil,
+          remainingSeconds: failStatus.remainingSeconds,
+          remainingAttempts: 0,
+        });
+        return;
+      }
+      res.status(401).json({
+        error: 'Wrong Password',
+        locked: false,
+        remainingAttempts: failStatus.remainingAttempts,
+      });
+      return;
+    }
+
+    adminLockout.clear(clientKey);
     const token = issueAdminToken();
     const maxAgeMs = ADMIN_SESSION_TTL_MS;
     const isHttps = isHttpsRequest(req);
@@ -1016,16 +1681,10 @@ async function startServer() {
     res.json({ token, expiresAt: Date.now() + maxAgeMs });
   });
 
-  app.post('/api/admin/change-password', requireAdminAuth, (req, res) => {
-    const nextPassword =
-      typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
-    if (nextPassword.length < 4 || nextPassword.length > 100) {
-      res.status(400).json({ error: 'New password must be 4 to 100 characters.' });
-      return;
-    }
-    store.adminPasswordHash = hashAdminPassword(nextPassword);
-    saveStore(store);
-    res.json({ ok: true });
+  app.post('/api/admin/change-password', requireAdminAuth, (_req, res) => {
+    res.status(403).json({
+      error: 'Update ADMIN_PASSWORD in Vercel Environment Variables to change the Admin password.',
+    });
   });
 
   app.post('/api/admin/logout', (req, res) => {
@@ -1040,15 +1699,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Protected Admin Overview (includes Movies, Series, Admin Trailers, Feedback, Requests, Ads)
+  // Protected Admin Overview (includes Movies, Series, Admin Trailers, Feedback, Requests, Reports, Messages, Ads)
   app.get('/api/admin/overview', requireAdminAuth, (_req, res) => {
     res.json({
       stats: computeAdminStats(store),
+      dashboardV2: computeAdminDashboardV2(store),
       movies: store.movies,
       series: store.series,
       trailers: store.trailers,
       feedback: store.feedback,
       requests: store.requests,
+      reports: store.reports,
+      messages: store.contactMessages,
       channels: store.channels,
       localAds: store.localAds,
       adConfig: store.adConfig,
@@ -1311,6 +1973,12 @@ async function startServer() {
     const resolvedYear =
       rawYear >= 1950 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
 
+    const movieGenres = normalizeGenresInput(
+      req.body?.genres,
+      tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]]
+    );
+    const ageRating = normalizeAgeRating(req.body?.ageRating);
+
     const newMovie: MovieItem = {
       id: `mov-${crypto.randomUUID().slice(0, 8)}`,
       youtubeId,
@@ -1324,7 +1992,8 @@ async function startServer() {
       durationSeconds,
       durationLabel: formatDuration(durationSeconds),
       rating: tmdb.rating || 7.8,
-      genres: tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]],
+      ageRating,
+      genres: movieGenres,
       category,
       description:
         rawDescription ||
@@ -1356,7 +2025,7 @@ async function startServer() {
     res.status(201).json({ movie: newMovie, stats: computeAdminStats(store) });
   });
 
-  // Protected: Approve, toggle Front Page
+  // Protected: Approve, toggle Front Page, or update Genres / Age Rating
   app.patch('/api/admin/movies/:id', requireAdminAuth, (req, res) => {
     const movie = store.movies.find((m) => m.id === req.params.id);
     if (!movie) {
@@ -1368,6 +2037,12 @@ async function startServer() {
     }
     if (typeof req.body?.frontPage === 'boolean') {
       movie.frontPage = req.body.frontPage;
+    }
+    if (req.body?.genres !== undefined) {
+      movie.genres = normalizeGenresInput(req.body.genres, movie.genres);
+    }
+    if (req.body?.ageRating !== undefined) {
+      movie.ageRating = normalizeAgeRating(req.body.ageRating);
     }
     saveStore(store);
     res.json({ movie, stats: computeAdminStats(store) });
@@ -1459,14 +2134,11 @@ async function startServer() {
           ]
         : [];
 
-    const parsedGenres = genresInput
-      ? genresInput
-          .split(',')
-          .map((g) => g.trim())
-          .filter(Boolean)
-      : tmdb.genres.length > 0
-        ? tmdb.genres
-        : ['Thriller', 'Drama'];
+    const parsedGenres = normalizeGenresInput(
+      req.body?.genres || genresInput,
+      tmdb.genres.length > 0 ? tmdb.genres : ['Thriller', 'Drama']
+    );
+    const ageRating = normalizeAgeRating(req.body?.ageRating);
 
     const newSeries: SeriesItem = {
       id: `ser-${crypto.randomUUID().slice(0, 8)}`,
@@ -1475,7 +2147,8 @@ async function startServer() {
       title: resolvedTitle.toUpperCase(),
       year: resolvedYear,
       rating: tmdb.rating || 8.0,
-      maturityRating: '16+',
+      maturityRating: ageRating === 'All Ages' ? 'G' : ageRating,
+      ageRating,
       genres: parsedGenres,
       category,
       description: rawDescription || tmdb.overview || 'Full-length episodic series.',
@@ -1554,6 +2227,21 @@ async function startServer() {
 
     season.episodes.push(episode);
     season.episodes.sort((a, b) => a.episodeNumber - b.episodeNumber);
+
+    // Notify all followers of this series
+    const followers = store.follows.filter((f) => f.seriesId === target.id);
+    const notifCreatedAt = new Date().toISOString();
+    for (const flw of followers) {
+      store.notifications.unshift({
+        id: `ntf-${crypto.randomUUID().slice(0, 8)}`,
+        userId: flw.userId,
+        seriesId: target.id,
+        message: `New episode S${seasonNumber}E${episodeNumber} ("${title}") added to ${target.title}`,
+        read: false,
+        createdAt: notifCreatedAt,
+      });
+    }
+
     saveStore(store);
 
     res.status(201).json({ series: target });
@@ -1696,6 +2384,54 @@ async function startServer() {
     store.feedback = store.feedback.filter((f) => f.id !== req.params.id);
     saveStore(store);
     res.json({ feedback: store.feedback, stats: computeAdminStats(store) });
+  });
+
+  app.patch('/api/admin/reports/:id', requireAdminAuth, (req, res) => {
+    const item = store.reports.find((r) => r.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Report not found' });
+      return;
+    }
+    item.status = req.body?.status === 'fixed' ? 'fixed' : 'new';
+    saveStore(store);
+    res.json({
+      report: item,
+      reports: store.reports,
+      dashboardV2: computeAdminDashboardV2(store),
+    });
+  });
+
+  app.delete('/api/admin/reports/:id', requireAdminAuth, (req, res) => {
+    store.reports = store.reports.filter((r) => r.id !== req.params.id);
+    saveStore(store);
+    res.json({
+      reports: store.reports,
+      dashboardV2: computeAdminDashboardV2(store),
+    });
+  });
+
+  app.patch('/api/admin/messages/:id', requireAdminAuth, (req, res) => {
+    const item = store.contactMessages.find((m) => m.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+    item.read = req.body?.read !== false;
+    saveStore(store);
+    res.json({
+      messageItem: item,
+      messages: store.contactMessages,
+      dashboardV2: computeAdminDashboardV2(store),
+    });
+  });
+
+  app.delete('/api/admin/messages/:id', requireAdminAuth, (req, res) => {
+    store.contactMessages = store.contactMessages.filter((m) => m.id !== req.params.id);
+    saveStore(store);
+    res.json({
+      messages: store.contactMessages,
+      dashboardV2: computeAdminDashboardV2(store),
+    });
   });
 
   // Protected: Manage Local Business Ads

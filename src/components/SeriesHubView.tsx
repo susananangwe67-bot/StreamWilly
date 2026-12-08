@@ -27,6 +27,7 @@ interface SeriesHubViewProps {
   onRemoveProgress: (item: WatchProgressItem) => void;
   onRequestMovie: (title?: string) => void;
   onBrowseTrendingTmdb: () => void;
+  onSecretLogoTap?: () => void;
 }
 
 const CATEGORIES: CategoryKey[] = [
@@ -54,6 +55,7 @@ export const SeriesHubView: React.FC<SeriesHubViewProps> = ({
   onRemoveProgress,
   onRequestMovie,
   onBrowseTrendingTmdb,
+  onSecretLogoTap,
 }) => {
   const effectiveSeries = [
     ...series,
@@ -129,12 +131,10 @@ export const SeriesHubView: React.FC<SeriesHubViewProps> = ({
               title={ser.title}
               posterUrl={ser.posterUrl}
               year={ser.year}
-              durationOrSeasons={`${ser.seasons.length} Seasons`}
+              durationOrSeasons={`${ser.seasons.length} Season${ser.seasons.length === 1 ? '' : 's'}`}
               rating={ser.rating}
-              badgeText={`S${ser.seasons.length}`}
-              isTmdbTrending={ser.isTmdbTrending}
+              genre={ser.genres[0] || ser.category}
               onClick={() => onSelectSeries(ser)}
-              onQuickPlay={() => onSelectSeries(ser)}
             />
           ))}
         </div>
@@ -146,11 +146,16 @@ export const SeriesHubView: React.FC<SeriesHubViewProps> = ({
     <div className="w-full max-w-7xl mx-auto px-4 pt-3 pb-24 space-y-5">
       {/* Header */}
       <header className="flex items-center justify-between gap-3 h-12">
-        <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onSecretLogoTap}
+          aria-label="StreamWilly"
+          className="flex items-center gap-2 select-none text-left focus:outline-none"
+        >
           <span className="font-display text-2xl font-extrabold tracking-tight text-white">
             Stream<span className="text-[#E50914]">Willy</span>
           </span>
-        </div>
+        </button>
         <div className="flex items-center gap-1">
           <button
             type="button"

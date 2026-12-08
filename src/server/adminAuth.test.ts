@@ -2,32 +2,38 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ADMIN_SESSION_TTL_MS,
-  canSetupInitialPassword,
-  hashAdminPassword,
+  isAdminPasswordConfigured,
   issueAdminToken,
   verifyAdminPasswordInput,
   verifyAdminToken,
 } from './adminAuth';
 
-test('canSetupInitialPassword is true only when neither envPassword nor storedHash is set', () => {
-  assert.equal(canSetupInitialPassword(undefined, ''), true);
-  assert.equal(canSetupInitialPassword('', ''), true);
-  assert.equal(canSetupInitialPassword(undefined, 'EnvSecret'), false);
-  assert.equal(canSetupInitialPassword(hashAdminPassword('Secret123'), ''), false);
+test('isAdminPasswordConfigured returns true only when ADMIN_PASSWORD env var is non-empty', () => {
+  assert.equal(isAdminPasswordConfigured(undefined), false);
+  assert.equal(isAdminPasswordConfigured(''), false);
+  assert.equal(isAdminPasswordConfigured('   '), false);
+  assert.equal(isAdminPasswordConfigured('ConfiguredSecret99'), true);
 });
 
-test('password-only auth honors env override when present and rejects when unset', () => {
+test('admin login strictly verifies against envPassword and rejects when ADMIN_PASSWORD is missing', () => {
   assert.equal(
     verifyAdminPasswordInput({
-      input: 'CustomPass99',
-      envPassword: 'CustomPass99',
+      input: 'CustomEnvPass99',
+      envPassword: 'CustomEnvPass99',
     }),
     true
   );
   assert.equal(
     verifyAdminPasswordInput({
+      input: 'customenvpass99',
+      envPassword: 'CustomEnvPass99',
+    }),
+    false
+  );
+  assert.equal(
+    verifyAdminPasswordInput({
       input: 'WrongPass',
-      envPassword: 'CustomPass99',
+      envPassword: 'CustomEnvPass99',
     }),
     false
   );
@@ -38,31 +44,10 @@ test('password-only auth honors env override when present and rejects when unset
     }),
     false
   );
-});
-
-test('envPassword takes precedence when set, otherwise falls back to scrypt storedHash', () => {
-  const hash = hashAdminPassword('Nairobi2026!');
   assert.equal(
     verifyAdminPasswordInput({
-      input: 'EnvOverride2026!',
-      storedHash: hash,
-      envPassword: 'EnvOverride2026!',
-    }),
-    true
-  );
-  assert.equal(
-    verifyAdminPasswordInput({
-      input: 'Nairobi2026!',
-      storedHash: hash,
-      envPassword: '',
-    }),
-    true
-  );
-  assert.equal(
-    verifyAdminPasswordInput({
-      input: 'WrongPass',
-      storedHash: hash,
-      envPassword: '',
+      input: '',
+      envPassword: 'CustomEnvPass99',
     }),
     false
   );
@@ -87,27 +72,3 @@ test('admin session token remains valid across restarts using persisted sessionS
   assert.equal(verifyAdminToken(`${token}x`, persistedSecret, issuedAt + 1000), false);
   assert.equal(verifyAdminToken(token, 'b'.repeat(64), issuedAt + 1000), false);
 });
-
-test('strictly accepts exact case-sensitive Wilson hash and rejects wilson and WILSON', () => {
-  const configuredHash =
-    'scrypt:594c4c6c265b7410db50e4f75ae2744c:55f7a5cd925ef9da2c1922226457ec2ce33338e807f1af05407b68f8ddc9afe8';
-
-  assert.equal(canSetupInitialPassword(configuredHash, ''), false);
-  assert.equal(
-    verifyAdminPasswordInput({ input: 'Wilson', storedHash: configuredHash, envPassword: '' }),
-    true
-  );
-  assert.equal(
-    verifyAdminPasswordInput({ input: 'wilson', storedHash: configuredHash, envPassword: '' }),
-    false
-  );
-  assert.equal(
-    verifyAdminPasswordInput({ input: 'WILSON', storedHash: configuredHash, envPassword: '' }),
-    false
-  );
-  assert.equal(
-    verifyAdminPasswordInput({ input: '', storedHash: configuredHash, envPassword: '' }),
-    false
-  );
-});
-

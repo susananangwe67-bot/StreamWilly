@@ -27,6 +27,7 @@ interface MoviesHubViewProps {
   onRemoveProgress: (item: WatchProgressItem) => void;
   onRequestMovie: (title?: string) => void;
   onBrowseTrendingTmdb: () => void;
+  onSecretLogoTap?: () => void;
 }
 
 const CATEGORIES: CategoryKey[] = [
@@ -54,6 +55,7 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
   onRemoveProgress,
   onRequestMovie,
   onBrowseTrendingTmdb,
+  onSecretLogoTap,
 }) => {
   const effectiveMovies = [
     ...movies,
@@ -139,10 +141,8 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
               year={movie.year}
               durationOrSeasons={movie.durationLabel}
               rating={movie.rating}
-              badgeText={movie.trending && !movie.isTmdbTrending ? 'TRENDING' : undefined}
-              isTmdbTrending={movie.isTmdbTrending}
+              genre={movie.genres[0] || movie.category}
               onClick={() => onSelectMovieDetails(movie)}
-              onQuickPlay={() => onPlayMovie(movie)}
             />
           ))}
         </div>
@@ -201,10 +201,15 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
 
       {/* Branding Title */}
       <div className="flex items-center justify-between">
-        <span className="font-display text-2xl font-extrabold tracking-tight text-white">
+        <button
+          type="button"
+          onClick={onSecretLogoTap}
+          aria-label="StreamWilly"
+          className="font-display text-2xl font-extrabold tracking-tight text-white select-none text-left focus:outline-none"
+        >
           Stream<span className="text-[#E50914]">Willy</span>{' '}
           <span className="text-sm font-semibold text-neutral-400 ml-1">Movies</span>
-        </span>
+        </button>
       </div>
 
       {visibleMovies.length === 0 ? (

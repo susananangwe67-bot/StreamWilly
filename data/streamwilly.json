@@ -1,6 +1,5 @@
 {
   "adminSessionSecret": "1da350c95a6166b77587dcf31e4e0c59c13bd6d71eaa3fdac7f11ae4c3da90e4",
-  "adminPasswordHash": "scrypt:594c4c6c265b7410db50e4f75ae2744c:55f7a5cd925ef9da2c1922226457ec2ce33338e807f1af05407b68f8ddc9afe8",
   "movies": [],
   "series": [
     {
@@ -76,7 +75,7 @@
           ]
         }
       ],
-      "views": 120001,
+      "views": 120003,
       "cast": []
     }
   ],
@@ -241,6 +240,14 @@
       "updatedAt": 1796633245466
     }
   ],
+  "users": [],
+  "myList": [],
+  "downloadHistory": [],
+  "follows": [],
+  "notifications": [],
+  "userSettings": {},
+  "reports": [],
+  "contactMessages": [],
   "stats": {
     "totalUsers": 56392,
     "baseViews": 4200000

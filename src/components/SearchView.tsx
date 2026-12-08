@@ -352,9 +352,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     year={movie.year}
                     durationOrSeasons={movie.durationLabel}
                     rating={movie.rating}
+                    genre={movie.genres[0] || movie.category}
                     onClick={() => onSelectMovieDetails(movie)}
-                    onQuickPlay={() => onPlayMovie(movie)}
-                    className="w-full"
+                    className="!w-full"
                   />
                 ))}
               </div>
@@ -373,12 +373,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     title={ser.title}
                     posterUrl={ser.posterUrl}
                     year={ser.year}
-                    durationOrSeasons={`${ser.seasons.length} Seasons`}
+                    durationOrSeasons={`${ser.seasons.length} Season${ser.seasons.length === 1 ? '' : 's'}`}
                     rating={ser.rating}
-                    badgeText={`S${ser.seasons.length}`}
-                    isTmdbTrending={ser.isTmdbTrending}
+                    genre={ser.genres[0] || ser.category}
                     onClick={() => onSelectSeries(ser)}
-                    className="w-full"
+                    className="!w-full"
                   />
                 ))}
               </div>
@@ -399,10 +398,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     year={movie.year}
                     durationOrSeasons={movie.durationLabel}
                     rating={movie.rating}
-                    isTmdbTrending={movie.isTmdbTrending}
+                    genre={movie.genres[0] || movie.category}
                     onClick={() => onSelectMovieDetails(movie)}
-                    onQuickPlay={() => onPlayMovie(movie)}
-                    className="w-full"
+                    className="!w-full"
                   />
                 ))}
               </div>

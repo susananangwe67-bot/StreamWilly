@@ -1,18 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   Clapperboard,
+  Download,
   Eye,
   EyeOff,
   FileArchive,
   Film,
+  Flag,
   Image as ImageIcon,
   Inbox,
   KeyRound,
   Layers,
   Lock,
   LogOut,
+  Mail,
   Megaphone,
   MessageSquare,
   Plus,
@@ -20,24 +24,40 @@ import {
   ShieldAlert,
   Trash2,
   Upload,
+  Users,
   Video,
   Youtube,
 } from 'lucide-react';
 import { uploadToCloudinary } from '../utils/cloudinary';
-import type {
-  AdConfig,
-  AdminStats,
-  AdminTrailer,
-  CategoryKey,
-  ChannelRecord,
-  FeedbackEntry,
-  LocalAd,
-  MovieItem,
-  MovieRequestEntry,
-  SeriesItem,
+import {
+  STREAMWILLY_GENRES,
+  type AdConfig,
+  type AdminDashboardV2,
+  type AdminStats,
+  type AdminTrailer,
+  type AgeRating,
+  type CategoryKey,
+  type ChannelRecord,
+  type ContactMessageItem,
+  type FeedbackEntry,
+  type LocalAd,
+  type MovieItem,
+  type MovieRequestEntry,
+  type ReportItem,
+  type SeriesItem,
 } from '../types/streamwilly';
 
-type AdminTab = 'dashboard' | 'movies' | 'series' | 'trailers' | 'requests' | 'ads';
+type AdminTab =
+  | 'dashboard'
+  | 'movies'
+  | 'series'
+  | 'trailers'
+  | 'requests'
+  | 'reports'
+  | 'messages'
+  | 'ads';
+
+const AGE_RATINGS: AgeRating[] = ['All Ages', 'PG', '13+', '18+'];
 
 interface AdminViewProps {
   onExitAdmin: () => void;
@@ -57,87 +77,40 @@ function formatCompactViews(views: number): string {
   return String(views);
 }
 
-const STORAGE_ADMIN_SESSION = 'streamwilly_admin_session_v2';
-
-function readStoredAdminToken(): string | null {
-  try {
-    const lsVal = localStorage.getItem(STORAGE_ADMIN_SESSION);
-    if (lsVal && lsVal.includes('.')) return lsVal;
-  } catch {
-    // ignore
-  }
-  try {
-    const ssVal = sessionStorage.getItem(STORAGE_ADMIN_SESSION);
-    if (ssVal && ssVal.includes('.')) {
-      try {
-        localStorage.setItem(STORAGE_ADMIN_SESSION, ssVal);
-      } catch {
-        // ignore
-      }
-      return ssVal;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function writeStoredAdminToken(token: string | null): void {
-  try {
-    if (token) {
-      localStorage.setItem(STORAGE_ADMIN_SESSION, token);
-    } else {
-      localStorage.removeItem(STORAGE_ADMIN_SESSION);
-    }
-  } catch {
-    // ignore
-  }
-  try {
-    if (token) {
-      sessionStorage.setItem(STORAGE_ADMIN_SESSION, token);
-    } else {
-      sessionStorage.removeItem(STORAGE_ADMIN_SESSION);
-    }
-  } catch {
-    // ignore
-  }
-}
-
 export const AdminView: React.FC<AdminViewProps> = ({
   onExitAdmin,
   onCatalogMutated,
 }) => {
-  // Server-verified HMAC session persisted in localStorage + HttpOnly cookie
+  // Server-verified HMAC session held in React memory + HttpOnly cookie (never localStorage)
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [sessionToken, setSessionToken] = useState<string | null>(() =>
-    readStoredAdminToken()
-  );
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
 
   const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
   const [adminPasswordConfigured, setAdminPasswordConfigured] = useState(true);
-  const [showSetupForm, setShowSetupForm] = useState(false);
+  const [missingEnvError, setMissingEnvError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
+  const [lockCountdownSec, setLockCountdownSec] = useState(0);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [stats, setStats] = useState<AdminStats | null>(null);
+  const [dashboardV2, setDashboardV2] = useState<AdminDashboardV2 | null>(null);
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [trailers, setTrailers] = useState<AdminTrailer[]>([]);
   const [requests, setRequests] = useState<MovieRequestEntry[]>([]);
   const [feedback, setFeedback] = useState<FeedbackEntry[]>([]);
+  const [reports, setReports] = useState<ReportItem[]>([]);
+  const [messages, setMessages] = useState<ContactMessageItem[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
   const [localAds, setLocalAds] = useState<LocalAd[]>([]);
   const [adConfig, setAdConfig] = useState<AdConfig | null>(null);
   const [ytConfigured, setYtConfigured] = useState(false);
   const [tmdbConfigured, setTmdbConfigured] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
-  const [newAdminPassword, setNewAdminPassword] = useState('');
-  const [savingPassword, setSavingPassword] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -165,6 +138,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [movieUploadError, setMovieUploadError] = useState<string | null>(null);
   const [movieCategory, setMovieCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
+  const [movieGenres, setMovieGenres] = useState<string[]>(['Action']);
+  const [movieAgeRating, setMovieAgeRating] = useState<AgeRating>('13+');
   const [addingMovie, setAddingMovie] = useState(false);
 
   // Hybrid Create Series (Option 1: Upload Ep1 OR Option 2: YouTube Link / TMDB ID)
@@ -177,6 +152,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [seriesUploadName, setSeriesUploadName] = useState('');
   const [seriesCategory, setSeriesCategory] =
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
+  const [seriesGenres, setSeriesGenres] = useState<string[]>(['Drama']);
+  const [seriesAgeRating, setSeriesAgeRating] = useState<AgeRating>('13+');
   const [addingSeries, setAddingSeries] = useState(false);
 
   // Add Episode to Existing Series (Upload OR YouTube)
@@ -218,8 +195,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     (json = false): HeadersInit => {
       const headers: Record<string, string> = {};
       if (json) headers['Content-Type'] = 'application/json';
-      const activeToken = sessionToken || readStoredAdminToken();
-      if (activeToken) headers.Authorization = `Bearer ${activeToken}`;
+      if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
       return headers;
     },
     [sessionToken]
@@ -262,7 +238,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' }).catch(
       () => {}
     );
-    writeStoredAdminToken(null);
     setSessionToken(null);
     setAuthenticated(false);
     setPasswordInput('');
@@ -274,8 +249,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       credentials: 'include',
       headers: buildAuthHeaders(false),
     });
-    if (resp.status === 401) {
-      writeStoredAdminToken(null);
+    if (resp.status === 401 || resp.status === 503) {
       setAuthenticated(false);
       setSessionToken(null);
       return;
@@ -283,11 +257,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
     if (!resp.ok) return;
     const data = await resp.json();
     setStats(data.stats);
+    setDashboardV2(data.dashboardV2 || null);
     setMovies(data.movies || []);
     setSeries(data.series || []);
     setTrailers(data.trailers || []);
     setRequests(data.requests || []);
     setFeedback(data.feedback || []);
+    setReports(data.reports || []);
+    setMessages(data.messages || []);
     setChannels(data.channels || []);
     setLocalAds(data.localAds || []);
     setAdConfig(data.adConfig || null);
@@ -313,19 +290,39 @@ export const AdminView: React.FC<AdminViewProps> = ({
         return (await r.json()) as {
           authenticated?: boolean;
           adminPasswordConfigured?: boolean;
-          needsPasswordSetup?: boolean;
+          locked?: boolean;
+          lockedUntil?: number | null;
+          remainingSeconds?: number;
+          error?: string | null;
         };
       })
       .then((d) => {
         if (!active || !d) return;
-        const setupNeeded = Boolean(d.needsPasswordSetup);
-        setAdminPasswordConfigured(d.adminPasswordConfigured !== false);
-        setNeedsPasswordSetup(setupNeeded);
-        setShowSetupForm(setupNeeded);
-        if (d.authenticated) {
+        const configured = d.adminPasswordConfigured === true;
+        setAdminPasswordConfigured(configured);
+        setMissingEnvError(
+          configured
+            ? null
+            : d.error ||
+                'Admin password is missing. Please configure ADMIN_PASSWORD in Vercel Environment Variables.'
+        );
+        if (d.locked) {
+          const until =
+            typeof d.lockedUntil === 'number' && d.lockedUntil > Date.now()
+              ? d.lockedUntil
+              : Date.now() + (d.remainingSeconds || 300) * 1000;
+          setLockedUntil(until);
+          setLockCountdownSec(
+            Math.max(1, Math.ceil((until - Date.now()) / 1000))
+          );
+          setAuthError('Access Denied');
+        } else {
+          setLockedUntil(null);
+          setLockCountdownSec(0);
+        }
+        if (d.authenticated && configured) {
           setAuthenticated(true);
         } else {
-          writeStoredAdminToken(null);
           setSessionToken(null);
         }
       })
@@ -339,6 +336,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
   }, [buildAuthHeaders]);
 
   useEffect(() => {
+    if (!lockedUntil) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((lockedUntil - Date.now()) / 1000));
+      setLockCountdownSec(remaining);
+      if (remaining <= 0) {
+        setLockedUntil(null);
+        setAuthError(null);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockedUntil]);
+
+  useEffect(() => {
     if (authenticated) {
       void loadOverview();
     }
@@ -346,7 +358,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockedUntil && lockedUntil > Date.now()) {
+      setAuthError('Access Denied');
+      return;
+    }
     setAuthError(null);
+    if (!adminPasswordConfigured) {
+      setAuthError(
+        missingEnvError ||
+          'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.'
+      );
+      return;
+    }
     setAuthSubmitting(true);
     try {
       const resp = await fetch('/api/admin/login', {
@@ -357,96 +380,53 @@ export const AdminView: React.FC<AdminViewProps> = ({
           password: passwordInput,
         }),
       });
-      const data = (await resp.json()) as { token?: string; error?: string };
+      const data = (await resp.json()) as {
+        token?: string;
+        error?: string;
+        locked?: boolean;
+        lockedUntil?: number | null;
+        remainingSeconds?: number;
+        remainingAttempts?: number;
+      };
       if (!resp.ok || !data.token) {
-        setAuthError(data.error || 'Wrong Password');
-      } else {
-        writeStoredAdminToken(data.token);
-        setSessionToken(data.token);
-        setPasswordInput('');
-        setAuthenticated(true);
-      }
-    } catch {
-      setAuthError('Wrong Password');
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
-  const handleSetupPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    const clean = passwordInput.trim();
-    const confirm = confirmPasswordInput.trim();
-    if (clean.length < 4) {
-      setAuthError('Password must be at least 4 characters.');
-      return;
-    }
-    if (clean !== confirm) {
-      setAuthError('Passwords do not match.');
-      return;
-    }
-    setAuthSubmitting(true);
-    try {
-      const resp = await fetch('/api/admin/setup-password', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          password: clean,
-          confirmPassword: confirm,
-        }),
-      });
-      const data = (await resp.json()) as { token?: string; error?: string };
-      if (!resp.ok || !data.token) {
-        setAuthError(data.error || 'Could not save new password.');
-        if (resp.status === 403) {
-          setNeedsPasswordSetup(false);
-          setShowSetupForm(false);
+        if (resp.status === 503) {
+          setAdminPasswordConfigured(false);
+          setMissingEnvError(
+            data.error ||
+              'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.'
+          );
+        }
+        if (resp.status === 429 || data.locked) {
+          const until =
+            typeof data.lockedUntil === 'number' && data.lockedUntil > Date.now()
+              ? data.lockedUntil
+              : Date.now() + (data.remainingSeconds || 300) * 1000;
+          setLockedUntil(until);
+          setLockCountdownSec(
+            Math.max(1, Math.ceil((until - Date.now()) / 1000))
+          );
+          setPasswordInput('');
+          setAuthError('Access Denied');
+        } else if (typeof data.remainingAttempts === 'number') {
+          setAuthError(
+            `${data.error || 'Wrong Password'} (${data.remainingAttempts} attempt${
+              data.remainingAttempts === 1 ? '' : 's'
+            } remaining)`
+          );
+        } else {
+          setAuthError(data.error || 'Wrong Password');
         }
       } else {
-        writeStoredAdminToken(data.token);
+        setLockedUntil(null);
+        setLockCountdownSec(0);
         setSessionToken(data.token);
         setPasswordInput('');
-        setConfirmPasswordInput('');
-        setNeedsPasswordSetup(false);
-        setShowSetupForm(false);
         setAuthenticated(true);
-        flashSuccess('New Admin password saved! Your login will stay remembered.');
       }
     } catch {
-      setAuthError('Network error saving password.');
+      setAuthError('Unable to reach server to verify Admin Password.');
     } finally {
       setAuthSubmitting(false);
-    }
-  };
-
-  const handleChangeAdminPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newAdminPassword.trim();
-    if (clean.length < 4) {
-      flashError('New password must be at least 4 characters.');
-      return;
-    }
-    setSavingPassword(true);
-    try {
-      const resp = await fetch('/api/admin/change-password', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(true),
-        body: JSON.stringify({ newPassword: clean }),
-      });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
-      if (!resp.ok) {
-        flashError(data.error || 'Could not update password.');
-        return;
-      }
-      setNewAdminPassword('');
-      flashSuccess('Admin password updated and saved permanently.');
-    } catch {
-      flashError('Network error updating password.');
-    } finally {
-      setSavingPassword(false);
     }
   };
 
@@ -648,6 +628,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
             posterUrl: finalPosterUrl || undefined,
             poster_url: finalPosterUrl || undefined,
             category: movieCategory,
+            genres: movieGenres,
+            ageRating: movieAgeRating,
             frontPage: true,
           }),
         });
@@ -704,6 +686,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
           youtubeUrl: movieYtUrl,
           tmdbId: movieTmdbId,
           category: movieCategory,
+          genres: movieGenres,
+          ageRating: movieAgeRating,
           frontPage: true,
         }),
       });
@@ -745,6 +729,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
           youtubeUrl: seriesYtUrl,
           tmdbId: seriesTmdbId,
           category: seriesCategory,
+          genres: seriesGenres,
+          ageRating: seriesAgeRating,
         }),
       });
       const data = await resp.json();
@@ -941,6 +927,63 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleReportStatus = async (
+    report: ReportItem,
+    status: 'new' | 'fixed'
+  ) => {
+    const resp = await fetch(`/api/admin/reports/${encodeURIComponent(report.id)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({ status }),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setReports(data.reports || []);
+      flashSuccess(`Report marked ${status}.`);
+    }
+  };
+
+  const handleDeleteReport = async (id: string) => {
+    const resp = await fetch(`/api/admin/reports/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setReports(data.reports || []);
+      flashSuccess('Report deleted.');
+    }
+  };
+
+  const handleMessageRead = async (msg: ContactMessageItem, read: boolean) => {
+    const resp = await fetch(`/api/admin/messages/${encodeURIComponent(msg.id)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({ read }),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setMessages(data.messages || []);
+      flashSuccess(read ? 'Message marked as read.' : 'Message marked unread.');
+    }
+  };
+
+  const handleDeleteMessage = async (id: string) => {
+    const resp = await fetch(`/api/admin/messages/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      setMessages(data.messages || []);
+      flashSuccess('Message deleted.');
+    }
+  };
+
   const handleLocalAdFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1087,30 +1130,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <div className="space-y-1">
             <h1 className="font-display text-xl font-bold text-white flex items-center gap-2">
               <Lock className="w-5 h-5 text-[#E50914]" />
-              <span>{showSetupForm ? 'Set New Admin Password' : 'Admin Sign In'}</span>
+              <span>Admin Sign In</span>
             </h1>
             <p className="text-xs text-neutral-400">
-              {showSetupForm
-                ? 'Choose your Admin Password below (4+ characters) or configure ADMIN_PASSWORD in Secrets.'
-                : 'Enter the Admin Password to unlock Movies, Series, Trailers, Requests, and Feedback.'}
+              Enter the Admin Password configured in your server environment to unlock Movies, Series, Trailers, Requests, Reports, and Messages.
             </p>
             {!adminPasswordConfigured && (
-              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
-                Tip: ADMIN_PASSWORD is not set in Secrets yet. Set ADMIN_PASSWORD in Secrets or create one below.
+              <p
+                role="alert"
+                data-testid="admin-missing-env-error"
+                className="text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/35 rounded-xl px-3 py-2.5 mt-2"
+              >
+                {missingEnvError ||
+                  'Admin password is missing. Configure ADMIN_PASSWORD in Vercel Environment Variables (or Secrets) before signing in.'}
               </p>
             )}
           </div>
 
-          <form
-            onSubmit={showSetupForm ? handleSetupPasswordSubmit : handleAuthSubmit}
-            className="space-y-3"
-          >
+          <form onSubmit={handleAuthSubmit} className="space-y-3">
             <div>
               <label
                 htmlFor="admin-password"
                 className="block text-[11px] font-semibold text-neutral-300 mb-1"
               >
-                {showSetupForm ? 'New Admin Password' : 'Admin Password'}
+                Admin Password
               </label>
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1118,15 +1161,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   id="admin-password"
                   type={showPassword ? 'text' : 'password'}
                   required
-                  minLength={showSetupForm ? 4 : 1}
+                  minLength={1}
+                  disabled={Boolean(lockedUntil && lockCountdownSec > 0)}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   autoComplete="current-password"
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder={showSetupForm ? 'Type your new password (min 4 chars)' : 'Enter Admin Password'}
-                  className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
+                  placeholder="Enter Admin Password"
+                  className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none disabled:opacity-50 text-sm text-white"
                 />
                 <button
                   type="button"
@@ -1139,66 +1183,46 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
             </div>
 
-            {showSetupForm && (
-              <div>
-                <label
-                  htmlFor="admin-password-confirm"
-                  className="block text-[11px] font-semibold text-neutral-300 mb-1"
-                >
-                  Confirm New Password
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="admin-password-confirm"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={4}
-                    value={confirmPasswordInput}
-                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                    placeholder="Repeat your new password"
-                    className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
-                  />
-                </div>
-              </div>
-            )}
-
-            {authError && (
-              <p
+            {lockedUntil && lockCountdownSec > 0 ? (
+              <div
                 role="alert"
-                className="text-xs font-semibold text-red-500 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2"
+                data-testid="admin-lockout-error"
+                className="text-xs font-semibold text-red-400 bg-red-500/15 border border-red-500/40 rounded-xl px-3.5 py-3 space-y-1"
               >
-                {authError}
-              </p>
+                <p className="text-sm font-bold text-red-300">Access Denied</p>
+                <p className="text-red-300/90 tabular-nums">
+                  Too many wrong attempts. Locked for{' '}
+                  {Math.floor(lockCountdownSec / 60)}m{' '}
+                  {String(lockCountdownSec % 60).padStart(2, '0')}s.
+                </p>
+              </div>
+            ) : (
+              authError && (
+                <p
+                  role="alert"
+                  className="text-xs font-semibold text-red-500 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2"
+                >
+                  {authError}
+                </p>
+              )
             )}
 
             <button
               type="submit"
-              disabled={authSubmitting}
+              disabled={
+                authSubmitting ||
+                !adminPasswordConfigured ||
+                Boolean(lockedUntil && lockCountdownSec > 0)
+              }
               className="w-full min-h-[46px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold transition-colors"
             >
-              {authSubmitting
-                ? 'Saving...'
-                : showSetupForm
-                ? 'Save Password & Unlock'
-                : 'Unlock Admin Panel'}
+              {lockedUntil && lockCountdownSec > 0
+                ? 'Access Denied'
+                : authSubmitting
+                  ? 'Verifying...'
+                  : 'Unlock Admin Panel'}
             </button>
           </form>
-
-          {needsPasswordSetup && (
-            <button
-              type="button"
-              onClick={() => {
-                setAuthError(null);
-                setShowSetupForm((v) => !v);
-              }}
-              className="w-full text-center text-xs font-medium text-neutral-400 hover:text-white py-1"
-            >
-              {showSetupForm
-                ? 'Already have an Admin Password? Sign In'
-                : 'Need to set a new Admin Password? Create it here'}
-            </button>
-          )}
 
           <button
             type="button"
@@ -1216,9 +1240,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const openInboxCount =
     requests.filter((r) => r.status === 'pending').length +
     feedback.filter((f) => f.status === 'open').length;
+  const newReportsCount = reports.filter((r) => r.status === 'new').length;
+  const unreadMessagesCount = messages.filter((m) => !m.read).length;
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] pb-24">
+    <div className="min-h-screen bg-[#0A0A0A] pb-28 md:pb-24">
       <div className="w-full max-w-5xl mx-auto px-4 pt-4 space-y-5">
         {/* Top Header */}
         <header className="rounded-2xl bg-[#141414] border border-white/10 px-4 py-3 flex items-center justify-between gap-2">
@@ -1259,7 +1285,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs sm:text-sm font-medium text-neutral-300 truncate">
-            Admin Dashboard <span className="text-[#ff6b72]">· Catalog, Trailers &amp; Requests</span>
+            Admin Dashboard <span className="text-[#ff6b72]">· V2 Analytics, Catalog &amp; Moderation</span>
           </p>
           {adConfig && (
             <button
@@ -1327,6 +1353,182 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     {openInboxCount} awaiting review
                   </p>
                 </button>
+              </div>
+            )}
+
+            {/* Admin V2 Live Overview Metrics + 7-Day Downloads Chart */}
+            {dashboardV2 && (
+              <div
+                data-testid="admin-v2-dashboard"
+                className="space-y-4"
+              >
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
+                    <div className="flex items-center justify-between text-neutral-400 text-xs">
+                      <span>Total Users</span>
+                      <Users className="w-4 h-4 text-[#E50914]" />
+                    </div>
+                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
+                      {dashboardV2.totalUsers}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
+                    <div className="flex items-center justify-between text-neutral-400 text-xs">
+                      <span>Total Episodes</span>
+                      <Clapperboard className="w-4 h-4 text-[#E50914]" />
+                    </div>
+                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
+                      {dashboardV2.totalEpisodes}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
+                    <div className="flex items-center justify-between text-neutral-400 text-xs">
+                      <span>Total Downloads</span>
+                      <Download className="w-4 h-4 text-[#E50914]" />
+                    </div>
+                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
+                      {dashboardV2.totalDownloads}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reports')}
+                    className="rounded-2xl bg-[#141414] hover:bg-[#1a1a1d] border border-white/10 p-3.5 space-y-1 text-left"
+                  >
+                    <div className="flex items-center justify-between text-neutral-400 text-xs">
+                      <span>Reports / Inbox</span>
+                      <Flag className="w-4 h-4 text-[#E50914]" />
+                    </div>
+                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
+                      {dashboardV2.newReportsCount + dashboardV2.unreadMessagesCount}
+                    </p>
+                  </button>
+                </div>
+
+                {/* Downloads Last 7 Days CSS Bar Chart */}
+                <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-[#E50914]" />
+                      <span>Downloads Last 7 Days</span>
+                    </h3>
+                    <span className="text-xs text-neutral-400 tabular-nums">
+                      {dashboardV2.totalDownloads} total
+                    </span>
+                  </div>
+                  {(() => {
+                    const maxVal = Math.max(
+                      1,
+                      ...dashboardV2.downloadsLast7Days.map((d) => d.count)
+                    );
+                    return (
+                      <div className="grid grid-cols-7 gap-2 items-end h-28 pt-2">
+                        {dashboardV2.downloadsLast7Days.map((day) => {
+                          const heightPct = Math.max(
+                            8,
+                            Math.round((day.count / maxVal) * 100)
+                          );
+                          return (
+                            <div
+                              key={day.date}
+                              className="flex flex-col items-center justify-end gap-1.5 h-full"
+                            >
+                              <span className="text-[10px] font-bold text-neutral-300 tabular-nums">
+                                {day.count}
+                              </span>
+                              <div className="w-full max-w-[34px] flex-1 flex items-end">
+                                <div
+                                  className="w-full rounded-t-md bg-[#E50914] transition-all"
+                                  style={{ height: `${heightPct}%` }}
+                                />
+                              </div>
+                              <span className="text-[10px] text-neutral-500">
+                                {day.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Recent Reports & Recent Signups */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold text-white">
+                        Recent Reports (5)
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('reports')}
+                        className="text-xs font-bold text-[#E50914] hover:underline"
+                      >
+                        Manage →
+                      </button>
+                    </div>
+                    {dashboardV2.recentReports.length === 0 ? (
+                      <p className="text-xs text-neutral-500">No reports yet.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dashboardV2.recentReports.map((rep) => (
+                          <div
+                            key={rep.id}
+                            className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-white truncate">{rep.title}</p>
+                              <p className="text-[11px] text-neutral-400 truncate">
+                                {rep.reason}
+                              </p>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                                rep.status === 'fixed'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-[#E50914]/20 text-[#ff6b72]'
+                              }`}
+                            >
+                              {rep.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-2.5">
+                    <h3 className="font-display text-sm font-bold text-white">
+                      Recent Signups (5)
+                    </h3>
+                    {dashboardV2.recentSignups.length === 0 ? (
+                      <p className="text-xs text-neutral-500">No registered users yet.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dashboardV2.recentSignups.map((u) => (
+                          <div
+                            key={u.id}
+                            className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-white truncate">{u.name}</p>
+                              <p className="text-[11px] text-neutral-400 truncate">
+                                {u.email}
+                              </p>
+                            </div>
+                            <span className="text-[10px] font-bold text-emerald-400 shrink-0">
+                              {u.isVerified ? 'Verified' : 'Pending'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1658,6 +1860,58 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </>
                 )}
 
+                {/* Genre Pills & Age Rating */}
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <span className="block text-[11px] text-neutral-400">Genres</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {STREAMWILLY_GENRES.map((g) => {
+                        const selected = movieGenres.includes(g);
+                        return (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() =>
+                              setMovieGenres((prev) =>
+                                prev.includes(g)
+                                  ? prev.filter((item) => item !== g)
+                                  : [...prev, g]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                              selected
+                                ? 'bg-[#E50914] border-[#E50914] text-white'
+                                : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                            }`}
+                          >
+                            {g}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="movie-age-rating"
+                      className="block text-[11px] text-neutral-400"
+                    >
+                      Age Rating
+                    </label>
+                    <select
+                      id="movie-age-rating"
+                      value={movieAgeRating}
+                      onChange={(e) => setMovieAgeRating(e.target.value as AgeRating)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                    >
+                      {AGE_RATINGS.map((rating) => (
+                        <option key={rating} value={rating}>
+                          {rating}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 {movieUploadError && (
                   <div
                     role="alert"
@@ -1852,6 +2106,58 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     />
                   </>
                 )}
+
+                {/* Series Genre Pills & Age Rating */}
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <span className="block text-[11px] text-neutral-400">Genres</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {STREAMWILLY_GENRES.map((g) => {
+                        const selected = seriesGenres.includes(g);
+                        return (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() =>
+                              setSeriesGenres((prev) =>
+                                prev.includes(g)
+                                  ? prev.filter((item) => item !== g)
+                                  : [...prev, g]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                              selected
+                                ? 'bg-[#E50914] border-[#E50914] text-white'
+                                : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
+                            }`}
+                          >
+                            {g}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="series-age-rating"
+                      className="block text-[11px] text-neutral-400"
+                    >
+                      Age Rating
+                    </label>
+                    <select
+                      id="series-age-rating"
+                      value={seriesAgeRating}
+                      onChange={(e) => setSeriesAgeRating(e.target.value as AgeRating)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                    >
+                      {AGE_RATINGS.map((rating) => (
+                        <option key={rating} value={rating}>
+                          {rating}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
 
                 <button
                   type="submit"
@@ -2327,6 +2633,136 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         )}
 
+        {activeTab === 'reports' && (
+          <section
+            data-testid="admin-reports-tab"
+            className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+          >
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <Flag className="w-4 h-4 text-[#E50914]" />
+              <span>Viewer Issue Reports ({reports.length})</span>
+            </h2>
+            {reports.length === 0 ? (
+              <p className="text-xs text-neutral-400">No reports submitted yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {reports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-display text-sm font-bold text-white">
+                          {rep.title}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
+                          {rep.reason}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            rep.status === 'fixed'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-[#E50914]/20 text-[#ff6b72]'
+                          }`}
+                        >
+                          {rep.status}
+                        </span>
+                      </div>
+                      {rep.message && (
+                        <p className="text-xs text-neutral-300">{rep.message}</p>
+                      )}
+                      <p className="text-[11px] text-neutral-500">
+                        {rep.contentType.toUpperCase()} · {new Date(rep.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleReportStatus(
+                            rep,
+                            rep.status === 'fixed' ? 'new' : 'fixed'
+                          )
+                        }
+                        className="min-h-[36px] px-3 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-semibold"
+                      >
+                        {rep.status === 'fixed' ? 'Reopen' : 'Mark as Fixed'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteReport(rep.id)}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {activeTab === 'messages' && (
+          <section
+            data-testid="admin-messages-tab"
+            className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+          >
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <Mail className="w-4 h-4 text-[#E50914]" />
+              <span>Contact Us Messages ({messages.length})</span>
+            </h2>
+            {messages.length === 0 ? (
+              <p className="text-xs text-neutral-400">No contact messages yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="min-w-0">
+                        <span className="text-sm font-bold text-white">{msg.name}</span>
+                        <span className="text-xs text-neutral-400 ml-2">{msg.email}</span>
+                        <span
+                          className={`ml-2 px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            msg.read
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {msg.read ? 'Read' : 'Unread'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleMessageRead(msg, !msg.read)}
+                          className="min-h-[34px] px-3 rounded-lg bg-emerald-600/20 text-emerald-300 text-xs font-semibold"
+                        >
+                          {msg.read ? 'Mark Unread' : 'Mark as Read'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMessage(msg.id)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs sm:text-sm text-neutral-200 leading-relaxed">
+                      {msg.message}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
         {activeTab === 'ads' && (
           <div className="space-y-5">
             {adConfig && (
@@ -2500,36 +2936,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
               )}
             </section>
 
-            {/* Admin Security: Password-Only Login Management */}
-            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+            {/* Admin Security: Environment Variable Auth */}
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-2">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[#E50914]" />
                 <h2 className="font-display text-base font-bold text-white">
-                  Admin Password (Password-Only Login)
+                  Admin Password (Environment Variable)
                 </h2>
               </div>
-              <p className="text-xs text-neutral-400">
-                No Secret Key is required anymore. Your login stays remembered across reloads and restarts until you click LOGOUT.
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Admin authentication reads <code className="text-white">ADMIN_PASSWORD</code> strictly from server environment variables (Vercel / Secrets). No password is stored in code or GitHub.
               </p>
-              <form onSubmit={handleChangeAdminPassword} className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="password"
-                  minLength={4}
-                  maxLength={100}
-                  value={newAdminPassword}
-                  onChange={(e) => setNewAdminPassword(e.target.value)}
-                  placeholder="Set new Admin Password (min 4 chars)"
-                  aria-label="New Admin Password"
-                  className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={savingPassword}
-                  className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
-                >
-                  {savingPassword ? 'Saving...' : 'Update Password'}
-                </button>
-              </form>
             </section>
 
             {/* Code Export & API Status */}
@@ -2557,37 +2974,40 @@ export const AdminView: React.FC<AdminViewProps> = ({
         )}
       </div>
 
-      {/* Admin Bottom Navigation (6 tabs) */}
+      {/* Admin Bottom Navigation (8 responsive tabs) */}
       <nav
         aria-label="Admin navigation"
         className="fixed bottom-0 inset-x-0 z-40 bg-[#0F0F10]/95 backdrop-blur-md border-t border-white/10"
       >
-        <div className="max-w-5xl mx-auto grid grid-cols-6 h-16">
+        <div className="max-w-5xl mx-auto grid grid-cols-4 md:grid-cols-8 py-1.5 md:py-0 md:h-16">
           {(
             [
-              { key: 'dashboard', label: 'Dashboard', icon: Layers },
-              { key: 'movies', label: 'Movies', icon: Film },
-              { key: 'series', label: 'Series', icon: Clapperboard },
-              { key: 'trailers', label: 'Trailers', icon: Video },
-              { key: 'requests', label: 'Requests', icon: Inbox },
-              { key: 'ads', label: 'Ads', icon: Megaphone },
+              { key: 'dashboard', label: 'Dashboard', icon: Layers, badge: 0 },
+              { key: 'movies', label: 'Movies', icon: Film, badge: 0 },
+              { key: 'series', label: 'Series', icon: Clapperboard, badge: 0 },
+              { key: 'trailers', label: 'Trailers', icon: Video, badge: 0 },
+              { key: 'requests', label: 'Requests', icon: Inbox, badge: openInboxCount },
+              { key: 'reports', label: 'Reports', icon: Flag, badge: newReportsCount },
+              { key: 'messages', label: 'Messages', icon: Mail, badge: unreadMessagesCount },
+              { key: 'ads', label: 'Ads', icon: Megaphone, badge: 0 },
             ] as const
-          ).map(({ key, label, icon: Icon }) => {
+          ).map(({ key, label, icon: Icon, badge }) => {
             const active = activeTab === key;
             return (
               <button
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
-                className={`relative flex flex-col items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium transition-colors ${
+                data-testid={`admin-tab-${key}`}
+                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 md:gap-1 text-[10px] sm:text-[11px] font-medium transition-colors ${
                   active ? 'text-[#E50914]' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span>{label}</span>
-                {key === 'requests' && openInboxCount > 0 && (
-                  <span className="absolute top-1.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
-                    {openInboxCount}
+                <Icon className="w-4 h-4 md:w-5 md:h-5" />
+                <span className="whitespace-nowrap">{label}</span>
+                {badge > 0 && (
+                  <span className="absolute top-1 right-2.5 md:right-3 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {badge}
                   </span>
                 )}
               </button>

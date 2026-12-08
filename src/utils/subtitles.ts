@@ -46,7 +46,8 @@ export function isValidSubtitleLanguage(val: unknown): val is SubtitleLanguage {
 
 export function loadSubtitlePreference(
   titleKey: string,
-  storage?: Pick<Storage, 'getItem'> | null
+  storage?: Pick<Storage, 'getItem'> | null,
+  fallbackLang: SubtitleLanguage = 'Off'
 ): SubtitleLanguage {
   const store =
     storage !== undefined
@@ -54,12 +55,12 @@ export function loadSubtitlePreference(
       : typeof window !== 'undefined'
         ? window.localStorage
         : null;
-  if (!store) return 'Off';
+  if (!store) return fallbackLang;
   try {
     const saved = store.getItem(`${STORAGE_PREFIX}${sanitizeKey(titleKey)}`);
-    return isValidSubtitleLanguage(saved) ? saved : 'Off';
+    return isValidSubtitleLanguage(saved) ? saved : fallbackLang;
   } catch {
-    return 'Off';
+    return fallbackLang;
   }
 }
 

@@ -3,14 +3,23 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AdConfig,
+  AdminDashboardV2,
   AdminStats,
   AdminTrailer,
   ChannelRecord,
+  ContactMessageItem,
+  DailyDownloadCount,
+  DownloadHistoryItem,
   FeedbackEntry,
   LocalAd,
   MovieItem,
   MovieRequestEntry,
+  MyListItem,
+  NotificationItem,
+  ReportItem,
+  SeriesFollowItem,
   SeriesItem,
+  StreamWillySettings,
   SubscriptionRecord,
   TitleComment,
   TitleLikeRecord,
@@ -18,10 +27,10 @@ import type {
   WatchProgressItem,
 } from '../types/streamwilly';
 import { DEFAULT_AD_CONFIG } from '../utils/adsEngine';
+import { toPublicUser, type StoredUserAccount } from './userAuth';
 
 export interface PersistentStore {
   adminSessionSecret?: string;
-  adminPasswordHash?: string;
   movies: MovieItem[];
   series: SeriesItem[];
   trailers: AdminTrailer[];
@@ -35,6 +44,14 @@ export interface PersistentStore {
   requests: MovieRequestEntry[];
   profiles: ViewerProfile[];
   watchProgress: WatchProgressItem[];
+  users: StoredUserAccount[];
+  myList: MyListItem[];
+  downloadHistory: DownloadHistoryItem[];
+  follows: SeriesFollowItem[];
+  notifications: NotificationItem[];
+  userSettings: Record<string, StreamWillySettings>;
+  reports: ReportItem[];
+  contactMessages: ContactMessageItem[];
   stats: {
     baseSubscribers: number;
     baseViews: number;
@@ -43,8 +60,6 @@ export interface PersistentStore {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'streamwilly.json');
-const DEFAULT_ADMIN_PASSWORD_HASH =
-  'scrypt:594c4c6c265b7410db50e4f75ae2744c:55f7a5cd925ef9da2c1922226457ec2ce33338e807f1af05407b68f8ddc9afe8';
 
 const IMG_HERO = '/src/assets/images/hero_black_ops_1796499196128.jpg';
 const IMG_NIGHTBOUND = '/src/assets/images/series_nightbound_1796499196494.jpg';
@@ -57,7 +72,6 @@ function createSeedStore(): PersistentStore {
 
   const movies: MovieItem[] = [];
 
-
   const series: SeriesItem[] = [
     {
       id: 'ser-nightbound',
@@ -65,7 +79,8 @@ function createSeedStore(): PersistentStore {
       year: 2024,
       rating: 8.5,
       maturityRating: '16+',
-      genres: ['Thriller', 'Supernatural'],
+      ageRating: '13+',
+      genres: ['Thriller', 'Action'],
       category: 'Hollywood Action',
       description:
         'After an unexplained atmospheric blackout cuts off coastal cities, a survival unit decodes radio transmissions revealing what hunts in the storm.',
@@ -143,7 +158,8 @@ function createSeedStore(): PersistentStore {
       year: 2025,
       rating: 8.3,
       maturityRating: '16+',
-      genres: ['Action', 'Crime'],
+      ageRating: '13+',
+      genres: ['Action', 'Drama'],
       category: 'Kenyan Movies',
       description:
         'An elite cross-border response squad pursues cyber-smuggling syndicates across East Africa.',
@@ -218,6 +234,7 @@ function createSeedStore(): PersistentStore {
       userId: 'seed-viewer-2',
       authorName: 'Amina M.',
       text: 'Season 1 Episode 2 had me hooked. Waiting for more Kenyan & Thriller drops!',
+      rating: 5,
       createdAt: minAgo(12),
     },
   ];
@@ -256,8 +273,15 @@ function createSeedStore(): PersistentStore {
     requests: [],
     profiles: [],
     watchProgress: [],
+    users: [],
+    myList: [],
+    downloadHistory: [],
+    follows: [],
+    notifications: [],
+    userSettings: {},
+    reports: [],
+    contactMessages: [],
     adminSessionSecret: crypto.randomBytes(32).toString('hex'),
-    adminPasswordHash: DEFAULT_ADMIN_PASSWORD_HASH,
     stats: {
       baseSubscribers: 1240,
       baseViews: 4200000,
@@ -284,10 +308,6 @@ export function loadStore(): PersistentStore {
         : crypto.randomBytes(32).toString('hex');
     const loaded: PersistentStore = {
       adminSessionSecret: resolvedSecret,
-      adminPasswordHash:
-        typeof parsed.adminPasswordHash === 'string' && parsed.adminPasswordHash.startsWith('scrypt:')
-          ? parsed.adminPasswordHash
-          : DEFAULT_ADMIN_PASSWORD_HASH,
       movies: Array.isArray(parsed.movies) ? parsed.movies : [],
       series:
         Array.isArray(parsed.series) && parsed.series.length > 0
@@ -311,9 +331,20 @@ export function loadStore(): PersistentStore {
       requests: Array.isArray(parsed.requests) ? parsed.requests : [],
       profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
       watchProgress: Array.isArray(parsed.watchProgress) ? parsed.watchProgress : [],
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      myList: Array.isArray(parsed.myList) ? parsed.myList : [],
+      downloadHistory: Array.isArray(parsed.downloadHistory) ? parsed.downloadHistory : [],
+      follows: Array.isArray(parsed.follows) ? parsed.follows : [],
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      userSettings:
+        parsed.userSettings && typeof parsed.userSettings === 'object'
+          ? parsed.userSettings
+          : {},
+      reports: Array.isArray(parsed.reports) ? parsed.reports : [],
+      contactMessages: Array.isArray(parsed.contactMessages) ? parsed.contactMessages : [],
       stats: parsed.stats || seeded.stats,
     };
-    if (!parsed.adminSessionSecret || !parsed.adminPasswordHash) {
+    if (!parsed.adminSessionSecret) {
       fs.writeFileSync(STORE_PATH, JSON.stringify(loaded, null, 2), 'utf8');
     }
     return loaded;
@@ -344,5 +375,59 @@ export function computeAdminStats(store: PersistentStore): AdminStats {
     subscribersCount: store.stats.baseSubscribers + store.subscriptions.length,
     weeklyMoviesDelta: 24,
     weeklyViewsDelta: 312000,
+  };
+}
+
+export function computeAdminDashboardV2(
+  store: PersistentStore,
+  nowMs = Date.now()
+): AdminDashboardV2 {
+  const totalEpisodes = store.series.reduce(
+    (sum, s) =>
+      sum + s.seasons.reduce((epSum, sn) => epSum + sn.episodes.length, 0),
+    0
+  );
+
+  const dayCounts = new Map<string, number>();
+  for (const dl of store.downloadHistory) {
+    const d = dl.downloadedAt?.slice(0, 10);
+    if (d) {
+      dayCounts.set(d, (dayCounts.get(d) || 0) + 1);
+    }
+  }
+
+  const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const downloadsLast7Days: DailyDownloadCount[] = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const dt = new Date(nowMs - offset * 86_400_000);
+    const isoDate = dt.toISOString().slice(0, 10);
+    const label = weekdayNames[dt.getUTCDay()];
+    downloadsLast7Days.push({
+      date: isoDate,
+      label,
+      count: dayCounts.get(isoDate) || 0,
+    });
+  }
+
+  const recentReports = [...store.reports]
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .slice(0, 5);
+
+  const recentSignups = [...store.users]
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .slice(0, 5)
+    .map(toPublicUser);
+
+  return {
+    totalUsers: store.users.length,
+    totalMovies: store.movies.length,
+    totalSeries: store.series.length,
+    totalEpisodes,
+    totalDownloads: store.downloadHistory.length,
+    newReportsCount: store.reports.filter((r) => r.status === 'new').length,
+    unreadMessagesCount: store.contactMessages.filter((m) => !m.read).length,
+    recentReports,
+    recentSignups,
+    downloadsLast7Days,
   };
 }

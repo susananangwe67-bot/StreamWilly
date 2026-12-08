@@ -1,7 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Film, Flame, Home, Send, Tv, User, X } from 'lucide-react';
+import {
+  ReportModal,
+  ShareSheetModal,
+  type ReportTarget,
+  type ShareTarget,
+} from './components/ActionModals';
 import { InterstitialAdModal } from './components/AdMobWidgets';
 import { AdminView } from './components/AdminView';
+import { AuthPages, type AuthModeView } from './components/AuthPages';
+import {
+  MovieDownloadModal,
+  MyDownloadsView,
+  SeriesDownloadModal,
+} from './components/DownloadUi';
 import { FunZoneView } from './components/FunZoneView';
 import { HomeView } from './components/HomeView';
 import { MovieDetailsView } from './components/MovieDetailsView';
@@ -15,18 +27,40 @@ import { SeriesHubView } from './components/SeriesHubView';
 import { SeriesView } from './components/SeriesView';
 import { SettingsView } from './components/SettingsView';
 import { SoonView } from './components/SoonView';
+import {
+  ContactPageView,
+  DownloadHistoryPageView,
+  HelpCenterView,
+  LegalPageView,
+  MyListPageView,
+} from './components/SupportPages';
+import { WelcomeOverlay } from './components/WelcomeOverlay';
 import type {
   AdConfig,
   AdminTrailer,
   CategoryKey,
   ContinueWatchingEntry,
+  DownloadHistoryItem,
+  HomeFilterKey,
   LocalAd,
   MovieItem,
+  MyListItem,
+  NotificationItem,
+  SeriesFollowItem,
   SeriesItem,
+  StreamWillySettings,
+  UserAccountPublic,
   ViewerProfile,
   WatchProgressItem,
 } from './types/streamwilly';
 import { DEFAULT_AD_CONFIG, shouldShowInterstitial } from './utils/adsEngine';
+import { listOfflineDownloads } from './utils/download';
+import {
+  WELCOME_STORAGE_KEY,
+  loadLocalSettings,
+  saveLocalSettings,
+} from './utils/settings';
+import { recordSecretAdminTap } from './utils/secretAdminTrigger';
 
 type PrimaryTab = 'home' | 'movies' | 'series' | 'funzone' | 'profile';
 type ScreenMode =
@@ -40,9 +74,17 @@ type ScreenMode =
       trailerYoutubeId?: string;
     }
   | { kind: 'series'; seriesId: string; episodeId?: string }
+  | { kind: 'watchSlug'; slugId: string }
   | { kind: 'search' }
   | { kind: 'soon' }
   | { kind: 'settings' }
+  | { kind: 'myDownloads' }
+  | { kind: 'downloadHistory' }
+  | { kind: 'myList' }
+  | { kind: 'help' }
+  | { kind: 'contact' }
+  | { kind: 'legal'; mode: 'terms' | 'privacy' }
+  | { kind: 'auth'; mode: AuthModeView; email?: string }
   | { kind: 'admin' };
 
 export interface TrailerEngagementSummary {
@@ -59,6 +101,7 @@ const STORAGE_VIEWER_ID = 'streamwilly_viewer_id_v1';
 const STORAGE_VIEWER_NAME = 'streamwilly_viewer_name_v1';
 const STORAGE_VIEWER_PROFILE = 'streamwilly_viewer_profile_v1';
 const STORAGE_REQUESTED_TRAILERS = 'streamwilly_requested_trailers_v1';
+const STORAGE_GUEST_BANNER_DISMISSED = 'streamwilly_guest_banner_dismissed_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -81,12 +124,89 @@ function getOrCreateBrowserViewerId(): string {
   }
 }
 
+function parseUrlToScreen(pathname: string): ScreenMode {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/admin-secret-2026') return { kind: 'admin' };
+  if (clean === '/my-downloads') return { kind: 'myDownloads' };
+  if (clean === '/downloads-history') return { kind: 'downloadHistory' };
+  if (clean === '/my-list') return { kind: 'myList' };
+  if (clean === '/settings') return { kind: 'settings' };
+  if (clean === '/help') return { kind: 'help' };
+  if (clean === '/contact') return { kind: 'contact' };
+  if (clean === '/terms') return { kind: 'legal', mode: 'terms' };
+  if (clean === '/privacy') return { kind: 'legal', mode: 'privacy' };
+  if (clean === '/signup') return { kind: 'auth', mode: 'signup' };
+  if (clean === '/login') return { kind: 'auth', mode: 'login' };
+  if (clean === '/verify') return { kind: 'auth', mode: 'verify' };
+  if (clean === '/forgot-password') return { kind: 'auth', mode: 'forgot' };
+  if (clean === '/reset-password') return { kind: 'auth', mode: 'reset' };
+  if (clean.startsWith('/watch/')) {
+    const slugId = decodeURIComponent(clean.slice('/watch/'.length));
+    if (slugId) return { kind: 'watchSlug', slugId };
+  }
+  return { kind: 'tab', tab: 'home' };
+}
+
+function screenToUrl(next: ScreenMode): string {
+  switch (next.kind) {
+    case 'admin':
+      return '/admin-secret-2026';
+    case 'myDownloads':
+      return '/my-downloads';
+    case 'downloadHistory':
+      return '/downloads-history';
+    case 'myList':
+      return '/my-list';
+    case 'settings':
+      return '/settings';
+    case 'help':
+      return '/help';
+    case 'contact':
+      return '/contact';
+    case 'legal':
+      return next.mode === 'terms' ? '/terms' : '/privacy';
+    case 'auth':
+      if (next.mode === 'signup') return '/signup';
+      if (next.mode === 'login') return '/login';
+      if (next.mode === 'verify') return '/verify';
+      if (next.mode === 'forgot') return '/forgot-password';
+      return '/reset-password';
+    case 'movieDetails':
+    case 'movie':
+      return `/watch/${encodeURIComponent(next.movieId)}`;
+    case 'series':
+      return `/watch/${encodeURIComponent(next.seriesId)}`;
+    case 'watchSlug':
+      return `/watch/${encodeURIComponent(next.slugId)}`;
+    default:
+      return '/';
+  }
+}
+
+function hasSeenWelcomeOverlay(): boolean {
+  try {
+    return localStorage.getItem(WELCOME_STORAGE_KEY) === 'true';
+  } catch {
+    return true;
+  }
+}
+
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>(() => {
-    if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
-      return { kind: 'admin' };
+    if (typeof window !== 'undefined') {
+      return parseUrlToScreen(window.location.pathname);
     }
     return { kind: 'tab', tab: 'home' };
+  });
+
+  const [showWelcome, setShowWelcome] = useState<boolean>(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname.replace(/\/+$/, '') === '/admin-secret-2026'
+    ) {
+      return false;
+    }
+    return !hasSeenWelcomeOverlay();
   });
 
   const [movies, setMovies] = useState<MovieItem[]>([]);
@@ -103,6 +223,28 @@ export default function App() {
   const [subscribedToChannel, setSubscribedToChannel] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  // Account Auth State (Token stored strictly in React memory + HttpOnly cookie)
+  const [user, setUser] = useState<UserAccountPublic | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [settings, setSettings] = useState<StreamWillySettings>(() =>
+    loadLocalSettings()
+  );
+  const [myList, setMyList] = useState<MyListItem[]>([]);
+  const [follows, setFollows] = useState<SeriesFollowItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [downloadHistory, setDownloadHistory] = useState<DownloadHistoryItem[]>(
+    []
+  );
+  const [offlineDownloadsCount, setOfflineDownloadsCount] = useState(0);
+  const [guestBannerDismissed, setGuestBannerDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_GUEST_BANNER_DISMISSED) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  // Guest Viewer Profile State (non-account display fallback)
   const [browserViewerId] = useState<string>(() => getOrCreateBrowserViewerId());
   const [viewerProfile, setViewerProfile] = useState<ViewerProfile | null>(() =>
     readJsonStorage<ViewerProfile | null>(STORAGE_VIEWER_PROFILE, null)
@@ -115,11 +257,14 @@ export default function App() {
     }
   });
 
-  const viewerId = viewerProfile?.id || browserViewerId;
+  const viewerId = user?.id || viewerProfile?.id || browserViewerId;
   const viewerName =
-    viewerProfile?.displayName || customViewerName || 'StreamWilly Viewer';
+    user?.name ||
+    viewerProfile?.displayName ||
+    customViewerName ||
+    'StreamWilly Viewer';
 
-  const [selectedCategory, setSelectedCategory] = useState<CategoryKey>('All');
+  const [selectedFilter, setSelectedFilter] = useState<HomeFilterKey>('All');
   const [watchLaterIds, setWatchLaterIds] = useState<string[]>(() =>
     readJsonStorage(STORAGE_WATCH_LATER, [])
   );
@@ -137,15 +282,22 @@ export default function App() {
     readJsonStorage(STORAGE_REQUESTED_TRAILERS, [])
   );
 
+  // Global V2 Modals
+  const [downloadMovieTarget, setDownloadMovieTarget] =
+    useState<MovieItem | null>(null);
+  const [downloadSeriesTarget, setDownloadSeriesTarget] =
+    useState<SeriesItem | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+
   // Quick Request Modal when triggered without title string
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [requestDraftTitle, setRequestDraftTitle] = useState('');
-  const [requestDraftType, setRequestDraftType] = useState<'movie' | 'series'>('movie');
+  const [requestDraftType, setRequestDraftType] = useState<'movie' | 'series'>(
+    'movie'
+  );
   const [requestSubmitting, setRequestSubmitting] = useState(false);
 
-  // Settings preferences
-  const [videoQuality, setVideoQuality] = useState('Auto (Recommended)');
-  const [language, setLanguage] = useState('English');
   const [toast, setToast] = useState<string | null>(null);
   const [isLandscapePlayer, setIsLandscapePlayer] = useState(false);
 
@@ -181,6 +333,247 @@ export default function App() {
     [series, tmdbTrendingSeries]
   );
 
+  const myListIds = useMemo(() => {
+    if (!user) return [];
+    return myList.map((item) => item.contentId);
+  }, [user, myList]);
+
+  const followSeriesIds = useMemo(
+    () => follows.map((f) => f.seriesId),
+    [follows]
+  );
+
+  const hubCategory: CategoryKey =
+    selectedFilter === 'Hollywood Action' ||
+    selectedFilter === 'Nollywood' ||
+    selectedFilter === 'Bollywood' ||
+    selectedFilter === 'Kenyan Movies'
+      ? selectedFilter
+      : 'All';
+
+  const refreshAccountCollections = useCallback(
+    async (token: string | null) => {
+      if (!token) return;
+      const headers: HeadersInit = { Authorization: `Bearer ${token}` };
+      const [listResp, folResp, notifResp, histResp] = await Promise.all([
+        fetch('/api/my-list', { credentials: 'include', headers }),
+        fetch('/api/follows', { credentials: 'include', headers }),
+        fetch('/api/notifications', { credentials: 'include', headers }),
+        fetch('/api/download-history', { credentials: 'include', headers }),
+      ]);
+      if (listResp.ok) {
+        const d = await listResp.json();
+        setMyList(d.items || []);
+      }
+      if (folResp.ok) {
+        const d = await folResp.json();
+        setFollows(d.items || []);
+      }
+      if (notifResp.ok) {
+        const d = await notifResp.json();
+        setNotifications(d.items || []);
+      }
+      if (histResp.ok) {
+        const d = await histResp.json();
+        setDownloadHistory(d.items || []);
+      }
+    },
+    []
+  );
+
+  const refreshOfflineCount = useCallback(async () => {
+    const rows = await listOfflineDownloads();
+    setOfflineDownloadsCount(rows.length);
+  }, []);
+
+  // Bootstrap Email Account Session via cookie on initial mount
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then(async (r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d || !d.user) return;
+        setUser(d.user);
+        setAuthToken(d.token || null);
+        if (d.settings) {
+          setSettings(d.settings);
+          saveLocalSettings(d.settings);
+        }
+        void refreshAccountCollections(d.token || null);
+      })
+      .catch(() => {});
+
+    void refreshOfflineCount();
+    return () => {
+      active = false;
+    };
+  }, [refreshAccountCollections, refreshOfflineCount]);
+
+  const handleUpdateSettings = useCallback(
+    (next: StreamWillySettings) => {
+      setSettings(next);
+      saveLocalSettings(next);
+      if (user && authToken) {
+        fetch('/api/user-settings', {
+          method: 'PUT',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(next),
+        }).catch(() => {});
+      }
+    },
+    [user, authToken]
+  );
+
+  const handleAuthSuccess = (payload: {
+    user: UserAccountPublic;
+    token: string;
+    settings?: StreamWillySettings | null;
+  }) => {
+    setUser(payload.user);
+    setAuthToken(payload.token);
+    if (payload.settings) {
+      setSettings(payload.settings);
+      saveLocalSettings(payload.settings);
+    }
+    void refreshAccountCollections(payload.token);
+    navigateTo({ kind: 'tab', tab: 'home' });
+  };
+
+  const handleLogoutUser = async () => {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => {});
+    setUser(null);
+    setAuthToken(null);
+    setMyList([]);
+    setFollows([]);
+    setNotifications([]);
+    setDownloadHistory([]);
+    showToast('Logged out');
+  };
+
+  const handleDeleteAccount = async (): Promise<boolean> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+    const resp = await fetch('/api/auth/account', {
+      method: 'DELETE',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({ confirmation: 'DELETE' }),
+    });
+    if (!resp.ok) {
+      showToast('Could not delete account.');
+      return false;
+    }
+    setUser(null);
+    setAuthToken(null);
+    setMyList([]);
+    setFollows([]);
+    setNotifications([]);
+    setDownloadHistory([]);
+    showToast('Account deleted.');
+    navigateTo({ kind: 'tab', tab: 'home' });
+    return true;
+  };
+
+  const handleToggleMyList = async (
+    contentId: string,
+    contentType: 'movie' | 'series' = 'movie'
+  ) => {
+    if (!user || !authToken) {
+      showToast('Create account to save');
+      return;
+    }
+    try {
+      const resp = await fetch('/api/my-list/toggle', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ contentId, contentType }),
+      });
+      if (!resp.ok) {
+        showToast('Could not update My List');
+        return;
+      }
+      const data = await resp.json();
+      setMyList(data.items || []);
+      showToast(data.saved ? 'Added to My List' : 'Removed from My List');
+    } catch {
+      showToast('Network error updating My List');
+    }
+  };
+
+  const handleToggleFollowSeries = async (seriesId: string) => {
+    if (!user || !authToken) {
+      showToast('Create account to follow series');
+      return;
+    }
+    try {
+      const resp = await fetch('/api/follows/toggle', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ seriesId }),
+      });
+      if (!resp.ok) {
+        showToast('Could not update follow');
+        return;
+      }
+      const data = await resp.json();
+      setFollows(data.items || []);
+      showToast(
+        data.following
+          ? 'Following! You will be notified of new episodes.'
+          : 'Unfollowed series'
+      );
+    } catch {
+      showToast('Network error updating follow');
+    }
+  };
+
+  const handleMarkNotificationRead = (id: string) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+    );
+    if (authToken) {
+      fetch(`/api/notifications/${encodeURIComponent(id)}/read`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+      }).catch(() => {});
+    }
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    if (authToken) {
+      fetch('/api/notifications/read-all', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+      }).catch(() => {});
+    }
+  };
+
   const handleSignInProfile = async (params: {
     displayName: string;
     phoneNumber?: string;
@@ -209,7 +602,7 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
-    showToast(`Signed in as ${saved.displayName}`);
+    showToast(`Saved display name: ${saved.displayName}`);
   };
 
   const handleUpdateViewerName = (name: string) => {
@@ -264,7 +657,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    showToast('Signed out');
+    showToast('Cleared guest display profile');
   };
 
   const fetchCatalog = useCallback(async () => {
@@ -309,29 +702,52 @@ export default function App() {
     void fetchCatalog();
   }, [fetchCatalog]);
 
-  // Sync URL with /admin route
+  // Sync URL with SPA routes + browser back/forward
   useEffect(() => {
     const onPopState = () => {
-      if (window.location.pathname === '/admin') {
-        setScreen({ kind: 'admin' });
-      } else {
-        setScreen({ kind: 'tab', tab: 'home' });
-      }
+      setScreen(parseUrlToScreen(window.location.pathname));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigateTo = (next: ScreenMode) => {
-    if (next.kind === 'admin' && window.location.pathname !== '/admin') {
-      window.history.pushState({}, '', '/admin');
-    } else if (next.kind !== 'admin' && window.location.pathname === '/admin') {
-      window.history.pushState({}, '', '/');
+  // Resolve /watch/:slugId once catalog loads
+  useEffect(() => {
+    if (screen.kind !== 'watchSlug' || loading) return;
+    const foundSeries = allSeries.find((s) => s.id === screen.slugId);
+    if (foundSeries) {
+      setScreen({ kind: 'series', seriesId: foundSeries.id });
+      return;
+    }
+    const foundMovie = allMovies.find((m) => m.id === screen.slugId);
+    if (foundMovie) {
+      setScreen({ kind: 'movieDetails', movieId: foundMovie.id });
+      return;
+    }
+    setScreen({ kind: 'tab', tab: 'home' });
+  }, [screen, loading, allMovies, allSeries]);
+
+  const navigateTo = useCallback((next: ScreenMode) => {
+    const nextUrl = screenToUrl(next);
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname !== nextUrl
+    ) {
+      window.history.pushState({}, '', nextUrl);
     }
     setIsLandscapePlayer(false);
     setScreen(next);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  };
+  }, []);
+
+  const secretLogoTapsRef = useRef<number[]>([]);
+  const handleSecretLogoTap = useCallback(() => {
+    const res = recordSecretAdminTap(secretLogoTapsRef.current, Date.now());
+    secretLogoTapsRef.current = res.nextTimestamps;
+    if (res.triggered) {
+      navigateTo({ kind: 'admin' });
+    }
+  }, [navigateTo]);
 
   const openMovieWithAdGate = (
     movie: MovieItem,
@@ -345,13 +761,15 @@ export default function App() {
     }
 
     const now = Date.now();
-    const shouldFire = shouldShowInterstitial({
-      adsEnabled: adConfig.adsEnabled,
-      trigger: fromHome ? 'home_to_player' : 'after_movie',
-      moviesWatchedCount,
-      lastInterstitialAt,
-      now,
-    });
+    const shouldFire =
+      !settings.blockAds &&
+      shouldShowInterstitial({
+        adsEnabled: adConfig.adsEnabled,
+        trigger: fromHome ? 'home_to_player' : 'after_movie',
+        moviesWatchedCount,
+        lastInterstitialAt,
+        now,
+      });
 
     const proceed = () => {
       navigateTo({
@@ -392,6 +810,7 @@ export default function App() {
   };
 
   const handleMovieEnded = () => {
+    if (settings.blockAds) return;
     const nextCount = moviesWatchedCount + 1;
     setMoviesWatchedCount(nextCount);
     const now = Date.now();
@@ -421,28 +840,25 @@ export default function App() {
       } catch {
         // ignore
       }
-      showToast(exists ? 'Removed from My List' : 'Added to My List');
+      showToast(exists ? 'Removed from Watch Later' : 'Added to Watch Later');
       return next;
     });
   };
 
-  const upsertWatchProgress = useCallback(
-    (entry: WatchProgressItem) => {
-      setWatchProgress((prev) => {
-        const next = [entry, ...prev.filter((w) => w.id !== entry.id)].slice(
-          0,
-          20
-        );
-        try {
-          localStorage.setItem(STORAGE_WATCH_PROGRESS, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
-    },
-    []
-  );
+  const upsertWatchProgress = useCallback((entry: WatchProgressItem) => {
+    setWatchProgress((prev) => {
+      const next = [entry, ...prev.filter((w) => w.id !== entry.id)].slice(
+        0,
+        20
+      );
+      try {
+        localStorage.setItem(STORAGE_WATCH_PROGRESS, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const handleSaveMovieProgress = useCallback(
     (movie: MovieItem, positionSeconds: number, durationSeconds: number) => {
@@ -488,7 +904,8 @@ export default function App() {
         itemId: entry.seriesId,
         title: matchingSeries?.title || entry.episodeTitle,
         posterUrl: matchingSeries?.posterUrl || '',
-        backdropUrl: matchingSeries?.backdropUrl || matchingSeries?.posterUrl || '',
+        backdropUrl:
+          matchingSeries?.backdropUrl || matchingSeries?.posterUrl || '',
         seasonNumber: entry.seasonNumber,
         episodeId: entry.episodeId,
         episodeNumber: entry.episodeNumber,
@@ -509,7 +926,9 @@ export default function App() {
 
   const handleRemoveProgress = (item: WatchProgressItem) => {
     setWatchProgress((prev) => {
-      const next = prev.filter((w) => w.id !== item.id && w.itemId !== item.itemId);
+      const next = prev.filter(
+        (w) => w.id !== item.id && w.itemId !== item.itemId
+      );
       try {
         localStorage.setItem(STORAGE_WATCH_PROGRESS, JSON.stringify(next));
       } catch {
@@ -578,7 +997,9 @@ export default function App() {
       return;
     }
     setRequestDraftTitle('');
-    setRequestDraftType(screen.kind === 'tab' && screen.tab === 'series' ? 'series' : 'movie');
+    setRequestDraftType(
+      screen.kind === 'tab' && screen.tab === 'series' ? 'series' : 'movie'
+    );
     setShowRequestModal(true);
   };
 
@@ -594,7 +1015,10 @@ export default function App() {
       const nextSeries: SeriesItem[] = data.series || [];
       setTmdbTrendingMovies(nextMovies);
       setTmdbTrendingSeries(nextSeries);
-      if (!data.configured || (nextMovies.length === 0 && nextSeries.length === 0)) {
+      if (
+        !data.configured ||
+        (nextMovies.length === 0 && nextSeries.length === 0)
+      ) {
         showToast('Add TMDB_API_KEY in Secrets to enable live TMDB Trending');
       } else {
         showToast(
@@ -645,6 +1069,11 @@ export default function App() {
     });
   };
 
+  const handleSelectGenreAndGoHome = (genre: string) => {
+    setSelectedFilter(genre as HomeFilterKey);
+    navigateTo({ kind: 'tab', tab: 'home' });
+  };
+
   if (screen.kind === 'admin') {
     return (
       <AdminView
@@ -674,7 +1103,7 @@ export default function App() {
   const activeTab: PrimaryTab | null =
     screen.kind === 'tab' ? screen.tab : null;
 
-  const hideBottomNav = isLandscapePlayer;
+  const hideBottomNav = isLandscapePlayer || screen.kind === 'auth';
 
   const relatedForActiveMovie = activeMovie
     ? allMovies.filter((m) => m.id !== activeMovie.id).slice(0, 10)
@@ -716,22 +1145,53 @@ export default function App() {
               tmdbTrendingSeries={tmdbTrendingSeries}
               localAds={localAds}
               adConfig={adConfig}
-              selectedCategory={selectedCategory}
+              settings={settings}
+              user={user}
+              notifications={notifications}
+              selectedFilter={selectedFilter}
               watchProgress={watchProgress}
-              myListIds={watchLaterIds}
-              onSelectCategory={setSelectedCategory}
+              myListIds={myListIds}
+              guestBannerDismissed={guestBannerDismissed}
+              onDismissGuestBanner={() => {
+                setGuestBannerDismissed(true);
+                try {
+                  localStorage.setItem(STORAGE_GUEST_BANNER_DISMISSED, '1');
+                } catch {
+                  // ignore
+                }
+              }}
+              onSelectFilter={setSelectedFilter}
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenSoon={() => navigateTo({ kind: 'soon' })}
+              onOpenMyList={() => navigateTo({ kind: 'myList' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
+              onOpenSettings={() => navigateTo({ kind: 'settings' })}
               onOpenFunZone={() => navigateTo({ kind: 'tab', tab: 'funzone' })}
+              onOpenLogin={() => navigateTo({ kind: 'auth', mode: 'login' })}
+              onOpenSignup={() => navigateTo({ kind: 'auth', mode: 'signup' })}
+              onLogoutUser={() => void handleLogoutUser()}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
               onSelectMovieDetails={openMovieDetails}
-              onPlayMovie={(m, startSec) => openMovieWithAdGate(m, true, startSec || 0)}
+              onPlayMovie={(m, startSec) =>
+                openMovieWithAdGate(m, true, startSec || 0)
+              }
               onSelectSeries={(s, episodeId) => openSeriesPage(s, episodeId)}
-              onToggleMyList={handleToggleWatchLater}
+              onToggleMyList={(id, type) => void handleToggleMyList(id, type)}
+              onDownloadMovie={(m) => setDownloadMovieTarget(m)}
+              onShareTitle={(target) => setShareTarget(target)}
               onResumeProgress={handleResumeProgress}
               onRemoveProgress={handleRemoveProgress}
               onRequestMovie={handleRequestMovie}
               onBrowseTrendingTmdb={handleBrowseTrendingTmdb}
+              onOpenHelp={() => navigateTo({ kind: 'help' })}
+              onOpenContact={() => navigateTo({ kind: 'contact' })}
+              onOpenTerms={() => navigateTo({ kind: 'legal', mode: 'terms' })}
+              onOpenPrivacy={() =>
+                navigateTo({ kind: 'legal', mode: 'privacy' })
+              }
+              onOpenAboutWelcome={() => setShowWelcome(true)}
+              onSecretLogoTap={handleSecretLogoTap}
             />
           )}
 
@@ -739,20 +1199,23 @@ export default function App() {
             <MoviesHubView
               movies={movies}
               tmdbTrendingMovies={tmdbTrendingMovies}
-              selectedCategory={selectedCategory}
+              selectedCategory={hubCategory}
               watchProgress={watchProgress}
-              myListIds={watchLaterIds}
-              onSelectCategory={setSelectedCategory}
+              myListIds={myListIds}
+              onSelectCategory={(cat) => setSelectedFilter(cat)}
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onOpenFunZone={() => navigateTo({ kind: 'tab', tab: 'funzone' })}
               onSelectMovieDetails={openMovieDetails}
-              onPlayMovie={(m, startSec) => openMovieWithAdGate(m, true, startSec || 0)}
-              onToggleMyList={handleToggleWatchLater}
+              onPlayMovie={(m, startSec) =>
+                openMovieWithAdGate(m, true, startSec || 0)
+              }
+              onToggleMyList={(id) => void handleToggleMyList(id, 'movie')}
               onResumeProgress={handleResumeProgress}
               onRemoveProgress={handleRemoveProgress}
               onRequestMovie={handleRequestMovie}
               onBrowseTrendingTmdb={handleBrowseTrendingTmdb}
+              onSecretLogoTap={handleSecretLogoTap}
             />
           )}
 
@@ -760,20 +1223,21 @@ export default function App() {
             <SeriesHubView
               series={series}
               tmdbTrendingSeries={tmdbTrendingSeries}
-              selectedCategory={selectedCategory}
+              selectedCategory={hubCategory}
               watchProgress={watchProgress}
-              myListIds={watchLaterIds}
-              onSelectCategory={setSelectedCategory}
+              myListIds={myListIds}
+              onSelectCategory={(cat) => setSelectedFilter(cat)}
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenSoon={() => navigateTo({ kind: 'soon' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onOpenFunZone={() => navigateTo({ kind: 'tab', tab: 'funzone' })}
               onSelectSeries={(s, episodeId) => openSeriesPage(s, episodeId)}
-              onToggleMyList={handleToggleWatchLater}
+              onToggleMyList={(id) => void handleToggleMyList(id, 'series')}
               onResumeProgress={handleResumeProgress}
               onRemoveProgress={handleRemoveProgress}
               onRequestMovie={handleRequestMovie}
               onBrowseTrendingTmdb={handleBrowseTrendingTmdb}
+              onSecretLogoTap={handleSecretLogoTap}
             />
           )}
 
@@ -792,43 +1256,128 @@ export default function App() {
 
           {screen.kind === 'tab' && screen.tab === 'profile' && (
             <ProfileView
+              user={user}
               viewerProfile={viewerProfile}
               viewerId={viewerId}
               viewerName={viewerName}
               watchLaterCount={watchLaterIds.length}
+              myListCount={myList.length}
+              offlineDownloadsCount={offlineDownloadsCount}
+              downloadHistoryCount={downloadHistory.length}
               subscribedToChannel={subscribedToChannel}
               onSignInProfile={handleSignInProfile}
               onUpdateViewerName={handleUpdateViewerName}
               onSignOutProfile={handleSignOutProfile}
+              onOpenLogin={() => navigateTo({ kind: 'auth', mode: 'login' })}
+              onOpenSignup={() => navigateTo({ kind: 'auth', mode: 'signup' })}
+              onLogoutAccount={() => void handleLogoutUser()}
+              onOpenMyList={() => navigateTo({ kind: 'myList' })}
+              onOpenMyDownloads={() => navigateTo({ kind: 'myDownloads' })}
+              onOpenDownloadHistory={() =>
+                navigateTo({ kind: 'downloadHistory' })
+              }
+              onOpenHelp={() => navigateTo({ kind: 'help' })}
               onOpenSettings={() => navigateTo({ kind: 'settings' })}
               onOpenWatchLater={() => navigateTo({ kind: 'soon' })}
-              onOpenAdmin={() => navigateTo({ kind: 'admin' })}
               onShowToast={showToast}
             />
           )}
 
           {screen.kind === 'settings' && (
             <SettingsView
-              viewerProfile={viewerProfile}
-              viewerName={viewerName}
-              videoQuality={videoQuality}
-              language={language}
+              settings={settings}
+              user={user}
+              onUpdateSettings={handleUpdateSettings}
               onBack={() => navigateTo({ kind: 'tab', tab: 'profile' })}
-              onOpenFeedback={() => navigateTo({ kind: 'tab', tab: 'profile' })}
-              onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
-              onOpenAdmin={() => navigateTo({ kind: 'admin' })}
-              onChangeVideoQuality={(q) => {
-                setVideoQuality(q);
-                showToast(`Video quality set to ${q}`);
-              }}
-              onChangeLanguage={(lang) => {
-                setLanguage(lang);
-                showToast(`Language changed to ${lang}`);
-              }}
-              onLogout={() => {
-                handleSignOutProfile();
+              onOpenMyDownloads={() => navigateTo({ kind: 'myDownloads' })}
+              onOpenHelp={() => navigateTo({ kind: 'help' })}
+              onOpenTerms={() => navigateTo({ kind: 'legal', mode: 'terms' })}
+              onOpenPrivacy={() =>
+                navigateTo({ kind: 'legal', mode: 'privacy' })
+              }
+              onOpenAboutWelcome={() => setShowWelcome(true)}
+              onOpenLogin={() => navigateTo({ kind: 'auth', mode: 'login' })}
+              onOpenSignup={() => navigateTo({ kind: 'auth', mode: 'signup' })}
+              onLogoutUser={() => void handleLogoutUser()}
+              onDeleteAccount={handleDeleteAccount}
+              onToast={showToast}
+            />
+          )}
+
+          {screen.kind === 'myDownloads' && (
+            <MyDownloadsView
+              settings={settings}
+              onBack={() => {
+                void refreshOfflineCount();
                 navigateTo({ kind: 'tab', tab: 'profile' });
               }}
+              onToast={showToast}
+            />
+          )}
+
+          {screen.kind === 'downloadHistory' && (
+            <DownloadHistoryPageView
+              user={user}
+              history={downloadHistory}
+              onBack={() => navigateTo({ kind: 'tab', tab: 'profile' })}
+              onOpenMyDownloads={() => navigateTo({ kind: 'myDownloads' })}
+              onLogin={() => navigateTo({ kind: 'auth', mode: 'login' })}
+            />
+          )}
+
+          {screen.kind === 'myList' && (
+            <MyListPageView
+              user={user}
+              myList={myList}
+              movies={allMovies}
+              series={allSeries}
+              onOpenMovie={openMovieDetails}
+              onOpenSeries={(s) => openSeriesPage(s)}
+              onToggleMyList={(id, type) => void handleToggleMyList(id, type)}
+              onLogin={() => navigateTo({ kind: 'auth', mode: 'login' })}
+              onSignup={() => navigateTo({ kind: 'auth', mode: 'signup' })}
+              onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
+            />
+          )}
+
+          {screen.kind === 'help' && (
+            <HelpCenterView
+              onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onContactSupport={() => navigateTo({ kind: 'contact' })}
+            />
+          )}
+
+          {screen.kind === 'contact' && (
+            <ContactPageView
+              user={user}
+              onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onToast={showToast}
+            />
+          )}
+
+          {screen.kind === 'legal' && (
+            <LegalPageView
+              mode={screen.mode}
+              onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
+            />
+          )}
+
+          {screen.kind === 'auth' && (
+            <AuthPages
+              mode={screen.mode}
+              initialEmail={screen.email}
+              onNavigateMode={(nextMode, email) =>
+                navigateTo({ kind: 'auth', mode: nextMode, email })
+              }
+              onNavigateTerms={() =>
+                navigateTo({ kind: 'legal', mode: 'terms' })
+              }
+              onNavigatePrivacy={() =>
+                navigateTo({ kind: 'legal', mode: 'privacy' })
+              }
+              onBackHome={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onAuthSuccess={handleAuthSuccess}
+              onToast={showToast}
             />
           )}
 
@@ -865,14 +1414,25 @@ export default function App() {
               movie={activeDetailsMovie}
               similarMovies={similarForDetailsMovie}
               adConfig={adConfig}
-              isInMyList={watchLaterIds.includes(activeDetailsMovie.id)}
+              blockAds={settings.blockAds}
+              isInMyList={myListIds.includes(activeDetailsMovie.id)}
+              myListIds={myListIds}
               viewerId={viewerId}
               viewerName={viewerName}
+              user={user}
+              authToken={authToken}
               onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
               onPlayMovie={(m) => openMovieWithAdGate(m, false)}
               onWatchTrailer={openMovieTrailer}
-              onToggleMyList={handleToggleWatchLater}
+              onDownloadMovie={(m) => setDownloadMovieTarget(m)}
+              onShareTitle={(target) => setShareTarget(target)}
+              onReportTitle={(target) => setReportTarget(target)}
+              onToggleMyList={(id) => void handleToggleMyList(id, 'movie')}
               onSelectMovieDetails={openMovieDetails}
+              onSelectGenre={handleSelectGenreAndGoHome}
+              onRequireLogin={() =>
+                navigateTo({ kind: 'auth', mode: 'login' })
+              }
               onShowToast={showToast}
             />
           )}
@@ -882,18 +1442,32 @@ export default function App() {
               movie={activeMovie}
               relatedMovies={relatedForActiveMovie}
               adConfig={adConfig}
-              isInWatchLater={watchLaterIds.includes(activeMovie.id)}
+              settings={settings}
+              isInWatchLater={myListIds.includes(activeMovie.id)}
+              myListIds={myListIds}
               initialStartSeconds={screen.startSeconds}
               initialMode={screen.playTrailer ? 'trailer' : 'movie'}
               initialTrailerYoutubeId={screen.trailerYoutubeId}
               viewerId={viewerId}
               viewerName={viewerName}
-              onBack={() => navigateTo({ kind: 'movieDetails', movieId: activeMovie.id })}
-              onToggleWatchLater={handleToggleWatchLater}
+              user={user}
+              authToken={authToken}
+              onBack={() =>
+                navigateTo({ kind: 'movieDetails', movieId: activeMovie.id })
+              }
+              onToggleWatchLater={(id) => void handleToggleMyList(id, 'movie')}
+              onDownloadMovie={(m) => setDownloadMovieTarget(m)}
+              onShareTitle={(target) => setShareTarget(target)}
+              onReportTitle={(target) => setReportTarget(target)}
               onSelectRelated={(rel) => openMovieWithAdGate(rel, false)}
+              onSelectGenre={handleSelectGenreAndGoHome}
               onMovieEnded={handleMovieEnded}
               onSaveProgress={handleSaveMovieProgress}
               onLandscapeChange={setIsLandscapePlayer}
+              onRequireLogin={() =>
+                navigateTo({ kind: 'auth', mode: 'login' })
+              }
+              onOpenSignup={() => navigateTo({ kind: 'auth', mode: 'signup' })}
               onShowToast={showToast}
             />
           )}
@@ -903,18 +1477,31 @@ export default function App() {
               series={activeSeries}
               similarSeries={similarForActiveSeries}
               adConfig={adConfig}
+              settings={settings}
               initialEpisodeId={screen.episodeId}
               continueWatching={continueWatching}
-              isInMyList={watchLaterIds.includes(activeSeries.id)}
+              isInMyList={myListIds.includes(activeSeries.id)}
+              isFollowing={followSeriesIds.includes(activeSeries.id)}
+              myListIds={myListIds}
               viewerId={viewerId}
               viewerName={viewerName}
+              user={user}
+              authToken={authToken}
               onBack={() => navigateTo({ kind: 'tab', tab: 'series' })}
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onSaveProgress={handleSaveSeriesProgress}
-              onToggleMyList={handleToggleWatchLater}
+              onToggleMyList={(id) => void handleToggleMyList(id, 'series')}
+              onToggleFollow={(id) => void handleToggleFollowSeries(id)}
+              onOpenSeriesDownload={(s) => setDownloadSeriesTarget(s)}
+              onShareTitle={(target) => setShareTarget(target)}
+              onReportTitle={(target) => setReportTarget(target)}
+              onSelectGenre={handleSelectGenreAndGoHome}
               onSelectSimilarSeries={(s) => openSeriesPage(s)}
               onLandscapeChange={setIsLandscapePlayer}
+              onRequireLogin={() =>
+                navigateTo({ kind: 'auth', mode: 'login' })
+              }
               onShowToast={showToast}
             />
           )}
@@ -923,6 +1510,70 @@ export default function App() {
 
       {/* Offline Status Indicator */}
       <OfflineIndicator />
+
+      {/* First-Time Welcome Overlay */}
+      {showWelcome && (
+        <WelcomeOverlay
+          onClose={() => setShowWelcome(false)}
+          onSignup={() => {
+            setShowWelcome(false);
+            navigateTo({ kind: 'auth', mode: 'signup' });
+          }}
+          onLogin={() => {
+            setShowWelcome(false);
+            navigateTo({ kind: 'auth', mode: 'login' });
+          }}
+        />
+      )}
+
+      {/* Single Movie In-App / Device Download Modal */}
+      <MovieDownloadModal
+        movie={downloadMovieTarget}
+        settings={settings}
+        authToken={authToken}
+        onClose={() => {
+          setDownloadMovieTarget(null);
+          void refreshOfflineCount();
+          if (authToken) void refreshAccountCollections(authToken);
+        }}
+        onOpenMyDownloads={() => {
+          setDownloadMovieTarget(null);
+          navigateTo({ kind: 'myDownloads' });
+        }}
+        onToast={showToast}
+      />
+
+      {/* Series Per-Season Batch Download Modal */}
+      <SeriesDownloadModal
+        series={downloadSeriesTarget}
+        settings={settings}
+        authToken={authToken}
+        onClose={() => {
+          setDownloadSeriesTarget(null);
+          void refreshOfflineCount();
+          if (authToken) void refreshAccountCollections(authToken);
+        }}
+        onOpenMyDownloads={() => {
+          setDownloadSeriesTarget(null);
+          navigateTo({ kind: 'myDownloads' });
+        }}
+        onToast={showToast}
+      />
+
+      {/* Social Share Sheet Modal */}
+      <ShareSheetModal
+        target={shareTarget}
+        onClose={() => setShareTarget(null)}
+        onToast={showToast}
+      />
+
+      {/* Report Video Issue Modal */}
+      <ReportModal
+        target={reportTarget}
+        authToken={authToken}
+        onClose={() => setReportTarget(null)}
+        onToast={showToast}
+      />
 
       {/* Quick Request Movie/Series Modal */}
       {showRequestModal && (
@@ -993,7 +1644,9 @@ export default function App() {
                 className="w-full min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <Send className="w-4 h-4" />
-                <span>{requestSubmitting ? 'Sending...' : 'Send Request to Admin'}</span>
+                <span>
+                  {requestSubmitting ? 'Sending...' : 'Send Request to Admin'}
+                </span>
               </button>
             </form>
           </div>
@@ -1004,7 +1657,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold shadow-lg text-center leading-snug"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[90] max-w-[calc(100vw-2rem)] px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold shadow-lg text-center leading-snug"
         >
           {toast}
         </div>
@@ -1012,7 +1665,7 @@ export default function App() {
 
       {/* Interstitial Ad Modal (never overlaid over an active video) */}
       <InterstitialAdModal
-        open={Boolean(pendingInterstitialAction)}
+        open={Boolean(pendingInterstitialAction) && !settings.blockAds}
         unitId={adConfig.interstitialUnitId}
         onClose={() => {
           const action = pendingInterstitialAction;
@@ -1058,3 +1711,4 @@ export default function App() {
     </div>
   );
 }
+

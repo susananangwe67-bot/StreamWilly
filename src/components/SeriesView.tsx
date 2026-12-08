@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellRing,
   Check,
+  Download,
+  Flag,
+  Heart,
   Play,
-  Plus,
   Search,
   Share2,
   Star,
@@ -14,6 +18,8 @@ import type {
   ContinueWatchingEntry,
   Episode,
   SeriesItem,
+  StreamWillySettings,
+  UserAccountPublic,
 } from '../types/streamwilly';
 import { formatTimecode } from '../utils/youtubeFilter';
 import { AdMobBannerSlot } from './AdMobWidgets';
@@ -25,18 +31,33 @@ interface SeriesViewProps {
   series: SeriesItem;
   similarSeries?: SeriesItem[];
   adConfig: AdConfig;
+  settings: StreamWillySettings;
   initialEpisodeId?: string;
   continueWatching: ContinueWatchingEntry | null;
   isInMyList?: boolean;
+  isFollowing?: boolean;
+  myListIds?: string[];
   viewerId: string;
   viewerName: string;
+  user?: UserAccountPublic | null;
+  authToken?: string | null;
   onBack: () => void;
   onOpenSearch: () => void;
   onOpenProfile: () => void;
   onSaveProgress: (entry: ContinueWatchingEntry) => void;
   onToggleMyList?: (seriesId: string) => void;
+  onToggleFollow?: (seriesId: string) => void;
+  onOpenSeriesDownload?: (series: SeriesItem) => void;
+  onShareTitle: (target: { id: string; title: string }) => void;
+  onReportTitle: (target: {
+    contentId: string;
+    contentType: 'movie' | 'series';
+    title: string;
+  }) => void;
+  onSelectGenre?: (genre: string) => void;
   onSelectSimilarSeries?: (series: SeriesItem) => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
+  onRequireLogin?: () => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -44,22 +65,32 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   series,
   similarSeries = [],
   adConfig,
+  settings,
   initialEpisodeId,
   continueWatching,
   isInMyList = false,
+  isFollowing = false,
+  myListIds = [],
   viewerId,
   viewerName,
+  user = null,
+  authToken = null,
   onBack,
   onOpenSearch,
   onOpenProfile,
   onSaveProgress,
   onToggleMyList,
+  onToggleFollow,
+  onOpenSeriesDownload,
+  onShareTitle,
+  onReportTitle,
+  onSelectGenre,
   onSelectSimilarSeries,
   onLandscapeChange,
+  onRequireLogin,
   onShowToast,
 }) => {
   const [isLandscape, setIsLandscape] = useState(false);
-  const [shareCopied, setShareCopied] = useState(false);
   const [playingTrailer, setPlayingTrailer] = useState(false);
   const [resolvedCast, setResolvedCast] = useState(series.cast || []);
   const [resolvedTrailerId, setResolvedTrailerId] = useState(
@@ -158,7 +189,11 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     }
     return null;
   });
-  const [autoPlayNext, setAutoPlayNext] = useState(true);
+  const [autoPlayNext, setAutoPlayNext] = useState(settings.playNextEpisodeAuto);
+
+  useEffect(() => {
+    setAutoPlayNext(settings.playNextEpisodeAuto);
+  }, [settings.playNextEpisodeAuto]);
 
   const currentSeasonObj =
     series.seasons.find((s) => s.seasonNumber === selectedSeason) || series.seasons[0];
@@ -221,30 +256,6 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     if (nextSeason && nextSeason.episodes.length > 0) {
       handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0]);
     }
-  };
-
-  const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/?series=${encodeURIComponent(series.id)}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `${series.title} on StreamWilly`,
-          text: series.description,
-          url: shareUrl,
-        });
-        return;
-      } catch {
-        // fallback to copy
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-    } catch {
-      // ignore
-    }
-    setShareCopied(true);
-    onShowToast?.('Series link copied!');
-    window.setTimeout(() => setShareCopied(false), 2500);
   };
 
   return (
@@ -313,6 +324,9 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             subtitleKey={`series:${series.id}`}
             subtitleOverview={series.description}
             fallbackDurationSeconds={150}
+            skipSeconds={settings.skipJumpsSeconds}
+            initialPlaybackRate={settings.startingSpeed}
+            autoSubtitles={settings.subtitlesOnAuto}
             replayLabel="Replay Trailer"
             nextLabel="Play Full Series"
             onNextItem={() => {
@@ -344,7 +358,9 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   <span>Play Full Series</span>
                 </button>
               </div>
-              <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+              {!settings.blockAds && (
+                <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+              )}
             </div>
           )}
         </div>
@@ -361,6 +377,9 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             subtitleOverview={activeEpisode.episode.description || series.description}
             initialStartSeconds={activeEpisode.startSeconds}
             fallbackDurationSeconds={activeEpisode.episode.durationSeconds}
+            skipSeconds={settings.skipJumpsSeconds}
+            initialPlaybackRate={settings.startingSpeed}
+            autoSubtitles={settings.subtitlesOnAuto}
             nextLabel="Next Episode on StreamWilly"
             onNextItem={() => {
               const seasonIdx = series.seasons.findIndex(
@@ -424,7 +443,73 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   <span>Auto-play Next</span>
                 </label>
               </div>
-              <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+
+              {/* Player Page Action Buttons: Download, My List Heart, Share, Report */}
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenSeriesDownload && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSeriesDownload(series)}
+                    data-testid="player-download-series-btn"
+                    className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download</span>
+                  </button>
+                )}
+                {onToggleMyList && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleMyList(series.id)}
+                    data-testid="player-series-mylist-btn"
+                    className={`min-h-[44px] px-4 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      isInMyList
+                        ? 'bg-white text-black border-white'
+                        : 'bg-[#181818] hover:bg-[#222] text-white border-white/15'
+                    }`}
+                  >
+                    {isInMyList ? (
+                      <>
+                        <Check className="w-4 h-4 text-[#E50914]" />
+                        <span>In My List</span>
+                      </>
+                    ) : (
+                      <>
+                        <Heart className="w-4 h-4" />
+                        <span>My List</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onShareTitle({ id: series.id, title: series.title })}
+                  data-testid="player-series-share-btn"
+                  className="min-h-[44px] px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Share</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onReportTitle({
+                      contentId: series.id,
+                      contentType: 'series',
+                      title: series.title,
+                    })
+                  }
+                  data-testid="player-series-report-btn"
+                  className="min-h-[44px] px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-neutral-300 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Flag className="w-4 h-4" />
+                  <span>Report</span>
+                </button>
+              </div>
+
+              {!settings.blockAds && (
+                <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+              )}
             </div>
           )}
         </div>
@@ -451,11 +536,16 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   className="hidden sm:block w-24 aspect-[3/4] rounded-xl object-cover border border-white/20 shadow-2xl shrink-0"
                 />
                 <div className="space-y-2 flex-1 min-w-0">
-                  {series.isTmdbTrending && (
-                    <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold uppercase text-amber-300">
-                      Trending
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {series.isTmdbTrending && (
+                      <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold uppercase text-amber-300">
+                        Trending
+                      </span>
+                    )}
+                    <span className="inline-block px-2 py-0.5 rounded bg-white/15 border border-white/20 text-[10px] font-extrabold uppercase text-white">
+                      {series.ageRating || series.maturityRating || 'PG'}
                     </span>
-                  )}
+                  </div>
                   <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
                     {series.title}
                   </h1>
@@ -471,21 +561,32 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                       {series.seasons.length}{' '}
                       {series.seasons.length === 1 ? 'Season' : 'Seasons'}
                     </span>
-                    <span>·</span>
-                    <span>{series.genres.join(' · ')}</span>
-                    <span>·</span>
-                    <span>{series.maturityRating}</span>
                   </div>
                 </div>
               </div>
             </div>
 
             <div className="p-4 sm:p-6 pt-3 space-y-4">
+              {series.genres.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {series.genres.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => onSelectGenre?.(g)}
+                      className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-[#E50914] text-[11px] font-semibold text-neutral-200 hover:text-white transition-colors"
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <p className="text-sm text-neutral-300 leading-relaxed max-w-3xl">
                 {series.description}
               </p>
 
-              <div className="flex flex-col gap-2.5 max-w-sm">
+              <div className="flex flex-col gap-2.5 max-w-md">
                 <button
                   type="button"
                   onClick={() => {
@@ -503,38 +604,53 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!resolvedTrailerId) {
-                      onShowToast?.(
-                        trailerLoading
-                          ? 'Loading trailer...'
-                          : 'Trailer is unavailable right now.'
-                      );
-                      return;
-                    }
-                    setActiveEpisode(null);
-                    setPlayingTrailer(true);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  data-testid="series-trailer-btn"
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/20 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
-                  <span>
-                    {trailerLoading && !resolvedTrailerId
-                      ? 'Loading Trailer...'
-                      : 'Watch Trailer'}
-                  </span>
-                </button>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!resolvedTrailerId) {
+                        onShowToast?.(
+                          trailerLoading
+                            ? 'Loading trailer...'
+                            : 'Trailer is unavailable right now.'
+                        );
+                        return;
+                      }
+                      setActiveEpisode(null);
+                      setPlayingTrailer(true);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    data-testid="series-trailer-btn"
+                    className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/20 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
+                    <span>
+                      {trailerLoading && !resolvedTrailerId
+                        ? 'Loading...'
+                        : 'Watch Trailer'}
+                    </span>
+                  </button>
 
-                <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                  {onOpenSeriesDownload && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSeriesDownload(series)}
+                      data-testid="download-series-btn"
+                      className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download Series</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
                   {onToggleMyList && (
                     <button
                       type="button"
                       onClick={() => onToggleMyList(series.id)}
-                      className={`flex-1 min-h-[44px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 ${
+                      data-testid="series-mylist-btn"
+                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                         isInMyList
                           ? 'bg-white text-black border-white'
                           : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
@@ -542,13 +658,38 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                     >
                       {isInMyList ? (
                         <>
-                          <Check className="w-4 h-4" />
+                          <Check className="w-4 h-4 text-[#E50914]" />
                           <span>In My List</span>
                         </>
                       ) : (
                         <>
-                          <Plus className="w-4 h-4" />
-                          <span>Add to My List</span>
+                          <Heart className="w-4 h-4" />
+                          <span>My List</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {onToggleFollow && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleFollow(series.id)}
+                      data-testid="follow-series-btn"
+                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                        isFollowing
+                          ? 'bg-[#E50914] text-white border-[#E50914]'
+                          : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
+                      }`}
+                    >
+                      {isFollowing ? (
+                        <>
+                          <BellRing className="w-4 h-4" />
+                          <span>Following</span>
+                        </>
+                      ) : (
+                        <>
+                          <Bell className="w-4 h-4" />
+                          <span>Follow</span>
                         </>
                       )}
                     </button>
@@ -556,15 +697,28 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={handleShare}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                    onClick={() => onShareTitle({ id: series.id, title: series.title })}
+                    data-testid="series-share-btn"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
-                    {shareCopied ? (
-                      <Check className="w-4 h-4 text-emerald-400" />
-                    ) : (
-                      <Share2 className="w-4 h-4" />
-                    )}
-                    <span>{shareCopied ? 'Copied' : 'Share'}</span>
+                    <Share2 className="w-4 h-4" />
+                    <span>Share</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReportTitle({
+                        contentId: series.id,
+                        contentType: 'series',
+                        title: series.title,
+                      })
+                    }
+                    data-testid="report-series-btn"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-neutral-300 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Flag className="w-4 h-4" />
+                    <span>Report</span>
                   </button>
                 </div>
               </div>
@@ -679,7 +833,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             )}
           </div>
 
-          {/* @StreamWilly, Subscribe pill (FREE), Views, Likes, Cast, Comments */}
+          {/* @StreamWilly, Subscribe pill (FREE), Views, Likes, Cast, Reviews */}
           <PlayerEngagementBar
             targetType="series"
             targetId={series.id}
@@ -687,6 +841,9 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             cast={resolvedCast}
             viewerId={viewerId}
             viewerName={viewerName}
+            user={user}
+            authToken={authToken}
+            onRequireLogin={onRequireLogin}
             onShowToast={onShowToast}
           />
 
@@ -701,10 +858,9 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                     title={rel.title}
                     posterUrl={rel.posterUrl}
                     year={rel.year}
-                    durationOrSeasons={`${rel.seasons.length} Seasons`}
+                    durationOrSeasons={`${rel.seasons.length} Season${rel.seasons.length === 1 ? '' : 's'}`}
                     rating={rel.rating}
-                    badgeText={`S${rel.seasons.length}`}
-                    isTmdbTrending={rel.isTmdbTrending}
+                    genre={rel.genres[0] || rel.category}
                     onClick={() => onSelectSimilarSeries(rel)}
                   />
                 ))}

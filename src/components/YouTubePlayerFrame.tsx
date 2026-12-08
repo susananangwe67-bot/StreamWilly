@@ -46,6 +46,8 @@ import {
   type YTPlayerInstance,
 } from '../utils/ytApiLoader';
 
+import type { PlaybackSpeedRate, SkipJumpSeconds } from '../types/streamwilly';
+
 interface YouTubePlayerFrameProps {
   youtubeId: string;
   videoType?: 'upload' | 'youtube';
@@ -56,6 +58,9 @@ interface YouTubePlayerFrameProps {
   subtitleOverview?: string;
   initialStartSeconds?: number;
   fallbackDurationSeconds?: number;
+  skipSeconds?: SkipJumpSeconds;
+  initialPlaybackRate?: PlaybackSpeedRate;
+  autoSubtitles?: boolean;
   replayLabel?: string;
   nextLabel?: string;
   onNextItem?: () => void;
@@ -85,6 +90,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   subtitleOverview,
   initialStartSeconds = 0,
   fallbackDurationSeconds = 5400,
+  skipSeconds = 10,
+  initialPlaybackRate = 1,
+  autoSubtitles = false,
   replayLabel = 'Replay',
   nextLabel = 'Next Movie from StreamWilly',
   onNextItem,
@@ -128,8 +136,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const effectiveSubtitleKey = subtitleKey || title;
+  const fallbackSubtitle: SubtitleLanguage = autoSubtitles ? 'English' : 'Off';
   const [subtitleLang, setSubtitleLang] = useState<SubtitleLanguage>(() =>
-    loadSubtitlePreference(effectiveSubtitleKey)
+    loadSubtitlePreference(effectiveSubtitleKey, undefined, fallbackSubtitle)
   );
   const [showCcMenu, setShowCcMenu] = useState(false);
   const [gestureHud, setGestureHud] = useState<{
@@ -138,13 +147,15 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   } | null>(null);
   const [doubleTapFeedback, setDoubleTapFeedback] = useState<{
     side: ScreenSide;
-    delta: -10 | 10;
+    delta: number;
   } | null>(null);
 
   useEffect(() => {
-    setSubtitleLang(loadSubtitlePreference(effectiveSubtitleKey));
+    setSubtitleLang(
+      loadSubtitlePreference(effectiveSubtitleKey, undefined, fallbackSubtitle)
+    );
     setShowCcMenu(false);
-  }, [effectiveSubtitleKey]);
+  }, [effectiveSubtitleKey, fallbackSubtitle]);
 
   const hideTimerRef = useRef<number | null>(null);
   const tapTimerRef = useRef<number | null>(null);
@@ -289,6 +300,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         }
         vid.volume = Math.max(0, Math.min(1, volume / 100));
         vid.muted = muted;
+        vid.playbackRate = initialPlaybackRate;
         vid
           .play()
           .then(() => {
@@ -415,6 +427,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             if (dur > 0) setDuration(dur);
             try {
               ev.target.setVolume(volume);
+              ev.target.setPlaybackRate?.(initialPlaybackRate);
             } catch {
               // ignore
             }
@@ -735,7 +748,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         window.clearTimeout(tapTimerRef.current);
         tapTimerRef.current = null;
       }
-      const delta = evaluateDoubleTapSeek(gesture.side);
+      const delta = evaluateDoubleTapSeek(gesture.side, skipSeconds);
       handleSeekBy(delta);
       setDoubleTapFeedback({ side: gesture.side, delta });
       window.setTimeout(() => setDoubleTapFeedback(null), 750);
@@ -961,14 +974,14 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               doubleTapFeedback.side === 'left' ? 'left-8 sm:left-12' : 'right-8 sm:right-12'
             }`}
           >
-            {doubleTapFeedback.delta === -10 ? (
+            {doubleTapFeedback.delta < 0 ? (
               <>
                 <RotateCcw className="w-4 h-4" />
-                <span>-10s</span>
+                <span>{doubleTapFeedback.delta}s</span>
               </>
             ) : (
               <>
-                <span>+10s</span>
+                <span>+{doubleTapFeedback.delta}s</span>
                 <RotateCw className="w-4 h-4" />
               </>
             )}

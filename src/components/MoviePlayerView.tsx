@@ -1,13 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Bookmark,
   Check,
+  Download,
+  Flag,
+  Heart,
   Play,
   Share2,
   Star,
+  UserPlus,
+  X,
 } from 'lucide-react';
-import type { AdConfig, MovieItem } from '../types/streamwilly';
+import type {
+  AdConfig,
+  MovieItem,
+  StreamWillySettings,
+  UserAccountPublic,
+} from '../types/streamwilly';
 import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
@@ -17,15 +26,27 @@ interface MoviePlayerViewProps {
   movie: MovieItem;
   relatedMovies: MovieItem[];
   adConfig: AdConfig;
+  settings: StreamWillySettings;
   isInWatchLater: boolean;
+  myListIds?: string[];
   initialStartSeconds?: number;
   initialMode?: 'movie' | 'trailer';
   initialTrailerYoutubeId?: string;
   viewerId: string;
   viewerName: string;
+  user?: UserAccountPublic | null;
+  authToken?: string | null;
   onBack: () => void;
   onToggleWatchLater: (movieId: string) => void;
+  onDownloadMovie: (movie: MovieItem) => void;
+  onShareTitle: (target: { id: string; title: string }) => void;
+  onReportTitle: (target: {
+    contentId: string;
+    contentType: 'movie' | 'series';
+    title: string;
+  }) => void;
   onSelectRelated: (movie: MovieItem) => void;
+  onSelectGenre?: (genre: string) => void;
   onMovieEnded: (movieId: string) => void;
   onSaveProgress?: (
     movie: MovieItem,
@@ -33,6 +54,8 @@ interface MoviePlayerViewProps {
     durationSeconds: number
   ) => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
+  onRequireLogin?: () => void;
+  onOpenSignup?: () => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -40,21 +63,30 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   movie,
   relatedMovies,
   adConfig,
+  settings,
   isInWatchLater,
+  myListIds = [],
   initialStartSeconds = 0,
   initialMode = 'movie',
   initialTrailerYoutubeId,
   viewerId,
   viewerName,
+  user = null,
+  authToken = null,
   onBack,
   onToggleWatchLater,
+  onDownloadMovie,
+  onShareTitle,
+  onReportTitle,
   onSelectRelated,
+  onSelectGenre,
   onMovieEnded,
   onSaveProgress,
   onLandscapeChange,
+  onRequireLogin,
+  onOpenSignup,
   onShowToast,
 }) => {
-  const [shareCopied, setShareCopied] = useState(false);
   const [playNonce, setPlayNonce] = useState(0);
   const [isLandscape, setIsLandscape] = useState(false);
   const [playerMode, setPlayerMode] = useState<'movie' | 'trailer'>(initialMode);
@@ -63,6 +95,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     initialTrailerYoutubeId || movie.trailerYoutubeId || ''
   );
   const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
+  const [showPostMovieGuestPrompt, setShowPostMovieGuestPrompt] = useState(false);
   const lastSavedAtRef = useRef(0);
 
   useEffect(() => {
@@ -72,6 +105,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
       initialTrailerYoutubeId || movie.trailerYoutubeId || ''
     );
     setResolvedCast(movie.cast || []);
+    setShowPostMovieGuestPrompt(false);
 
     const needsTmdbLookup =
       (!movie.youtubeId && movie.videoType !== 'upload') ||
@@ -127,30 +161,6 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     setPlayNonce((n) => n + 1);
   };
 
-  const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/?movie=${encodeURIComponent(movie.id)}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `${movie.title} on StreamWilly`,
-          text: movie.description,
-          url: shareUrl,
-        });
-        return;
-      } catch {
-        // fallback to clipboard
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setShareCopied(true);
-      window.setTimeout(() => setShareCopied(false), 2500);
-    } catch {
-      setShareCopied(true);
-      window.setTimeout(() => setShareCopied(false), 2500);
-    }
-  };
-
   const isTrailerMode = playerMode === 'trailer';
   const activeYoutubeId = isTrailerMode
     ? resolvedTrailerId || resolvedYoutubeId
@@ -188,22 +198,34 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleShare}
-            aria-label="Share movie"
-            className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors shrink-0"
-          >
-            {shareCopied ? (
-              <Check className="w-5 h-5 text-emerald-400" />
-            ) : (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onReportTitle({
+                  contentId: movie.id,
+                  contentType: 'movie',
+                  title: movie.title,
+                })
+              }
+              aria-label="Report video issue"
+              className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300 hover:text-white transition-colors"
+            >
+              <Flag className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onShareTitle({ id: movie.id, title: movie.title })}
+              aria-label="Share movie"
+              className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            >
               <Share2 className="w-5 h-5" />
-            )}
-          </button>
+            </button>
+          </div>
         </header>
       )}
 
-      {/* Custom Hybrid StreamWilly Player (Same Horizontal Full-Featured Player for Movie & Trailer) */}
+      {/* Custom Hybrid StreamWilly Player */}
       <YouTubePlayerFrame
         key={`${movie.id}-${playerMode}-${activeYoutubeId}-${isTrailerMode ? '' : movie.videoUrl || ''}-${playNonce}`}
         youtubeId={activeYoutubeId}
@@ -215,6 +237,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         subtitleOverview={movie.description}
         initialStartSeconds={isTrailerMode ? 0 : initialStartSeconds}
         fallbackDurationSeconds={isTrailerMode ? 150 : movie.durationSeconds}
+        skipSeconds={settings.skipJumpsSeconds}
+        initialPlaybackRate={settings.startingSpeed}
+        autoSubtitles={settings.subtitlesOnAuto}
         replayLabel={isTrailerMode ? 'Replay Trailer' : 'Replay'}
         nextLabel={isTrailerMode ? 'Play Full Movie' : 'Next Movie from StreamWilly'}
         onNextItem={() => {
@@ -238,6 +263,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         onEnded={() => {
           if (!isTrailerMode) {
             onMovieEnded(movie.id);
+            if (!user) {
+              setShowPostMovieGuestPrompt(true);
+            }
           }
         }}
         onLandscapeChange={handleLandscapeChange}
@@ -245,11 +273,21 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
 
       {!isLandscape && (
         <div className="px-4 pt-4 space-y-5">
-          {/* AdMob Banner BELOW the player (never on video) */}
-          <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+          {!settings.blockAds && (
+            <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+          )}
 
           {/* Movie Title & Metadata */}
           <section className="space-y-2.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-extrabold uppercase text-white">
+                {movie.ageRating || 'PG'}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
+                {movie.category}
+              </span>
+            </div>
+
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white">
               {isTrailerMode ? `${movie.title} — Official Trailer` : movie.title}
             </h1>
@@ -259,13 +297,26 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>{isTrailerMode ? 'Official Trailer' : movie.durationLabel}</span>
               <span aria-hidden="true">·</span>
-              <span>{movie.genres.join(', ')}</span>
-              <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
                 <Star className="w-3.5 h-3.5 fill-current" />
                 <span>{movie.rating.toFixed(1)}</span>
               </span>
             </div>
+
+            {movie.genres.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {movie.genres.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => onSelectGenre?.(g)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-[#E50914] text-[11px] font-semibold text-neutral-200 hover:text-white transition-colors"
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <p className="text-sm text-neutral-300 leading-relaxed max-w-3xl">
               {movie.description}
@@ -309,8 +360,18 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
 
             <button
               type="button"
+              onClick={() => onDownloadMovie(movie)}
+              data-testid="player-download-movie-btn"
+              className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download Movie</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => onToggleWatchLater(movie.id)}
-              className={`flex-1 sm:flex-none min-h-[44px] px-3 sm:px-4 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`min-h-[44px] px-3 sm:px-4 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 isInWatchLater
                   ? 'bg-white text-black border-white'
                   : 'bg-[#181818] hover:bg-[#222] text-white border-white/15'
@@ -318,32 +379,44 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             >
               {isInWatchLater ? (
                 <>
-                  <Check className="w-4 h-4 shrink-0" />
-                  <span>Saved</span>
+                  <Check className="w-4 h-4 shrink-0 text-[#E50914]" />
+                  <span>In My List</span>
                 </>
               ) : (
                 <>
-                  <Bookmark className="w-4 h-4 shrink-0" />
-                  <span>Add to Watch Later</span>
+                  <Heart className="w-4 h-4 shrink-0" />
+                  <span>My List</span>
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={handleShare}
+              onClick={() => onShareTitle({ id: movie.id, title: movie.title })}
               className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
-              {shareCopied ? (
-                <Check className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <Share2 className="w-4 h-4" />
-              )}
-              <span>{shareCopied ? 'Copied' : 'Share'}</span>
+              <Share2 className="w-4 h-4" />
+              <span>Share</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onReportTitle({
+                  contentId: movie.id,
+                  contentType: 'movie',
+                  title: movie.title,
+                })
+              }
+              data-testid="player-report-btn"
+              className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-neutral-300 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Flag className="w-4 h-4" />
+              <span>Report</span>
             </button>
           </div>
 
-          {/* @StreamWilly, Subscribe pill (FREE), Views, Likes, Cast, Comments */}
+          {/* @StreamWilly, Subscribe pill (FREE), Views, Likes, Cast, Reviews */}
           <PlayerEngagementBar
             targetType="movie"
             targetId={movie.id}
@@ -351,6 +424,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             cast={resolvedCast}
             viewerId={viewerId}
             viewerName={viewerName}
+            user={user}
+            authToken={authToken}
+            onRequireLogin={onRequireLogin}
             onShowToast={onShowToast}
           />
 
@@ -369,13 +445,67 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                     year={rel.year}
                     durationOrSeasons={rel.durationLabel}
                     rating={rel.rating}
-                    isTmdbTrending={rel.isTmdbTrending}
+                    genre={rel.genres[0] || rel.category}
                     onClick={() => onSelectRelated(rel)}
                   />
                 ))}
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {/* Post-Movie Guest Account Prompt */}
+      {showPostMovieGuestPrompt && !user && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="post-movie-guest-popup"
+          className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#141414] border border-white/15 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[#E50914]">
+                <UserPlus className="w-5 h-5" />
+                <span className="text-xs font-extrabold uppercase tracking-wider">
+                  Free Account
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPostMovieGuestPrompt(false)}
+                aria-label="Dismiss"
+                className="min-h-[36px] min-w-[36px] rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="font-display text-lg font-bold text-white">
+              Liked it? Create free account to save it to My List
+            </p>
+            <p className="text-xs text-neutral-400">
+              Sync My List, Continue Watching, Download History, and personalized recommendations across your devices.
+            </p>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPostMovieGuestPrompt(false);
+                  onOpenSignup?.();
+                }}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold"
+              >
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPostMovieGuestPrompt(false)}
+                className="flex-1 min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold"
+              >
+                Maybe Later
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Download,
+  Flag,
+  Heart,
   Play,
-  Plus,
   Share2,
   Star,
 } from 'lucide-react';
-import type { AdConfig, MovieItem } from '../types/streamwilly';
+import type { AdConfig, MovieItem, UserAccountPublic } from '../types/streamwilly';
 import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
@@ -16,14 +18,27 @@ interface MovieDetailsViewProps {
   movie: MovieItem;
   similarMovies: MovieItem[];
   adConfig: AdConfig;
+  blockAds?: boolean;
   isInMyList: boolean;
+  myListIds?: string[];
   viewerId: string;
   viewerName: string;
+  user?: UserAccountPublic | null;
+  authToken?: string | null;
   onBack: () => void;
   onPlayMovie: (movie: MovieItem) => void;
   onWatchTrailer: (movie: MovieItem, trailerYoutubeId: string) => void;
+  onDownloadMovie: (movie: MovieItem) => void;
+  onShareTitle: (target: { id: string; title: string }) => void;
+  onReportTitle: (target: {
+    contentId: string;
+    contentType: 'movie' | 'series';
+    title: string;
+  }) => void;
   onToggleMyList: (movieId: string) => void;
   onSelectMovieDetails: (movie: MovieItem) => void;
+  onSelectGenre?: (genre: string) => void;
+  onRequireLogin?: () => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -31,17 +46,25 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
   movie,
   similarMovies,
   adConfig,
+  blockAds = false,
   isInMyList,
+  myListIds = [],
   viewerId,
   viewerName,
+  user = null,
+  authToken = null,
   onBack,
   onPlayMovie,
   onWatchTrailer,
+  onDownloadMovie,
+  onShareTitle,
+  onReportTitle,
   onToggleMyList,
   onSelectMovieDetails,
+  onSelectGenre,
+  onRequireLogin,
   onShowToast,
 }) => {
-  const [shareCopied, setShareCopied] = useState(false);
   const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
   const [resolvedTrailerId, setResolvedTrailerId] = useState<string>(
     movie.trailerYoutubeId || ''
@@ -114,30 +137,6 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
     onWatchTrailer(movie, targetTrailerId);
   };
 
-  const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/?movie=${encodeURIComponent(movie.id)}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `${movie.title} on StreamWilly`,
-          text: resolvedOverview,
-          url: shareUrl,
-        });
-        return;
-      } catch {
-        // fallback to clipboard
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-    } catch {
-      // ignore
-    }
-    setShareCopied(true);
-    onShowToast?.('Movie link copied!');
-    window.setTimeout(() => setShareCopied(false), 2500);
-  };
-
   return (
     <div className="w-full max-w-5xl mx-auto pb-24">
       {/* Top Floating Header */}
@@ -154,18 +153,30 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={handleShare}
-          aria-label="Share movie"
-          className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white"
-        >
-          {shareCopied ? (
-            <Check className="w-5 h-5 text-emerald-400" />
-          ) : (
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              onReportTitle({
+                contentId: movie.id,
+                contentType: 'movie',
+                title: movie.title,
+              })
+            }
+            aria-label="Report issue"
+            className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300 hover:text-white"
+          >
+            <Flag className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onShareTitle({ id: movie.id, title: movie.title })}
+            aria-label="Share movie"
+            className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white"
+          >
             <Share2 className="w-5 h-5" />
-          )}
-        </button>
+          </button>
+        </div>
       </header>
 
       {/* Backdrop Hero + Poster Card */}
@@ -205,6 +216,12 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-200">
                 {movie.category}
               </span>
+              <span
+                data-testid="movie-age-rating"
+                className="px-2 py-0.5 rounded bg-white/15 border border-white/20 text-[10px] font-extrabold uppercase text-white"
+              >
+                {movie.ageRating || 'PG'}
+              </span>
             </div>
 
             <h1 className="font-display text-2xl sm:text-4xl font-extrabold uppercase tracking-tight text-white leading-tight">
@@ -220,16 +237,30 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               <span>{movie.year}</span>
               <span>·</span>
               <span>{movie.durationLabel}</span>
-              <span>·</span>
-              <span>{movie.genres.join(', ')}</span>
             </div>
+
+            {/* Clickable Genre Filter Tags */}
+            {movie.genres.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {movie.genres.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => onSelectGenre?.(g)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-[#E50914] text-[11px] font-semibold text-neutral-200 hover:text-white transition-colors"
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </section>
 
       <div className="px-4 pt-5 space-y-6">
-        {/* Primary Actions: ▶ Play Movie and ▶ Watch Trailer */}
-        <div className="flex flex-col gap-2.5 max-w-sm">
+        {/* Primary Actions: Play Movie, Watch Trailer, Download Movie, My List, Share, Report */}
+        <div className="flex flex-col gap-2.5 max-w-md">
           <button
             type="button"
             onClick={() => onPlayMovie(movie)}
@@ -240,24 +271,37 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             <span>Play Movie</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleOpenTrailer}
-            data-testid="movie-trailer-btn"
-            disabled={trailerLoading && !resolvedTrailerId}
-            className="w-full min-h-[46px] px-5 rounded-xl bg-[#1B1B1E] hover:bg-[#27272D] disabled:opacity-60 border border-white/20 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
-            <span>
-              {trailerLoading && !resolvedTrailerId ? 'Loading Trailer...' : 'Watch Trailer'}
-            </span>
-          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={handleOpenTrailer}
+              data-testid="movie-trailer-btn"
+              disabled={trailerLoading && !resolvedTrailerId}
+              className="min-h-[44px] px-4 rounded-xl bg-[#1B1B1E] hover:bg-[#27272D] disabled:opacity-60 border border-white/20 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
+              <span>
+                {trailerLoading && !resolvedTrailerId ? 'Loading...' : 'Watch Trailer'}
+              </span>
+            </button>
 
-          <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onDownloadMovie(movie)}
+              data-testid="download-movie-btn"
+              className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download Movie</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => onToggleMyList(movie.id)}
-              className={`flex-1 min-h-[44px] px-4 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
+              data-testid="movie-mylist-btn"
+              className={`min-h-[44px] px-3 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                 isInMyList
                   ? 'bg-white text-black border-white'
                   : 'bg-[#1B1B1E] hover:bg-[#25252A] text-white border-white/15'
@@ -265,28 +309,41 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             >
               {isInMyList ? (
                 <>
-                  <Check className="w-4 h-4" />
+                  <Check className="w-4 h-4 text-[#E50914]" />
                   <span>In My List</span>
                 </>
               ) : (
                 <>
-                  <Plus className="w-4 h-4" />
-                  <span>Add to My List</span>
+                  <Heart className="w-4 h-4" />
+                  <span>My List</span>
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={handleShare}
-              className="min-h-[44px] px-4 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              onClick={() => onShareTitle({ id: movie.id, title: movie.title })}
+              data-testid="movie-share-btn"
+              className="min-h-[44px] px-3 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              {shareCopied ? (
-                <Check className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <Share2 className="w-4 h-4" />
-              )}
-              <span>{shareCopied ? 'Copied' : 'Share'}</span>
+              <Share2 className="w-4 h-4" />
+              <span>Share</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onReportTitle({
+                  contentId: movie.id,
+                  contentType: 'movie',
+                  title: movie.title,
+                })
+              }
+              data-testid="movie-report-btn"
+              className="min-h-[44px] px-3 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-neutral-300 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Flag className="w-4 h-4" />
+              <span>Report</span>
             </button>
           </div>
         </div>
@@ -299,9 +356,9 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           </p>
         </section>
 
-        <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
+        {!blockAds && <AdMobBannerSlot adConfig={adConfig} placement="below_player" />}
 
-        {/* Cast, Likes, Subscribe, Comments */}
+        {/* Cast, Likes, Subscribe, Reviews */}
         <PlayerEngagementBar
           targetType="movie"
           targetId={movie.id}
@@ -309,6 +366,9 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           cast={resolvedCast}
           viewerId={viewerId}
           viewerName={viewerName}
+          user={user}
+          authToken={authToken}
+          onRequireLogin={onRequireLogin}
           onShowToast={onShowToast}
         />
 
@@ -325,9 +385,8 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
                   year={rel.year}
                   durationOrSeasons={rel.durationLabel}
                   rating={rel.rating}
-                  isTmdbTrending={rel.isTmdbTrending}
+                  genre={rel.genres[0] || rel.category}
                   onClick={() => onSelectMovieDetails(rel)}
-                  onQuickPlay={() => onPlayMovie(rel)}
                 />
               ))}
             </div>

@@ -1,3 +1,26 @@
+export type AgeRating = 'All Ages' | 'PG' | '13+' | '18+';
+
+export const STREAMWILLY_GENRES = [
+  'Action',
+  'Comedy',
+  'Drama',
+  'Horror',
+  'Romance',
+  'Thriller',
+  'Nollywood',
+  'Kids',
+  'Documentary',
+] as const;
+
+export const HOMEPAGE_FILTER_CHIPS = [
+  'All',
+  'Movies',
+  'Series',
+  ...STREAMWILLY_GENRES,
+] as const;
+
+export type HomeFilterKey = (typeof HOMEPAGE_FILTER_CHIPS)[number] | Exclude<CategoryKey, 'All'>;
+
 export type CategoryKey =
   | 'All'
   | 'Hollywood Action'
@@ -28,6 +51,7 @@ export interface MovieItem {
   durationSeconds: number;
   durationLabel: string;
   rating: number;
+  ageRating?: AgeRating;
   genres: string[];
   category: Exclude<CategoryKey, 'All'>;
   description: string;
@@ -70,6 +94,7 @@ export interface SeriesItem {
   year: number;
   rating: number;
   maturityRating: string;
+  ageRating?: AgeRating;
   genres: string[];
   category: Exclude<CategoryKey, 'All'>;
   description: string;
@@ -124,6 +149,7 @@ export interface TitleComment {
   userId: string;
   authorName: string;
   text: string;
+  rating?: number;
   createdAt: string;
 }
 
@@ -245,4 +271,145 @@ export interface CatalogPayload {
   tmdbApiConfigured: boolean;
   subscribersCount: number;
   subscribedByMe: boolean;
+}
+
+// ============================================================================
+// STREAWMILLY V2 TYPES (Accounts, Downloads, Settings, Notifications, Reports)
+// ============================================================================
+
+export interface UserAccountPublic {
+  id: string;
+  name: string;
+  email: string;
+  isVerified: boolean;
+  createdAt: string;
+}
+
+export type DownloadSpeedMode = 'normal' | 'fast' | 'max';
+export type DownloadMethodMode = 'standard' | 'keep_searching';
+export type DownloadQualityMode = '360p' | '480p' | '720p' | '1080p';
+export type SkipJumpSeconds = 5 | 10 | 15 | 30;
+export type PlaybackSpeedRate = 0.5 | 0.75 | 1 | 1.25 | 1.5 | 2;
+
+export interface StreamWillySettings {
+  wifiOnly: boolean;
+  downloadsAtOnce: 1 | 2 | 3 | 4;
+  deleteAfterWatching: boolean;
+  downloadSpeed: DownloadSpeedMode;
+  tellMeWhenFinishes: boolean;
+  automaticDownloadPages: boolean;
+  downloadMethod: DownloadMethodMode;
+  bestQuality: DownloadQualityMode;
+  offerCopiedYouTubeLinks: boolean;
+  saveToDeviceFiles: boolean;
+  playNextEpisodeAuto: boolean;
+  subtitlesOnAuto: boolean;
+  skipJumpsSeconds: SkipJumpSeconds;
+  startingSpeed: PlaybackSpeedRate;
+  blockAds: boolean;
+}
+
+export type OfflineDownloadStatus = 'downloading' | 'downloaded' | 'failed';
+
+export interface OfflineDownloadItem {
+  id: string;
+  contentId: string;
+  contentType: 'movie' | 'episode';
+  seriesId?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  title: string;
+  subtitle?: string;
+  posterUrl: string;
+  videoUrl: string;
+  filename: string;
+  sizeBytes: number;
+  progress: number;
+  status: OfflineDownloadStatus;
+  errorMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DownloadHistoryItem {
+  id: string;
+  userId: string;
+  contentId: string;
+  contentType: 'movie' | 'episode';
+  title: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  posterUrl?: string;
+  downloadedAt: string;
+}
+
+export interface MyListItem {
+  id: string;
+  userId: string;
+  contentId: string;
+  contentType: 'movie' | 'series';
+  createdAt: string;
+}
+
+export interface SeriesFollowItem {
+  id: string;
+  userId: string;
+  seriesId: string;
+  createdAt: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  userId: string;
+  seriesId?: string;
+  message: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export type ReportReason =
+  | 'Video not playing'
+  | 'Wrong movie'
+  | 'Bad quality'
+  | 'Audio problem'
+  | 'Other';
+
+export interface ReportItem {
+  id: string;
+  userId?: string;
+  contentId: string;
+  contentType: 'movie' | 'series';
+  title: string;
+  reason: ReportReason;
+  message?: string;
+  status: 'new' | 'fixed';
+  createdAt: string;
+}
+
+export interface ContactMessageItem {
+  id: string;
+  name: string;
+  email: string;
+  message: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface DailyDownloadCount {
+  date: string;
+  label: string;
+  count: number;
+}
+
+export interface AdminDashboardV2 {
+  totalUsers: number;
+  totalMovies: number;
+  totalSeries: number;
+  totalEpisodes: number;
+  totalDownloads: number;
+  newReportsCount: number;
+  unreadMessagesCount: number;
+  recentReports: ReportItem[];
+  recentSignups: UserAccountPublic[];
+  downloadsLast7Days: DailyDownloadCount[];
 }

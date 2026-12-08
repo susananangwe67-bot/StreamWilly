@@ -1,12 +1,25 @@
-import React from 'react';
-import { Bell, ChevronRight, Search, User } from 'lucide-react';
-import type {
-  AdConfig,
-  CategoryKey,
-  LocalAd,
-  MovieItem,
-  SeriesItem,
-  WatchProgressItem,
+import React, { useMemo, useState } from 'react';
+import {
+  Bell,
+  Bookmark,
+  ChevronRight,
+  LogOut,
+  Search,
+  Settings,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  HOMEPAGE_FILTER_CHIPS,
+  type AdConfig,
+  type HomeFilterKey,
+  type LocalAd,
+  type MovieItem,
+  type NotificationItem,
+  type SeriesItem,
+  type StreamWillySettings,
+  type UserAccountPublic,
+  type WatchProgressItem,
 } from '../types/streamwilly';
 import { resolveInFeedAdSlot, resolveTopHomeAdSlot } from '../utils/adsEngine';
 import { AdMobBannerSlot, NativeOrLocalAdSlot } from './AdMobWidgets';
@@ -20,14 +33,6 @@ import {
 import { PosterCard } from './PosterCard';
 import { PWAInstallHeaderButton } from './PWAInstallControls';
 
-const CATEGORIES: CategoryKey[] = [
-  'All',
-  'Hollywood Action',
-  'Nollywood',
-  'Bollywood',
-  'Kenyan Movies',
-];
-
 interface HomeViewProps {
   movies: MovieItem[];
   series: SeriesItem[];
@@ -35,22 +40,74 @@ interface HomeViewProps {
   tmdbTrendingSeries?: SeriesItem[];
   localAds: LocalAd[];
   adConfig: AdConfig;
-  selectedCategory: CategoryKey;
+  settings: StreamWillySettings;
+  user: UserAccountPublic | null;
+  notifications: NotificationItem[];
+  selectedFilter: HomeFilterKey;
   watchProgress: WatchProgressItem[];
   myListIds: string[];
-  onSelectCategory: (cat: CategoryKey) => void;
+  guestBannerDismissed: boolean;
+  onDismissGuestBanner: () => void;
+  onSelectFilter: (filter: HomeFilterKey) => void;
   onOpenSearch: () => void;
   onOpenSoon: () => void;
+  onOpenMyList: () => void;
   onOpenProfile: () => void;
+  onOpenSettings: () => void;
   onOpenFunZone: () => void;
+  onOpenLogin: () => void;
+  onOpenSignup: () => void;
+  onLogoutUser: () => void;
+  onMarkNotificationRead: (id: string) => void;
+  onMarkAllNotificationsRead: () => void;
   onSelectMovieDetails: (movie: MovieItem) => void;
   onPlayMovie: (movie: MovieItem, startSeconds?: number) => void;
   onSelectSeries: (series: SeriesItem, resumeEpisodeId?: string) => void;
-  onToggleMyList: (id: string) => void;
+  onToggleMyList: (id: string, contentType: 'movie' | 'series') => void;
+  onDownloadMovie: (movie: MovieItem) => void;
+  onShareTitle: (target: { id: string; title: string }) => void;
   onResumeProgress: (item: WatchProgressItem) => void;
   onRemoveProgress: (item: WatchProgressItem) => void;
   onRequestMovie: (title?: string) => void;
   onBrowseTrendingTmdb: () => void;
+  onOpenHelp: () => void;
+  onOpenContact: () => void;
+  onOpenTerms: () => void;
+  onOpenPrivacy: () => void;
+  onOpenAboutWelcome: () => void;
+  onSecretLogoTap?: () => void;
+}
+
+function matchesFilterItem(
+  item: { category: string; genres: string[]; description?: string },
+  filter: HomeFilterKey
+): boolean {
+  if (filter === 'All' || filter === 'Movies' || filter === 'Series') return true;
+  if (filter === 'Nollywood') {
+    return (
+      item.category === 'Nollywood' ||
+      item.genres.some((g) => /nollywood/i.test(g))
+    );
+  }
+  if (filter === 'Action') {
+    return (
+      item.category === 'Hollywood Action' ||
+      item.genres.some((g) => /action|adventure/i.test(g))
+    );
+  }
+  if (
+    filter === 'Hollywood Action' ||
+    filter === 'Bollywood' ||
+    filter === 'Kenyan Movies'
+  ) {
+    return item.category === filter;
+  }
+  const needle = filter.toLowerCase();
+  if (item.genres.some((g) => g.toLowerCase().includes(needle))) return true;
+  if (filter === 'Kids') {
+    return item.genres.some((g) => /family|animation|kids/i.test(g));
+  }
+  return false;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -60,49 +117,77 @@ export const HomeView: React.FC<HomeViewProps> = ({
   tmdbTrendingSeries = [],
   localAds,
   adConfig,
-  selectedCategory,
+  settings,
+  user,
+  notifications,
+  selectedFilter,
   watchProgress,
   myListIds,
-  onSelectCategory,
+  guestBannerDismissed,
+  onDismissGuestBanner,
+  onSelectFilter,
   onOpenSearch,
   onOpenSoon,
+  onOpenMyList,
   onOpenProfile,
+  onOpenSettings,
   onOpenFunZone,
+  onOpenLogin,
+  onOpenSignup,
+  onLogoutUser,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   onSelectMovieDetails,
   onPlayMovie,
   onSelectSeries,
   onToggleMyList,
+  onDownloadMovie,
+  onShareTitle,
   onResumeProgress,
   onRemoveProgress,
   onRequestMovie,
   onBrowseTrendingTmdb,
+  onOpenHelp,
+  onOpenContact,
+  onOpenTerms,
+  onOpenPrivacy,
+  onOpenAboutWelcome,
+  onSecretLogoTap,
 }) => {
+  const [notifOpen, setNotifOpen] = useState(false);
+
   // Auto-fill with TMDB Trending movies when catalog has zero items
-  const effectiveMovies =
-    movies.length > 0 ? movies : tmdbTrendingMovies;
-  const effectiveSeries =
-    series.length > 0 ? series : tmdbTrendingSeries;
+  const effectiveMovies = movies.length > 0 ? movies : tmdbTrendingMovies;
+  const effectiveSeries = series.length > 0 ? series : tmdbTrendingSeries;
 
-  // Combine unique trending list (local catalog + TMDB trending enrichment)
-  const mergedWithTmdbMovies = [
-    ...effectiveMovies,
-    ...tmdbTrendingMovies.filter(
-      (tm) =>
-        !effectiveMovies.some(
-          (m) => m.title.toLowerCase() === tm.title.toLowerCase()
-        )
-    ),
-  ];
+  const mergedWithTmdbMovies = useMemo(
+    () => [
+      ...effectiveMovies,
+      ...tmdbTrendingMovies.filter(
+        (tm) =>
+          !effectiveMovies.some(
+            (m) => m.title.toLowerCase() === tm.title.toLowerCase()
+          )
+      ),
+    ],
+    [effectiveMovies, tmdbTrendingMovies]
+  );
 
-  const filteredMovies =
-    selectedCategory === 'All'
-      ? mergedWithTmdbMovies
-      : mergedWithTmdbMovies.filter((m) => m.category === selectedCategory);
+  const filteredMovies = useMemo(() => {
+    if (selectedFilter === 'Series') return [];
+    if (selectedFilter === 'All' || selectedFilter === 'Movies') {
+      return mergedWithTmdbMovies;
+    }
+    return mergedWithTmdbMovies.filter((m) => matchesFilterItem(m, selectedFilter));
+  }, [mergedWithTmdbMovies, selectedFilter]);
 
-  const filteredSeries =
-    selectedCategory === 'All'
-      ? effectiveSeries
-      : effectiveSeries.filter((s) => s.category === selectedCategory);
+  const filteredSeries = useMemo(() => {
+    if (selectedFilter === 'Movies') return [];
+    if (selectedFilter === 'All' || selectedFilter === 'Series') {
+      return effectiveSeries;
+    }
+    return effectiveSeries.filter((s) => matchesFilterItem(s, selectedFilter));
+  }, [effectiveSeries, selectedFilter]);
 
   const heroPoolMovies = filteredMovies.filter((m) => m.frontPage).slice(0, 4);
   const heroPool =
@@ -137,19 +222,53 @@ export const HomeView: React.FC<HomeViewProps> = ({
     })),
   ];
 
-  const trendingMovies = filteredMovies.filter((m) => m.trending || m.isTmdbTrending);
+  // "Because You Watched [Title]" smart recommendations
+  const recommendationTarget = watchProgress[0] || null;
+  const becauseYouWatchedMovies = useMemo(() => {
+    if (!recommendationTarget) return [];
+    const baseMovie = mergedWithTmdbMovies.find(
+      (m) => m.id === recommendationTarget.itemId
+    );
+    const baseSeries = effectiveSeries.find(
+      (s) => s.id === recommendationTarget.itemId
+    );
+    const baseCategory = baseMovie?.category || baseSeries?.category;
+    const baseGenres = baseMovie?.genres || baseSeries?.genres || [];
+
+    return mergedWithTmdbMovies
+      .filter((m) => m.id !== recommendationTarget.itemId)
+      .filter((m) => {
+        if (baseCategory && m.category === baseCategory) return true;
+        return m.genres.some((g) => baseGenres.includes(g));
+      })
+      .slice(0, 12);
+  }, [recommendationTarget, mergedWithTmdbMovies, effectiveSeries]);
+
+  const trendingMovies = filteredMovies.filter(
+    (m) => m.trending || m.isTmdbTrending
+  );
   const top10Movies = [...filteredMovies]
     .sort((a, b) => b.views - a.views)
     .slice(0, 10);
-  const newReleases = [...filteredMovies].sort((a, b) => b.year - a.year).slice(0, 12);
-  const topRated = [...filteredMovies].sort((a, b) => b.rating - a.rating).slice(0, 12);
+  const newReleases = [...filteredMovies]
+    .sort((a, b) => b.year - a.year)
+    .slice(0, 12);
+  const topRated = [...filteredMovies]
+    .sort((a, b) => b.rating - a.rating)
+    .slice(0, 12);
 
   const hollywoodMovies = mergedWithTmdbMovies.filter(
     (m) => m.category === 'Hollywood Action'
   );
-  const nollywoodMovies = mergedWithTmdbMovies.filter((m) => m.category === 'Nollywood');
-  const bollywoodMovies = mergedWithTmdbMovies.filter((m) => m.category === 'Bollywood');
-  const kenyanMovies = mergedWithTmdbMovies.filter((m) => m.category === 'Kenyan Movies');
+  const nollywoodMovies = mergedWithTmdbMovies.filter(
+    (m) => m.category === 'Nollywood'
+  );
+  const bollywoodMovies = mergedWithTmdbMovies.filter(
+    (m) => m.category === 'Bollywood'
+  );
+  const kenyanMovies = mergedWithTmdbMovies.filter(
+    (m) => m.category === 'Kenyan Movies'
+  );
 
   const actionGenreMovies = filteredMovies.filter((m) =>
     m.genres.some((g) => /action|adventure/i.test(g))
@@ -161,8 +280,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
     m.genres.some((g) => /drama|crime|mystery/i.test(g))
   );
 
-  const topAdSlot = resolveTopHomeAdSlot(adConfig.adsEnabled, localAds);
-  const inFeedAdSlot = resolveInFeedAdSlot(adConfig.adsEnabled, localAds);
+  const adsAllowed = !settings.blockAds;
+  const topAdSlot = adsAllowed
+    ? resolveTopHomeAdSlot(adConfig.adsEnabled, localAds)
+    : { type: 'none' as const };
+  const inFeedAdSlot = adsAllowed
+    ? resolveInFeedAdSlot(adConfig.adsEnabled, localAds)
+    : { type: 'none' as const };
+
+  const unreadNotifsCount = notifications.filter((n) => !n.read).length;
 
   const handleHeroPlay = (slide: HeroSlideItem) => {
     if (slide.itemType === 'series') {
@@ -187,7 +313,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const renderMovieRow = (
     heading: string,
     items: MovieItem[],
-    categoryTarget?: CategoryKey
+    filterTarget?: HomeFilterKey
   ) => {
     if (items.length === 0) return null;
     return (
@@ -199,7 +325,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <button
             type="button"
             onClick={() =>
-              categoryTarget ? onSelectCategory(categoryTarget) : onOpenSearch()
+              filterTarget ? onSelectFilter(filterTarget) : onOpenSearch()
             }
             className="text-xs font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
           >
@@ -216,10 +342,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               year={movie.year}
               durationOrSeasons={movie.durationLabel}
               rating={movie.rating}
-              badgeText={movie.trending && !movie.isTmdbTrending ? 'TRENDING' : undefined}
-              isTmdbTrending={movie.isTmdbTrending}
+              genre={movie.genres[0] || movie.category}
               onClick={() => onSelectMovieDetails(movie)}
-              onQuickPlay={() => onPlayMovie(movie)}
             />
           ))}
         </div>
@@ -229,73 +353,236 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const trulyEmpty =
     mergedWithTmdbMovies.length === 0 && effectiveSeries.length === 0;
+  const filteredEmpty =
+    !trulyEmpty && filteredMovies.length === 0 && filteredSeries.length === 0;
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 pt-3 pb-24 space-y-5">
       {/* Top Bar */}
-      <header className="flex items-center justify-between gap-4 h-12">
-        <div className="flex items-center gap-2 shrink-0">
+      <header className="relative flex items-center justify-between gap-2 h-12">
+        <button
+          type="button"
+          onClick={onSecretLogoTap}
+          aria-label="StreamWilly"
+          className="flex items-center gap-2 shrink-0 select-none text-left focus:outline-none"
+        >
           <span
             aria-hidden="true"
             className="w-7 h-7 rounded-lg bg-[#E50914] flex items-center justify-center font-display font-extrabold text-sm text-white"
           >
             S
           </span>
-          <span className="font-display text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
+          <span className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
             Stream<span className="text-[#E50914]">WILLY</span>
           </span>
-        </div>
+        </button>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <PWAInstallHeaderButton />
+
           <button
             type="button"
             onClick={onOpenSearch}
             aria-label="Open search"
-            className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            className="min-h-[40px] min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
           >
-            <Search className="w-5 h-5" />
+            <Search className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
+
           <button
             type="button"
-            onClick={onOpenSoon}
-            aria-label="Watch Later and Coming Soon"
-            className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            onClick={onOpenMyList}
+            aria-label="My List"
+            title="My List"
+            className="hidden sm:flex min-h-[40px] min-w-[40px] rounded-full hover:bg-white/10 items-center justify-center text-white transition-colors"
           >
-            <Bell className="w-5 h-5" />
+            <Bookmark className="w-5 h-5" />
           </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                if (!user) {
+                  onOpenSoon();
+                  return;
+                }
+                setNotifOpen((prev) => !prev);
+              }}
+              aria-label="Notifications"
+              data-testid="home-bell-btn"
+              className="relative min-h-[40px] min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            >
+              <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
+              {user && unreadNotifsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                  {unreadNotifsCount}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && user && (
+              <div
+                data-testid="notifications-dropdown"
+                className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-[#141414] border border-white/15 shadow-2xl p-3 space-y-2.5 z-50"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-xs font-extrabold uppercase tracking-wider text-white">
+                    Notifications
+                  </span>
+                  {unreadNotifsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onMarkAllNotificationsRead}
+                      className="text-[11px] font-bold text-[#E50914] hover:underline"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+
+                {notifications.length === 0 ? (
+                  <p className="text-xs text-neutral-400 py-4 text-center">
+                    No new notifications. Follow a series to get alerted on new episodes.
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto space-y-1.5">
+                    {notifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          onMarkNotificationRead(n.id);
+                          setNotifOpen(false);
+                          if (n.seriesId) {
+                            const found = effectiveSeries.find(
+                              (s) => s.id === n.seriesId
+                            );
+                            if (found) onSelectSeries(found);
+                          }
+                        }}
+                        className={`w-full text-left p-2.5 rounded-xl border text-xs transition-colors ${
+                          n.read
+                            ? 'bg-[#0A0A0A] border-white/5 text-neutral-400'
+                            : 'bg-[#E50914]/10 border-[#E50914]/40 text-white'
+                        }`}
+                      >
+                        <p className="leading-snug">{n.message}</p>
+                        <p className="text-[10px] text-neutral-500 mt-1">
+                          {new Date(n.createdAt).toLocaleDateString()}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            onClick={onOpenProfile}
-            aria-label="Open profile and settings"
-            className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            onClick={onOpenSettings}
+            aria-label="Open Settings"
+            data-testid="home-settings-btn"
+            className="hidden sm:flex min-h-[40px] min-w-[40px] rounded-full hover:bg-white/10 items-center justify-center text-white transition-colors"
           >
-            <span className="w-8 h-8 rounded-full bg-white/10 border border-white/25 flex items-center justify-center">
-              <User className="w-4 h-4" />
-            </span>
+            <Settings className="w-5 h-5" />
           </button>
+
+          {user ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                aria-label="Open profile"
+                className="min-h-[36px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 max-w-[110px]"
+              >
+                <User className="w-3.5 h-3.5 text-[#E50914] shrink-0" />
+                <span className="truncate">{user.name}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLogoutUser}
+                aria-label="Logout"
+                title="Logout"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center text-neutral-300"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                data-testid="home-login-btn"
+                className="min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white whitespace-nowrap"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSignup}
+                data-testid="home-signup-btn"
+                className="min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-xs font-bold text-white whitespace-nowrap"
+              >
+                Sign Up
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Category Filter Chips */}
+      {/* Dismissible Guest Banner */}
+      {!user && !guestBannerDismissed && (
+        <div
+          data-testid="guest-account-banner"
+          className="rounded-2xl bg-[#141414] border border-[#E50914]/35 px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+        >
+          <p className="text-xs text-neutral-200 font-medium leading-snug">
+            Create free account to continue watching anywhere &amp; save My List
+          </p>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSignup}
+              className="min-h-[34px] px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold whitespace-nowrap"
+            >
+              Join Free
+            </button>
+            <button
+              type="button"
+              onClick={onDismissGuestBanner}
+              aria-label="Dismiss account banner"
+              className="min-h-[34px] min-w-[34px] rounded-xl hover:bg-white/10 flex items-center justify-center text-neutral-400"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Category / Genre Filter Chips */}
       <nav
-        aria-label="Movie categories"
+        aria-label="Categories and Genres"
+        data-testid="home-filter-chips"
         className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
       >
-        {CATEGORIES.map((category) => {
-          const active = selectedCategory === category;
+        {HOMEPAGE_FILTER_CHIPS.map((chip) => {
+          const active = selectedFilter === chip;
           return (
             <button
-              key={category}
+              key={chip}
               type="button"
-              onClick={() => onSelectCategory(category)}
+              onClick={() => onSelectFilter(chip)}
+              data-testid={`filter-chip-${chip.toLowerCase()}`}
               className={`min-h-[38px] px-4 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 active
                   ? 'bg-[#E50914] text-white'
                   : 'bg-[#1C1C1E] text-neutral-300 hover:bg-[#262629]'
               }`}
             >
-              {category}
+              {chip}
             </button>
           );
         })}
@@ -316,6 +603,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onExploreFunZone={onOpenFunZone}
           onBrowseTrendingTmdb={onBrowseTrendingTmdb}
         />
+      ) : filteredEmpty ? (
+        <div className="rounded-2xl bg-[#141414] border border-white/10 p-8 text-center space-y-3">
+          <p className="font-display text-base font-bold text-white">
+            No titles found in {selectedFilter}
+          </p>
+          <p className="text-xs text-neutral-400">
+            Try another genre filter or request your favorite movie or series.
+          </p>
+          <div className="flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onSelectFilter('All')}
+              className="min-h-[42px] px-4 rounded-xl bg-[#E50914] text-white text-xs font-bold"
+            >
+              Show All Titles
+            </button>
+            <button
+              type="button"
+              onClick={() => onRequestMovie(selectedFilter)}
+              className="min-h-[42px] px-4 rounded-xl bg-white/10 text-white text-xs font-bold"
+            >
+              Request Title
+            </button>
+          </div>
+        </div>
       ) : (
         <>
           {/* Hero Auto-Sliding Carousel */}
@@ -323,7 +635,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
             slides={heroSlides}
             myListIds={myListIds}
             onPlay={handleHeroPlay}
-            onToggleMyList={(slide) => onToggleMyList(slide.id)}
+            onToggleMyList={(slide) =>
+              onToggleMyList(slide.id, slide.itemType)
+            }
             onInfo={handleHeroInfo}
             onRequestMovie={onRequestMovie}
           />
@@ -335,7 +649,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onRemove={onRemoveProgress}
           />
 
-          {selectedCategory === 'All' ? (
+          {/* Because You Watched [Title] */}
+          {recommendationTarget &&
+            becauseYouWatchedMovies.length > 0 &&
+            selectedFilter === 'All' &&
+            renderMovieRow(
+              `Because You Watched ${recommendationTarget.title}`,
+              becauseYouWatchedMovies
+            )}
+
+          {selectedFilter === 'All' ? (
             <div className="space-y-6">
               {renderMovieRow('Trending Now 🔥', trendingMovies)}
 
@@ -351,7 +674,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   isTmdbTrending: m.isTmdbTrending,
                 }))}
                 onSelect={(item) => {
-                  const found = mergedWithTmdbMovies.find((m) => m.id === item.id);
+                  const found = mergedWithTmdbMovies.find(
+                    (m) => m.id === item.id
+                  );
                   if (found) onSelectMovieDetails(found);
                 }}
                 onSeeAll={onOpenSearch}
@@ -382,10 +707,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         title={ser.title}
                         posterUrl={ser.posterUrl}
                         year={ser.year}
-                        durationOrSeasons={`${ser.seasons.length} Seasons`}
+                        durationOrSeasons={`${ser.seasons.length} Season${ser.seasons.length === 1 ? '' : 's'}`}
                         rating={ser.rating}
-                        badgeText={`S${ser.seasons.length}`}
-                        isTmdbTrending={ser.isTmdbTrending}
+                        genre={ser.genres[0] || ser.category}
                         onClick={() => onSelectSeries(ser)}
                       />
                     ))}
@@ -393,7 +717,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </section>
               )}
 
-              {renderMovieRow('Hollywood Action', hollywoodMovies, 'Hollywood Action')}
+              {renderMovieRow(
+                'Hollywood Action',
+                hollywoodMovies,
+                'Action'
+              )}
 
               {inFeedAdSlot.type !== 'none' && (
                 <NativeOrLocalAdSlot
@@ -404,31 +732,65 @@ export const HomeView: React.FC<HomeViewProps> = ({
               )}
 
               {renderMovieRow('Nollywood', nollywoodMovies, 'Nollywood')}
-              {renderMovieRow('Bollywood', bollywoodMovies, 'Bollywood')}
-              {renderMovieRow('Kenyan Movies', kenyanMovies, 'Kenyan Movies')}
-              {renderMovieRow('Action', actionGenreMovies)}
-              {renderMovieRow('Comedy', comedyGenreMovies)}
-              {renderMovieRow('Drama & Crime', dramaGenreMovies)}
+              {renderMovieRow('Bollywood', bollywoodMovies)}
+              {renderMovieRow('Kenyan Movies', kenyanMovies)}
+              {renderMovieRow('Action', actionGenreMovies, 'Action')}
+              {renderMovieRow('Comedy', comedyGenreMovies, 'Comedy')}
+              {renderMovieRow('Drama & Crime', dramaGenreMovies, 'Drama')}
             </div>
           ) : (
             <div className="space-y-6">
-              {renderMovieRow(`${selectedCategory} Trending`, filteredMovies, selectedCategory)}
-              <Top10Row
-                title={`Top 10 ${selectedCategory}`}
-                items={top10Movies.map((m) => ({
-                  id: m.id,
-                  title: m.title,
-                  posterUrl: m.posterUrl,
-                  year: m.year,
-                  durationOrSeasons: m.durationLabel,
-                  rating: m.rating,
-                  isTmdbTrending: m.isTmdbTrending,
-                }))}
-                onSelect={(item) => {
-                  const found = mergedWithTmdbMovies.find((m) => m.id === item.id);
-                  if (found) onSelectMovieDetails(found);
-                }}
-              />
+              {filteredMovies.length > 0 &&
+                renderMovieRow(
+                  `${selectedFilter} Movies`,
+                  filteredMovies,
+                  selectedFilter
+                )}
+
+              {filteredSeries.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+                    {selectedFilter} Series
+                  </h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
+                    {filteredSeries.map((ser) => (
+                      <PosterCard
+                        key={ser.id}
+                        title={ser.title}
+                        posterUrl={ser.posterUrl}
+                        year={ser.year}
+                        durationOrSeasons={`${ser.seasons.length} Season${ser.seasons.length === 1 ? '' : 's'}`}
+                        rating={ser.rating}
+                        genre={ser.genres[0] || ser.category}
+                        onClick={() => onSelectSeries(ser)}
+                        className="!w-full"
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {top10Movies.length > 0 && (
+                <Top10Row
+                  title={`Top 10 ${selectedFilter}`}
+                  items={top10Movies.map((m) => ({
+                    id: m.id,
+                    title: m.title,
+                    posterUrl: m.posterUrl,
+                    year: m.year,
+                    durationOrSeasons: m.durationLabel,
+                    rating: m.rating,
+                    isTmdbTrending: m.isTmdbTrending,
+                  }))}
+                  onSelect={(item) => {
+                    const found = mergedWithTmdbMovies.find(
+                      (m) => m.id === item.id
+                    );
+                    if (found) onSelectMovieDetails(found);
+                  }}
+                />
+              )}
+
               {inFeedAdSlot.type !== 'none' && (
                 <NativeOrLocalAdSlot
                   adConfig={adConfig}
@@ -442,7 +804,54 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* Banner Ad at bottom of Home page (never on video) */}
-      <AdMobBannerSlot adConfig={adConfig} placement="home_bottom" />
+      {adsAllowed && (
+        <AdMobBannerSlot adConfig={adConfig} placement="home_bottom" />
+      )}
+
+      {/* Home Footer Links */}
+      <footer className="border-t border-white/10 pt-5 pb-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-neutral-400">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+          <button
+            type="button"
+            onClick={onOpenTerms}
+            className="hover:text-white transition-colors"
+          >
+            Terms
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPrivacy}
+            className="hover:text-white transition-colors"
+          >
+            Privacy
+          </button>
+          <button
+            type="button"
+            onClick={onOpenContact}
+            className="hover:text-white transition-colors"
+          >
+            Contact
+          </button>
+          <button
+            type="button"
+            onClick={onOpenHelp}
+            className="hover:text-white transition-colors"
+          >
+            Help
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAboutWelcome}
+            className="hover:text-white transition-colors"
+          >
+            About StreamWilly
+          </button>
+        </div>
+        <span className="text-[11px] text-neutral-500">
+          StreamWilly · Free Movies &amp; Series
+        </span>
+      </footer>
     </div>
   );
 };
+

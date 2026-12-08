@@ -110,15 +110,9 @@ export const HeroBannerCarousel: React.FC<HeroBannerCarouselProps> = ({
 
       {/* Top Indicator Row */}
       <div className="absolute top-3.5 left-4 right-4 flex items-center justify-between gap-2 z-10">
-        {slide.isTmdbTrending ? (
-          <span className="px-2.5 py-1 rounded bg-black/70 border border-amber-400/30 text-[10px] font-bold uppercase tracking-wider text-amber-300 backdrop-blur-md">
-            Trending from TMDB
-          </span>
-        ) : (
-          <span className="px-2.5 py-1 rounded bg-[#E50914] text-[10px] font-extrabold uppercase tracking-wider text-white shadow">
-            Featured
-          </span>
-        )}
+        <span className="px-2.5 py-1 rounded bg-[#E50914] text-[10px] font-extrabold uppercase tracking-wider text-white shadow">
+          {slide.isTmdbTrending ? 'Trending' : 'Featured'}
+        </span>
 
         {slides.length > 1 && (
           <div className="flex items-center gap-1.5" role="tablist" aria-label="Featured titles">
@@ -483,7 +477,7 @@ export const LegendaryEmptyState: React.FC<LegendaryEmptyStateProps> = ({
           className="min-h-[44px] px-5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-200 text-sm font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
         >
           <Film className="w-4 h-4" />
-          <span>{tmdbLoading ? 'Loading TMDB...' : 'Browse Trending from TMDB'}</span>
+          <span>{tmdbLoading ? 'Loading Trending...' : 'Browse Trending'}</span>
         </button>
       </div>
     </section>

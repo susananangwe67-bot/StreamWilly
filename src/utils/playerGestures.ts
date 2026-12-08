@@ -120,8 +120,12 @@ export function applyVerticalSwipeGesture(params: {
 }
 
 /**
- * Double-tap Left = -10s, Double-tap Right = +10s.
+ * Double-tap Left = -jumpSeconds, Double-tap Right = +jumpSeconds (default 10s).
  */
-export function evaluateDoubleTapSeek(side: ScreenSide): -10 | 10 {
-  return side === 'left' ? -10 : 10;
+export function evaluateDoubleTapSeek(
+  side: ScreenSide,
+  jumpSeconds = 10
+): number {
+  const magnitude = Math.max(1, Math.abs(Math.round(jumpSeconds || 10)));
+  return side === 'left' ? -magnitude : magnitude;
 }

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 
-export const ADMIN_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 year (persisted until explicit Logout)
+export const ADMIN_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 year (persisted via HttpOnly cookie until explicit Logout)
 
 export function timingSafeCompareStrings(a: string, b: string): boolean {
   const hashA = crypto.createHash('sha256').update(a).digest();
@@ -8,47 +8,18 @@ export function timingSafeCompareStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-export function hashAdminPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 32).toString('hex');
-  return `scrypt:${salt}:${derived}`;
-}
-
-export function verifyStoredPasswordHash(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(':');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-  try {
-    const derived = crypto.scryptSync(password, salt, 32);
-    const expected = Buffer.from(expectedHex, 'hex');
-    if (derived.length !== expected.length) return false;
-    return crypto.timingSafeEqual(derived, expected);
-  } catch {
-    return false;
-  }
-}
-
-export function canSetupInitialPassword(storedHash?: string, envPassword?: string): boolean {
-  if ((envPassword || '').trim()) return false;
-  return !(typeof storedHash === 'string' && storedHash.startsWith('scrypt:'));
+export function isAdminPasswordConfigured(envPassword?: string): boolean {
+  return Boolean((envPassword || '').trim());
 }
 
 export function verifyAdminPasswordInput(params: {
   input: string;
-  storedHash?: string;
   envPassword?: string;
 }): boolean {
   const candidate = params.input.trim();
-  if (!candidate) return false;
   const envPass = (params.envPassword || '').trim();
-  if (envPass) {
-    return timingSafeCompareStrings(candidate, envPass);
-  }
-  if (params.storedHash) {
-    return verifyStoredPasswordHash(candidate, params.storedHash);
-  }
-  return false;
+  if (!candidate || !envPass) return false;
+  return timingSafeCompareStrings(candidate, envPass);
 }
 
 export function issueAdminToken(

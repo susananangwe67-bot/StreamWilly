@@ -1,24 +1,36 @@
 import React, { useState } from 'react';
 import {
+  Bookmark,
   CheckCircle2,
   Clock,
+  Download,
   Edit3,
+  HardDrive,
+  HelpCircle,
   LogOut,
   MessageSquarePlus,
   Phone,
   Send,
   Settings,
-  Shield,
+  ShieldCheck,
   User as UserIcon,
 } from 'lucide-react';
 import { syncFeedbackToFirestore } from '../firebase';
-import type { FeedbackCategory, ViewerProfile } from '../types/streamwilly';
+import type {
+  FeedbackCategory,
+  UserAccountPublic,
+  ViewerProfile,
+} from '../types/streamwilly';
 
 interface ProfileViewProps {
+  user: UserAccountPublic | null;
   viewerProfile: ViewerProfile | null;
   viewerId: string;
   viewerName: string;
   watchLaterCount: number;
+  myListCount: number;
+  offlineDownloadsCount: number;
+  downloadHistoryCount: number;
   subscribedToChannel: boolean;
   onSignInProfile: (params: {
     displayName: string;
@@ -27,24 +39,40 @@ interface ProfileViewProps {
   }) => Promise<void>;
   onUpdateViewerName: (name: string) => void;
   onSignOutProfile: () => void;
+  onOpenLogin: () => void;
+  onOpenSignup: () => void;
+  onLogoutAccount: () => void;
+  onOpenMyList: () => void;
+  onOpenMyDownloads: () => void;
+  onOpenDownloadHistory: () => void;
+  onOpenHelp: () => void;
   onOpenSettings: () => void;
   onOpenWatchLater: () => void;
-  onOpenAdmin: () => void;
   onShowToast: (msg: string) => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
+  user,
   viewerProfile,
   viewerId,
   viewerName,
   watchLaterCount,
+  myListCount,
+  offlineDownloadsCount,
+  downloadHistoryCount,
   subscribedToChannel,
   onSignInProfile,
   onUpdateViewerName,
   onSignOutProfile,
+  onOpenLogin,
+  onOpenSignup,
+  onLogoutAccount,
+  onOpenMyList,
+  onOpenMyDownloads,
+  onOpenDownloadHistory,
+  onOpenHelp,
   onOpenSettings,
   onOpenWatchLater,
-  onOpenAdmin,
   onShowToast,
 }) => {
   const [loginTab, setLoginTab] = useState<'guest' | 'phone'>('guest');
@@ -63,7 +91,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [feedbackCategory, setFeedbackCategory] =
     useState<FeedbackCategory>('suggestion');
   const [feedbackName, setFeedbackName] = useState(
-    viewerProfile?.displayName || (viewerName === 'StreamWilly Viewer' ? '' : viewerName)
+    user?.name ||
+      viewerProfile?.displayName ||
+      (viewerName === 'StreamWilly Viewer' ? '' : viewerName)
   );
   const [feedbackMessage, setFeedbackMessage] = useState('');
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
@@ -147,7 +177,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setSubmittingFeedback(true);
     try {
       const authorName =
-        feedbackName.trim() || viewerProfile?.displayName || viewerName || 'StreamWilly Viewer';
+        feedbackName.trim() ||
+        user?.name ||
+        viewerProfile?.displayName ||
+        viewerName ||
+        'StreamWilly Viewer';
       const resp = await fetch('/api/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -183,7 +217,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const avatarLetter = (viewerProfile?.displayName || viewerName || 'S')
+  const avatarLetter = (user?.name || viewerProfile?.displayName || viewerName || 'S')
     .trim()
     .charAt(0)
     .toUpperCase();
@@ -208,143 +242,196 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </button>
       </header>
 
-      {/* Easy Login OR Active Profile Card (Zero Google Auth, Zero Email, Zero Password) */}
-      {viewerProfile ? (
+      {/* StreamWilly Free Account Card (Email + Password) */}
+      {user ? (
         <section
-          data-testid="logged-in-profile-card"
-          className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4"
+          data-testid="verified-account-card"
+          className="rounded-2xl bg-[#141414] border border-white/10 p-4 flex items-center justify-between gap-3"
         >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-14 h-14 rounded-full bg-[#E50914] flex items-center justify-center font-display text-2xl font-extrabold text-white shrink-0 shadow-lg">
-                {avatarLetter}
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-base sm:text-lg font-bold text-white truncate">
-                  {viewerProfile.displayName}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-12 h-12 rounded-full bg-[#E50914] flex items-center justify-center font-display text-xl font-extrabold text-white shrink-0">
+              {avatarLetter}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="font-display text-base font-bold text-white truncate">
+                  {user.name}
                 </h2>
-                <p className="text-xs text-neutral-400 truncate">
-                  {viewerProfile.phoneNumber
-                    ? `${viewerProfile.phoneNumber} · ${
-                        subscribedToChannel ? 'Subscribed @StreamWilly' : 'StreamWilly Member'
-                      }`
-                    : subscribedToChannel
-                    ? 'Guest · Subscribed to @StreamWilly'
-                    : 'Guest Viewer · Ready to Like, Comment & Request'}
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              </div>
+              <p className="text-xs text-neutral-400 truncate">{user.email}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onLogoutAccount}
+            className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Logout</span>
+          </button>
+        </section>
+      ) : (
+        <section className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-bold text-white">
+                Sync Your StreamWilly Account
+              </h2>
+              <p className="text-xs text-neutral-400">
+                Save My List, Continue Watching, Series Alerts &amp; Download History across devices.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold"
+            >
+              Login
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSignup}
+              className="min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold"
+            >
+              Create Free Account
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Quick Guest Display Card (only shown when not using Email account) */}
+      {!user && (
+        viewerProfile ? (
+          <section
+            data-testid="logged-in-profile-card"
+            className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-full bg-[#E50914] flex items-center justify-center font-display text-xl font-extrabold text-white shrink-0 shadow-lg">
+                  {avatarLetter}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-base font-bold text-white truncate">
+                    {viewerProfile.displayName}
+                  </h2>
+                  <p className="text-xs text-neutral-400 truncate">
+                    {viewerProfile.phoneNumber
+                      ? `${viewerProfile.phoneNumber} · ${
+                          subscribedToChannel ? 'Subscribed @StreamWilly' : 'StreamWilly Member'
+                        }`
+                      : subscribedToChannel
+                        ? 'Guest · Subscribed to @StreamWilly'
+                        : 'Guest Display Profile'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDisplayNameDraft(viewerProfile.displayName);
+                    setEditingName((v) => !v);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Edit Name</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingName(false);
+                    onSignOutProfile();
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-xs font-semibold text-red-300 inline-flex items-center gap-1.5"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            </div>
+
+            {editingName && (
+              <form
+                onSubmit={handleSaveEditedName}
+                className="flex items-center gap-2 pt-3 border-t border-white/10"
+              >
+                <input
+                  type="text"
+                  value={displayNameDraft}
+                  onChange={(e) => setDisplayNameDraft(e.target.value)}
+                  placeholder="Enter your Display Name"
+                  maxLength={40}
+                  aria-label="Edit Display Name"
+                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-xs font-bold text-white shrink-0"
+                >
+                  Save
+                </button>
+              </form>
+            )}
+          </section>
+        ) : (
+          <section
+            data-testid="easy-login-card"
+            className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-[#E50914]/15 border border-[#E50914]/40 flex items-center justify-center text-[#E50914] shrink-0">
+                <UserIcon className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-white">
+                  Quick Guest Nickname
+                </h2>
+                <p className="text-xs text-neutral-400">
+                  Set a display name without an account to request titles.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0A0A0A] border border-white/10">
               <button
                 type="button"
                 onClick={() => {
-                  setDisplayNameDraft(viewerProfile.displayName);
-                  setEditingName((v) => !v);
+                  setLoginTab('guest');
+                  setAuthError(null);
                 }}
-                className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  loginTab === 'guest'
+                    ? 'bg-[#E50914] text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
               >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>Edit Name</span>
+                Continue as Guest
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setEditingName(false);
-                  onSignOutProfile();
+                  setLoginTab('phone');
+                  setAuthError(null);
                 }}
-                className="min-h-[38px] px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-xs font-semibold text-red-300 inline-flex items-center gap-1.5"
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+                  loginTab === 'phone'
+                    ? 'bg-[#E50914] text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
+                <Phone className="w-3.5 h-3.5" />
+                <span>Phone / Name</span>
               </button>
             </div>
-          </div>
 
-          {editingName && (
-            <form
-              onSubmit={handleSaveEditedName}
-              className="flex items-center gap-2 pt-3 border-t border-white/10"
-            >
-              <input
-                type="text"
-                value={displayNameDraft}
-                onChange={(e) => setDisplayNameDraft(e.target.value)}
-                placeholder="Enter your Display Name"
-                maxLength={40}
-                aria-label="Edit Display Name"
-                className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white"
-              />
-              <button
-                type="submit"
-                className="min-h-[40px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-xs font-bold text-white shrink-0"
-              >
-                Save
-              </button>
-            </form>
-          )}
-        </section>
-      ) : (
-        <section
-          data-testid="easy-login-card"
-          className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-full bg-[#E50914]/15 border border-[#E50914]/40 flex items-center justify-center text-[#E50914] shrink-0">
-              <UserIcon className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                Quick Sign In
-              </h2>
-              <p className="text-xs text-neutral-400">
-                No email or password needed — jump straight in to Like, Comment &amp; Request.
-              </p>
-            </div>
-          </div>
-
-          {/* Login Mode Selector */}
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0A0A0A] border border-white/10">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginTab('guest');
-                setAuthError(null);
-              }}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
-                loginTab === 'guest'
-                  ? 'bg-[#E50914] text-white'
-                  : 'text-neutral-400 hover:text-white'
-              }`}
-            >
-              Continue as Guest
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLoginTab('phone');
-                setAuthError(null);
-              }}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
-                loginTab === 'phone'
-                  ? 'bg-[#E50914] text-white'
-                  : 'text-neutral-400 hover:text-white'
-              }`}
-            >
-              <Phone className="w-3.5 h-3.5" />
-              <span>Phone / Name</span>
-            </button>
-          </div>
-
-          {loginTab === 'guest' ? (
-            <form onSubmit={handleGuestContinue} className="space-y-2.5">
-              <div>
-                <label
-                  htmlFor="guest-display-name"
-                  className="block text-[11px] text-neutral-400 mb-1"
-                >
-                  Display Name
-                </label>
+            {loginTab === 'guest' ? (
+              <form onSubmit={handleGuestContinue} className="space-y-2.5">
                 <input
                   id="guest-display-name"
                   type="text"
@@ -352,28 +439,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   maxLength={40}
                   value={guestNameInput}
                   onChange={(e) => setGuestNameInput(e.target.value)}
-                  placeholder="e.g. Rep willy 1"
+                  placeholder="Display Name (e.g. Alex)"
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
                 />
-              </div>
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="w-full min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-bold transition-colors"
-              >
-                {authBusy ? 'Saving...' : 'Continue as Guest'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handlePhoneContinue} className="space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label
-                    htmlFor="phone-display-name"
-                    className="block text-[11px] text-neutral-400 mb-1"
-                  >
-                    Your Name
-                  </label>
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-60 text-white text-xs font-bold transition-colors"
+                >
+                  {authBusy ? 'Saving...' : 'Save Guest Nickname'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handlePhoneContinue} className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     id="phone-display-name"
                     type="text"
@@ -381,52 +460,81 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     maxLength={40}
                     value={phoneNameInput}
                     onChange={(e) => setPhoneNameInput(e.target.value)}
-                    placeholder="e.g. Rep willy 1"
+                    placeholder="Your Name"
                     className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
                   />
-                </div>
-                <div>
-                  <label
-                    htmlFor="phone-number-input"
-                    className="block text-[11px] text-neutral-400 mb-1"
-                  >
-                    Phone Number (optional)
-                  </label>
                   <input
                     id="phone-number-input"
                     type="tel"
                     maxLength={24}
                     value={phoneNumberInput}
                     onChange={(e) => setPhoneNumberInput(e.target.value)}
-                    placeholder="+254 700 000 000"
+                    placeholder="Phone Number (optional)"
                     className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
                   />
                 </div>
-              </div>
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="w-full min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-bold transition-colors"
-              >
-                {authBusy ? 'Saving...' : 'Continue with Phone / Name'}
-              </button>
-            </form>
-          )}
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-60 text-white text-xs font-bold transition-colors"
+                >
+                  {authBusy ? 'Saving...' : 'Save Phone / Name'}
+                </button>
+              </form>
+            )}
 
-          {authError && (
-            <p role="alert" className="text-xs text-red-400">
-              {authError}
-            </p>
-          )}
-        </section>
+            {authError && (
+              <p role="alert" className="text-xs text-red-400">
+                {authError}
+              </p>
+            )}
+          </section>
+        )
       )}
 
-      {/* Library, Settings & Admin Panel Shortcuts (Admin Panel visible to ALL users, password-gated inside) */}
-      <section className="grid grid-cols-3 gap-2.5">
+      {/* Library, Offline Downloads, History, Settings & Help Shortcuts */}
+      <section className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <button
+          type="button"
+          onClick={onOpenMyList}
+          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1 min-h-[76px]"
+        >
+          <Bookmark className="w-4 h-4 text-[#E50914]" />
+          <p className="text-xs font-bold text-white">My List</p>
+          <p className="text-[11px] text-neutral-400 tabular-nums">
+            {myListCount} saved
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenMyDownloads}
+          data-testid="profile-my-downloads-btn"
+          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1 min-h-[76px]"
+        >
+          <HardDrive className="w-4 h-4 text-[#E50914]" />
+          <p className="text-xs font-bold text-white">My Downloads</p>
+          <p className="text-[11px] text-neutral-400 tabular-nums">
+            {offlineDownloadsCount} offline
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenDownloadHistory}
+          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1 min-h-[76px]"
+        >
+          <Download className="w-4 h-4 text-[#E50914]" />
+          <p className="text-xs font-bold text-white">Download History</p>
+          <p className="text-[11px] text-neutral-400 tabular-nums">
+            {downloadHistoryCount} total
+          </p>
+        </button>
+
         <button
           type="button"
           onClick={onOpenWatchLater}
-          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1"
+          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1 min-h-[76px]"
         >
           <Clock className="w-4 h-4 text-[#E50914]" />
           <p className="text-xs font-bold text-white">Watch Later</p>
@@ -438,22 +546,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1"
+          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1 min-h-[76px]"
         >
           <Settings className="w-4 h-4 text-[#E50914]" />
           <p className="text-xs font-bold text-white">Settings</p>
-          <p className="text-[11px] text-neutral-400">Quality &amp; App</p>
+          <p className="text-[11px] text-neutral-400">Downloads &amp; App</p>
         </button>
 
         <button
           type="button"
-          onClick={onOpenAdmin}
-          data-testid="open-admin-btn"
-          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1"
+          onClick={onOpenHelp}
+          className="rounded-2xl bg-[#141414] hover:bg-[#1b1b1e] border border-white/10 p-3 text-left space-y-1 min-h-[76px]"
         >
-          <Shield className="w-4 h-4 text-[#E50914]" />
-          <p className="text-xs font-bold text-white">Admin Panel</p>
-          <p className="text-[11px] text-neutral-400">Password Lock</p>
+          <HelpCircle className="w-4 h-4 text-[#E50914]" />
+          <p className="text-xs font-bold text-white">Help Center</p>
+          <p className="text-[11px] text-neutral-400">FAQs &amp; Support</p>
         </button>
       </section>
 
