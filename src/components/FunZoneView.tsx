@@ -9,6 +9,7 @@ import {
   Heart,
   Instagram,
   MessageCircle,
+  Play,
   Send,
   Share2,
   Subtitles,
@@ -22,7 +23,16 @@ import {
   syncLikeToFirestore,
   syncRequestToFirestore,
 } from '../firebase';
-import type { AdminTrailer, TitleComment } from '../types/streamwilly';
+import type {
+  AdminTrailer,
+  MovieItem,
+  SeriesItem,
+  TitleComment,
+} from '../types/streamwilly';
+import {
+  findMatchingUploadedTitle,
+  type MatchedUploadedTitle,
+} from '../utils/legalFunZone';
 import {
   SUBTITLE_LANGUAGES,
   SUBTITLE_SHORT_CODE,
@@ -328,11 +338,15 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
 
 interface FunZoneViewProps {
   trailers: AdminTrailer[];
+  uploadedMovies: MovieItem[];
+  uploadedSeries: SeriesItem[];
   trailerEngagement: Record<string, TrailerEngagementSummary>;
   viewerId: string;
   viewerName: string;
   requestedTrailerIds: string[];
   onTrailerRequested: (trailerId: string, title: string) => void;
+  onWatchFullMovie: (movie: MovieItem) => void;
+  onWatchFullSeries: (series: SeriesItem) => void;
   onTrailerEngagementUpdate: (
     trailerId: string,
     patch: Partial<TrailerEngagementSummary>
@@ -352,11 +366,15 @@ function inferTrailerRequestType(trailer: AdminTrailer): 'movie' | 'series' {
 
 export const FunZoneView: React.FC<FunZoneViewProps> = ({
   trailers,
+  uploadedMovies,
+  uploadedSeries,
   trailerEngagement,
   viewerId,
   viewerName,
   requestedTrailerIds,
   onTrailerRequested,
+  onWatchFullMovie,
+  onWatchFullSeries,
   onTrailerEngagementUpdate,
   onShowToast,
 }) => {
@@ -372,6 +390,11 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
 
   const [requestingId, setRequestingId] = useState<string | null>(null);
   const [likingId, setLikingId] = useState<string | null>(null);
+  const [requestModal, setRequestModal] = useState<
+    | { trailer: AdminTrailer; mode: 'watch_full'; matched: MatchedUploadedTitle }
+    | { trailer: AdminTrailer; mode: 'request_sent' }
+    | null
+  >(null);
 
   // Comments bottom sheet state
   const [commentTrailer, setCommentTrailer] = useState<AdminTrailer | null>(null);
@@ -444,7 +467,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   // Desktop ArrowUp / ArrowDown support
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (commentTrailer || shareTrailer) return;
+      if (commentTrailer || shareTrailer || requestModal) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -458,7 +481,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, commentTrailer, shareTrailer, scrollToIndex]);
+  }, [activeIndex, commentTrailer, shareTrailer, requestModal, scrollToIndex]);
 
   const handleFeedScroll = () => {
     const container = feedRef.current;
@@ -470,7 +493,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   };
 
   const handleDesktopWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (commentTrailer || shareTrailer) return;
+    if (commentTrailer || shareTrailer || requestModal) return;
     const now = Date.now();
     if (now - wheelCooldownRef.current < 420) return;
     if (Math.abs(e.deltaY) < 25) return;
@@ -612,8 +635,18 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   };
 
   const handleRequestMovieOrSeries = async (trailer: AdminTrailer) => {
+    const matched = findMatchingUploadedTitle(
+      trailer,
+      uploadedMovies,
+      uploadedSeries
+    );
+    if (matched) {
+      setRequestModal({ trailer, mode: 'watch_full', matched });
+      return;
+    }
+
     if (requestedTrailerIds.includes(trailer.id)) {
-      onShowToast('Request Sent to Admin');
+      setRequestModal({ trailer, mode: 'request_sent' });
       return;
     }
 
@@ -638,7 +671,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
       }
 
       onTrailerRequested(trailer.id, trailer.title);
-      onShowToast('Request Sent to Admin');
+      setRequestModal({ trailer, mode: 'request_sent' });
 
       if (data.request?.id) {
         void syncRequestToFirestore({
@@ -780,6 +813,12 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
       >
         {trailers.map((trailer, index) => {
           const isRequested = requestedTrailerIds.includes(trailer.id);
+          const matchedUploaded = findMatchingUploadedTitle(
+            trailer,
+            uploadedMovies,
+            uploadedSeries
+          );
+          const isAvailableNow = Boolean(matchedUploaded);
           const isBusy = requestingId === trailer.id;
           const isActiveSlide = index === activeIndex;
           const engagement = trailerEngagement[trailer.id] || {
@@ -787,6 +826,9 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
             likedByMe: false,
             commentsCount: 0,
           };
+          const legalLabel =
+            trailer.legalSource ||
+            (trailer.mediaType === 'tv' ? 'Series' : trailer.category);
 
           return (
             <section
@@ -846,7 +888,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                   );
                 })()}
 
-              {/* BOTTOM LEFT: Upcoming Badge, @StreamWilly, Movie/Series Title (bold), Short Description */}
+              {/* BOTTOM LEFT: Legal Source / Availability Badge, @StreamWilly, Movie/Series Title (bold), Short Description */}
               <div className="pointer-events-none absolute left-4 right-24 bottom-5 z-20 space-y-1.5 max-w-md">
                 <button
                   type="button"
@@ -856,9 +898,11 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                   className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E50914]/90 hover:bg-[#E50914] border border-white/25 text-[10px] font-extrabold uppercase tracking-wider text-white shadow-lg transition-transform active:scale-95"
                 >
                   <span>
-                    {isRequested
+                    {isAvailableNow
+                      ? `${legalLabel.toUpperCase()} · FULL AVAILABLE`
+                      : isRequested
                       ? 'REQUEST SENT ✓'
-                      : 'NOT YET AVAILABLE - REQUEST'}
+                      : `${legalLabel.toUpperCase()} · REQUEST`}
                   </span>
                 </button>
 
@@ -870,7 +914,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                     @StreamWilly
                   </span>
                   <span className="text-[11px] text-neutral-300 drop-shadow truncate">
-                    · {trailer.mediaType === 'tv' ? 'Series' : trailer.category} · {trailer.year}
+                    · {legalLabel} · {trailer.year}
                   </span>
                 </div>
 
@@ -967,33 +1011,33 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                   </span>
                 </button>
 
-                {/* d) Request This Movie/Series */}
+                {/* d) Request */}
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => handleRequestMovieOrSeries(trailer)}
                   data-testid={`request-trailer-btn-${trailer.id}`}
-                  className="flex flex-col items-center gap-1 max-w-[82px]"
+                  className="flex flex-col items-center gap-1 max-w-[78px]"
                 >
                   <span
                     className={`w-11 h-11 rounded-full border backdrop-blur-md flex items-center justify-center transition-transform active:scale-90 ${
-                      isRequested
+                      isAvailableNow
+                        ? 'bg-[#E50914] hover:bg-[#c80812] border-white/30 text-white shadow-lg'
+                        : isRequested
                         ? 'bg-emerald-600/80 border-emerald-400 text-white'
                         : 'bg-[#E50914] hover:bg-[#c80812] border-white/20 text-white shadow-lg'
                     }`}
                   >
-                    {isRequested ? (
+                    {isAvailableNow ? (
+                      <Play className="w-5 h-5 fill-white" />
+                    ) : isRequested ? (
                       <CheckCircle2 className="w-5 h-5" />
                     ) : (
                       <Send className="w-5 h-5" />
                     )}
                   </span>
-                  <span className="text-[10px] font-bold text-center leading-tight text-white drop-shadow">
-                    {isRequested
-                      ? 'Request Sent to Admin'
-                      : isBusy
-                      ? 'Sending...'
-                      : 'Request This Movie/Series'}
+                  <span className="text-[11px] font-bold text-center leading-tight text-white drop-shadow">
+                    {isBusy ? 'Sending...' : 'Request'}
                   </span>
                 </button>
               </div>
@@ -1178,6 +1222,116 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                 <span>Instagram</span>
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Request Result Popup Modal: "Watch Full Movie Now" vs "Request Sent" */}
+      {requestModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            requestModal.mode === 'watch_full'
+              ? 'Full Movie Available'
+              : 'Request Sent'
+          }
+          data-testid="funzone-request-modal"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setRequestModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[#141414] border border-white/15 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                    requestModal.mode === 'watch_full'
+                      ? 'bg-[#E50914] text-white'
+                      : 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/40'
+                  }`}
+                >
+                  {requestModal.mode === 'watch_full' ? (
+                    <Play className="w-5 h-5 fill-white" />
+                  ) : (
+                    <CheckCircle2 className="w-5 h-5" />
+                  )}
+                </span>
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    {requestModal.mode === 'watch_full'
+                      ? 'Full Version Ready'
+                      : 'Request Sent'}
+                  </h3>
+                  <p className="text-xs text-neutral-400 line-clamp-1">
+                    {requestModal.trailer.title}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRequestModal(null)}
+                aria-label="Close popup"
+                className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {requestModal.mode === 'watch_full' ? (
+              <div className="space-y-3">
+                <p className="text-xs sm:text-sm text-neutral-200 leading-relaxed">
+                  {requestModal.matched.kind === 'series'
+                    ? 'The full legal series is already available inside StreamWilly.'
+                    : 'The full legal movie is already available inside StreamWilly.'}
+                </p>
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    data-testid="funzone-watch-full-btn"
+                    onClick={() => {
+                      const target = requestModal.matched;
+                      setRequestModal(null);
+                      if (target.kind === 'movie') {
+                        onWatchFullMovie(target.item);
+                      } else {
+                        onWatchFullSeries(target.item);
+                      }
+                    }}
+                    className="w-full min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+                  >
+                    <Play className="w-4 h-4 fill-white" />
+                    <span>
+                      {requestModal.matched.kind === 'series'
+                        ? 'Watch Full Series Now'
+                        : 'Watch Full Movie Now'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRequestModal(null)}
+                    className="w-full min-h-[40px] rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-neutral-200"
+                  >
+                    Continue Watching Trailers
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3" data-testid="funzone-request-sent-body">
+                <p className="text-xs sm:text-sm text-neutral-200 leading-relaxed">
+                  Request received, Admin will upload full movie soon
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setRequestModal(null)}
+                  className="w-full min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold"
+                >
+                  Done
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

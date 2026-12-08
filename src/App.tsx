@@ -1244,11 +1244,15 @@ export default function App() {
           {screen.kind === 'tab' && screen.tab === 'funzone' && (
             <FunZoneView
               trailers={trailers}
+              uploadedMovies={movies}
+              uploadedSeries={series}
               trailerEngagement={trailerEngagement}
               viewerId={viewerId}
               viewerName={viewerName}
               requestedTrailerIds={requestedTrailerIds}
               onTrailerRequested={(id) => handleTrailerRequested(id)}
+              onWatchFullMovie={(movie) => openMovieWithAdGate(movie, false)}
+              onWatchFullSeries={(ser) => openSeriesPage(ser)}
               onTrailerEngagementUpdate={handleTrailerEngagementUpdate}
               onShowToast={showToast}
             />

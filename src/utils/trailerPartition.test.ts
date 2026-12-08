@@ -12,34 +12,34 @@ function makeTrailer(overrides: Partial<AdminTrailer>): AdminTrailer {
     id: overrides.id || 'trl-test',
     title: overrides.title || 'Sample Title',
     youtubeId: overrides.youtubeId || 'abc123xyz00',
-    category: overrides.category || 'Hollywood Action',
+    category: overrides.category || 'Kenyan Movies',
     year: overrides.year || 2026,
-    description: overrides.description || 'Upcoming release.',
+    description: overrides.description || 'Legal release.',
     posterUrl: overrides.posterUrl || '/poster.jpg',
     createdAt: overrides.createdAt || '2026-12-07T00:00:00.000Z',
     ...overrides,
   };
 }
 
-describe('trailerPartition — strict FunZone vs In-App separation', () => {
+describe('trailerPartition — legal-only FunZone feed & deduplication', () => {
   it('normalizes trailer suffixes and years consistently', () => {
     assert.equal(
-      normalizeCatalogTitle('Dune: Part Two — Official Trailer (2024)'),
-      'dune part two'
+      normalizeCatalogTitle('Nairobi Dawn — Official Trailer (2025)'),
+      'nairobi dawn'
     );
     assert.equal(
-      normalizeCatalogTitle('AVENGERS: DOOMSDAY - Official Teaser Trailer'),
-      'avengers doomsday'
+      normalizeCatalogTitle('His Girl Friday - Public Domain Trailer (1940)'),
+      'his girl friday'
     );
     assert.equal(
-      normalizeCatalogTitle('Nightbound - Full Movie'),
-      'nightbound'
+      normalizeCatalogTitle('Lagos Syndicate - Full Movie'),
+      'lagos syndicate'
     );
   });
 
   it('detects overlap by TMDB ID or normalized title across movies and series', () => {
-    const movies = [{ tmdbId: 550, title: 'FIGHT CLUB' }];
-    const series = [{ tmdbId: 900, title: 'NIGHTBOUND' }];
+    const movies = [{ tmdbId: 550, title: 'MUMBAI EXPRESS' }];
+    const series = [{ tmdbId: 900, title: 'NAIROBI SPECIAL UNIT' }];
 
     assert.equal(
       isTitleInAppCatalog({ tmdbId: 550, title: 'Different Name' }, movies, series),
@@ -47,19 +47,19 @@ describe('trailerPartition — strict FunZone vs In-App separation', () => {
     );
     assert.equal(
       isTitleInAppCatalog(
-        { title: 'Fight Club — Official Trailer' },
+        { title: 'Mumbai Express — Official Trailer' },
         movies,
         series
       ),
       true
     );
     assert.equal(
-      isTitleInAppCatalog({ title: 'Nightbound' }, movies, series),
+      isTitleInAppCatalog({ title: 'Nairobi Special Unit' }, movies, series),
       true
     );
     assert.equal(
       isTitleInAppCatalog(
-        { tmdbId: 99999, title: 'Unreleased Project Hail Mary' },
+        { tmdbId: 99999, title: 'His Girl Friday (1940)' },
         movies,
         series
       ),
@@ -67,57 +67,67 @@ describe('trailerPartition — strict FunZone vs In-App separation', () => {
     );
   });
 
-  it('excludes ALL in-app movies and series from FunZone and deduplicates trailers', () => {
+  it('blocks Hollywood trailers like Dune/Avengers, preserves legal admin trailers, and deduplicates TMDB discovery pool', () => {
     const inAppMovies = [
-      { tmdbId: 101, title: 'AVENGERS: DOOMSDAY' },
-      { tmdbId: 102, title: 'MISSION IMPOSSIBLE' },
+      { id: 'mov-savanna', tmdbId: 101, title: 'SAVANNA JUSTICE' },
+      { id: 'mov-mumbai', tmdbId: 102, title: 'MUMBAI EXPRESS' },
     ];
-    const inAppSeries = [{ tmdbId: 201, title: 'NIGHTBOUND' }];
+    const inAppSeries = [{ id: 'ser-1', tmdbId: 201, title: 'NAIROBI UNIT' }];
 
     const tmdbFunZoneTrailers: AdminTrailer[] = [
       makeTrailer({
-        id: 'fz-1',
-        tmdbId: 101,
-        title: 'Avengers: Doomsday',
+        id: 'fz-hollywood-blocked',
+        tmdbId: 888,
+        title: 'Avengers: Secret Wars',
+        category: 'Hollywood Action',
         youtubeId: 'yt-avengers',
       }),
       makeTrailer({
-        id: 'fz-2',
-        tmdbId: 777,
-        title: 'The Odyssey',
-        youtubeId: 'yt-odyssey',
-        mediaType: 'movie',
+        id: 'fz-already-in-app',
+        tmdbId: 102,
+        title: 'Mumbai Express',
+        category: 'Bollywood',
+        legalSource: 'Bollywood Official',
+        youtubeId: 'yt-mumbai-dup',
       }),
       makeTrailer({
-        id: 'fz-3',
-        tmdbId: 888,
-        title: 'Blade Runner 2099',
-        youtubeId: 'yt-br2099',
-        mediaType: 'tv',
+        id: 'fz-legal-china',
+        tmdbId: 777,
+        title: 'Legend of Jade Valley',
+        category: 'Bollywood',
+        legalSource: 'China Official / Youku / Tencent',
+        youtubeId: 'yt-jade-valley',
       }),
       makeTrailer({
-        id: 'fz-dup',
+        id: 'fz-legal-dup',
         tmdbId: 777,
-        title: 'The Odyssey — Official Trailer',
-        youtubeId: 'yt-odyssey-2',
+        title: 'Legend of Jade Valley — Official Trailer',
+        legalSource: 'China Official / Youku / Tencent',
+        youtubeId: 'yt-jade-2',
       }),
     ];
 
     const adminTrailers: AdminTrailer[] = [
       makeTrailer({
-        id: 'trl-custom-1',
-        title: 'Nairobi Drift',
-        youtubeId: 'yt-nairobi-drift',
+        id: 'trl-auto-savanna',
+        linkedMovieId: 'mov-savanna',
+        title: 'Savanna Justice — Official Trailer',
+        category: 'Kenyan Movies',
+        legalSource: 'Kenya / Indie',
+        youtubeId: 'yt-savanna',
       }),
       makeTrailer({
         id: 'trl-dune-two',
         title: 'Dune: Part Two — Official Trailer',
+        category: 'Hollywood Action',
         youtubeId: 'Way9Dexny3w',
       }),
       makeTrailer({
-        id: 'trl-nightbound-dup',
-        title: 'Nightbound — Official Trailer',
-        youtubeId: 'aqz-KE-bpKQ',
+        id: 'trl-lagos-syndicate',
+        title: 'Lagos Syndicate — Official Trailer',
+        category: 'Nollywood',
+        legalSource: 'Nollywood Official',
+        youtubeId: 'YE7VzlLtp-4',
       }),
     ];
 
@@ -130,8 +140,10 @@ describe('trailerPartition — strict FunZone vs In-App separation', () => {
 
     assert.deepEqual(
       result.map((t) => t.id),
-      ['trl-custom-1', 'fz-2', 'fz-3', 'trl-dune-two']
+      ['trl-auto-savanna', 'fz-legal-china', 'trl-lagos-syndicate']
     );
-    assert.ok(result.every((t) => t.isUpcoming === true));
+    assert.equal(result[0]?.isUpcoming, false);
+    assert.equal(result[1]?.isUpcoming, true);
+    assert.equal(result[2]?.legalSource, 'Nollywood Official');
   });
 });

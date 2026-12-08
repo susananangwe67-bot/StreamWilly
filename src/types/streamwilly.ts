@@ -28,6 +28,23 @@ export type CategoryKey =
   | 'Bollywood'
   | 'Kenyan Movies';
 
+export type LegalFunZoneSource =
+  | 'Archive.org / Public Domain'
+  | 'Nollywood Official'
+  | 'Bollywood Official'
+  | 'China Official / Youku / Tencent'
+  | 'Kenya / Indie'
+  | 'Cartoons Public Domain';
+
+export const LEGAL_FUNZONE_SOURCES: readonly LegalFunZoneSource[] = [
+  'Archive.org / Public Domain',
+  'Nollywood Official',
+  'Bollywood Official',
+  'China Official / Youku / Tencent',
+  'Kenya / Indie',
+  'Cartoons Public Domain',
+] as const;
+
 export type VideoSourceType = 'upload' | 'youtube';
 
 export interface CastMember {
@@ -45,6 +62,7 @@ export interface MovieItem {
   videoUrl?: string;
   tmdbId?: number;
   isTmdbTrending?: boolean;
+  legalSource?: LegalFunZoneSource | string;
   title: string;
   youtubeTitle: string;
   year: number;
@@ -90,6 +108,7 @@ export interface SeriesItem {
   tmdbId?: number;
   isTmdbTrending?: boolean;
   trailerYoutubeId?: string;
+  legalSource?: LegalFunZoneSource | string;
   title: string;
   year: number;
   rating: number;
@@ -112,6 +131,9 @@ export interface AdminTrailer {
   tmdbId?: number;
   mediaType?: 'movie' | 'tv';
   isUpcoming?: boolean;
+  linkedMovieId?: string;
+  linkedSeriesId?: string;
+  legalSource?: LegalFunZoneSource | string;
   title: string;
   youtubeId: string;
   videoType?: VideoSourceType;

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { uploadToCloudinary } from '../utils/cloudinary';
 import {
+  LEGAL_FUNZONE_SOURCES,
   STREAMWILLY_GENRES,
   type AdConfig,
   type AdminDashboardV2,
@@ -137,7 +138,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [moviePosterPreviewUrl, setMoviePosterPreviewUrl] = useState('');
   const [movieUploadError, setMovieUploadError] = useState<string | null>(null);
   const [movieCategory, setMovieCategory] =
-    useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
+    useState<Exclude<CategoryKey, 'All'>>('Kenyan Movies');
+  const [movieLegalSource, setMovieLegalSource] = useState<string>('auto');
   const [movieGenres, setMovieGenres] = useState<string[]>(['Action']);
   const [movieAgeRating, setMovieAgeRating] = useState<AgeRating>('13+');
   const [addingMovie, setAddingMovie] = useState(false);
@@ -177,7 +179,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [trailerUploadProgress, setTrailerUploadProgress] = useState<number | null>(null);
   const [trailerUploadName, setTrailerUploadName] = useState('');
   const [trailerCategory, setTrailerCategory] =
-    useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
+    useState<Exclude<CategoryKey, 'All'>>('Kenyan Movies');
+  const [trailerLegalSource, setTrailerLegalSource] = useState<string>('Kenya / Indie');
   const [trailerYear, setTrailerYear] = useState('2025');
   const [trailerDesc, setTrailerDesc] = useState('');
 
@@ -628,6 +631,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
             posterUrl: finalPosterUrl || undefined,
             poster_url: finalPosterUrl || undefined,
             category: movieCategory,
+            legalSource:
+              movieLegalSource === 'auto' ? undefined : movieLegalSource,
             genres: movieGenres,
             ageRating: movieAgeRating,
             frontPage: true,
@@ -642,6 +647,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
         }
 
         setMovies((prev) => [data.movie, ...prev]);
+        if (data.createdTrailer) {
+          setTrailers((prev) => [
+            data.createdTrailer,
+            ...prev.filter((t) => t.id !== data.createdTrailer.id),
+          ]);
+        }
         setStats(data.stats);
         setMovieTitle('');
         setMovieVideoFile(null);
@@ -657,7 +668,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
           setMoviePosterPreviewUrl('');
         }
         setMovieUploadError(null);
-        flashSuccess(`Uploaded "${data.movie.title}" to Cloudinary & saved to catalog.`);
+        flashSuccess(
+          data.createdTrailer
+            ? `Uploaded "${data.movie.title}" & auto-created FunZone trailer.`
+            : `Uploaded "${data.movie.title}" to Cloudinary & saved to catalog.`
+        );
         onCatalogMutated();
       } catch (err) {
         const msg =
@@ -686,6 +701,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           youtubeUrl: movieYtUrl,
           tmdbId: movieTmdbId,
           category: movieCategory,
+          legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
           genres: movieGenres,
           ageRating: movieAgeRating,
           frontPage: true,
@@ -699,11 +715,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
         return;
       }
       setMovies((prev) => [data.movie, ...prev]);
+      if (data.createdTrailer) {
+        setTrailers((prev) => [
+          data.createdTrailer,
+          ...prev.filter((t) => t.id !== data.createdTrailer.id),
+        ]);
+      }
       setStats(data.stats);
       setMovieTitle('');
       setMovieYtUrl('');
       setMovieTmdbId('');
-      flashSuccess(`Added "${data.movie.title}" (YouTube/TMDB Stream).`);
+      flashSuccess(
+        data.createdTrailer
+          ? `Added "${data.movie.title}" & auto-created FunZone trailer.`
+          : `Added "${data.movie.title}" (YouTube/TMDB Stream).`
+      );
       onCatalogMutated();
     } catch {
       const msg = 'Network error saving movie.';
@@ -822,6 +848,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         youtubeUrl: trailerYtUrl,
         tmdbId: trailerTmdbId,
         category: trailerCategory,
+        legalSource: trailerLegalSource,
         year: Number(trailerYear),
         description: trailerDesc,
       }),
@@ -1912,6 +1939,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 </div>
 
+                <div className="sm:col-span-2 space-y-1.5">
+                  <label
+                    htmlFor="movie-legal-source"
+                    className="block text-[11px] text-neutral-400"
+                  >
+                    Legal FunZone Source (Auto-creates FunZone trailer for legal full movies)
+                  </label>
+                  <select
+                    id="movie-legal-source"
+                    aria-label="Legal FunZone Source"
+                    value={movieLegalSource}
+                    onChange={(e) => setMovieLegalSource(e.target.value)}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                  >
+                    <option value="auto">Auto-detect Legal Source from Category</option>
+                    {LEGAL_FUNZONE_SOURCES.map((src) => (
+                      <option key={src} value={src}>
+                        {src}
+                      </option>
+                    ))}
+                    <option value="catalog_only">Catalog Only (No FunZone Trailer)</option>
+                  </select>
+                </div>
+
                 {movieUploadError && (
                   <div
                     role="alert"
@@ -2330,7 +2381,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <span>Add FunZone Video (Upload OR YouTube / TMDB)</span>
               </h2>
               <p className="text-xs text-neutral-400">
-                Videos added here appear in the FunZone TikTok feed with Like, Comment, Share, and &ldquo;Request This Movie/Series&rdquo;.
+                Legal-only trailers (Archive.org / Public Domain, Nollywood Official, Bollywood Official, China Official / Youku / Tencent, Kenya / Indie, Cartoons Public Domain). Hollywood or pirated trailers are blocked.
               </p>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -2363,7 +2414,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   type="text"
                   value={trailerTitle}
                   onChange={(e) => setTrailerTitle(e.target.value)}
-                  placeholder="Trailer Title (e.g. Gladiator II — Official Trailer)"
+                  placeholder="Legal Trailer Title (e.g. Lagos Heist — Official Trailer)"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 {trailerSourceMode === 'upload' ? (
@@ -2415,25 +2466,39 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 )}
                 <select
-                  value={trailerCategory}
-                  onChange={(e) =>
-                    setTrailerCategory(e.target.value as Exclude<CategoryKey, 'All'>)
-                  }
+                  value={trailerLegalSource}
+                  onChange={(e) => setTrailerLegalSource(e.target.value)}
+                  aria-label="FunZone Legal Source"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 >
-                  {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
+                  {LEGAL_FUNZONE_SOURCES.map((src) => (
+                    <option key={src} value={src}>
+                      {src}
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  value={trailerYear}
-                  onChange={(e) => setTrailerYear(e.target.value)}
-                  placeholder="Release Year"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={trailerCategory}
+                    onChange={(e) =>
+                      setTrailerCategory(e.target.value as Exclude<CategoryKey, 'All'>)
+                    }
+                    className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    value={trailerYear}
+                    onChange={(e) => setTrailerYear(e.target.value)}
+                    placeholder="Release Year"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                  />
+                </div>
                 <input
                   type="text"
                   value={trailerDesc}
@@ -2445,7 +2510,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   type="submit"
                   className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold"
                 >
-                  Publish Trailer to FunZone
+                  Publish Legal Trailer to FunZone
                 </button>
               </form>
             </section>
@@ -2471,7 +2536,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         {trl.title}
                       </p>
                       <p className="text-[11px] text-neutral-400 truncate">
-                        {trl.category} · {trl.year} ·{' '}
+                        {trl.legalSource || trl.category} · {trl.year} ·{' '}
                         {trl.videoType === 'upload' ? 'Uploaded MP4' : `YouTube: ${trl.youtubeId}`}
                       </p>
                     </div>

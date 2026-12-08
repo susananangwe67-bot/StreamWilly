@@ -63,6 +63,11 @@ import type {
 import { sendResetCode, sendVerificationCode } from './src/utils/email';
 import { checkContentSafety } from './src/utils/safetyFilter';
 import { sanitizeStreamWillySettings } from './src/utils/settings';
+import {
+  inferLegalSourceFromMetadata,
+  isLegalFunZoneCandidate,
+  normalizeLegalMatchTitle,
+} from './src/utils/legalFunZone';
 import { partitionFunZoneTrailers } from './src/utils/trailerPartition';
 import {
   classifyAndFilterYouTubeVideo,
@@ -1978,6 +1983,23 @@ async function startServer() {
       tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]]
     );
     const ageRating = normalizeAgeRating(req.body?.ageRating);
+    const rawLegalSource = String(req.body?.legalSource || '').trim();
+    const movieDescription =
+      rawDescription ||
+      tmdb.overview ||
+      ytDesc ||
+      'Full-length feature presentation.';
+    const resolvedLegalSource =
+      rawLegalSource === 'catalog_only'
+        ? null
+        : inferLegalSourceFromMetadata({
+            legalSource: rawLegalSource || undefined,
+            category,
+            genres: movieGenres,
+            year: resolvedYear,
+            title: cleanTitle,
+            description: movieDescription,
+          });
 
     const newMovie: MovieItem = {
       id: `mov-${crypto.randomUUID().slice(0, 8)}`,
@@ -1986,6 +2008,7 @@ async function startServer() {
       videoType: hasUploadedVideo ? requestedVideoType : 'youtube',
       videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
       tmdbId: tmdb.tmdbId || parsedTmdbId || undefined,
+      legalSource: resolvedLegalSource || undefined,
       title: cleanTitle,
       youtubeTitle,
       year: resolvedYear,
@@ -1995,11 +2018,7 @@ async function startServer() {
       ageRating,
       genres: movieGenres,
       category,
-      description:
-        rawDescription ||
-        tmdb.overview ||
-        ytDesc ||
-        'Full-length feature presentation.',
+      description: movieDescription,
       posterUrl:
         (hasUploadedPoster ? rawPosterUrl : '') ||
         tmdb.posterUrl ||
@@ -2021,8 +2040,64 @@ async function startServer() {
     };
 
     store.movies.unshift(newMovie);
+
+    let createdTrailer: AdminTrailer | null = null;
+    if (
+      resolvedLegalSource &&
+      (tmdb.trailerYoutubeId || hasUploadedVideo || youtubeId)
+    ) {
+      const normMovieTitle = normalizeLegalMatchTitle(newMovie.title);
+      const existingTrailer = store.trailers.find(
+        (t) =>
+          (newMovie.tmdbId && t.tmdbId === newMovie.tmdbId) ||
+          (normMovieTitle && normalizeLegalMatchTitle(t.title) === normMovieTitle)
+      );
+
+      if (existingTrailer) {
+        existingTrailer.linkedMovieId = newMovie.id;
+        existingTrailer.isUpcoming = false;
+        existingTrailer.legalSource = resolvedLegalSource;
+        if (!existingTrailer.posterUrl) {
+          existingTrailer.posterUrl = newMovie.posterUrl;
+        }
+        createdTrailer = existingTrailer;
+      } else {
+        const trailerUsesYoutube = Boolean(tmdb.trailerYoutubeId || (!hasUploadedVideo && youtubeId));
+        createdTrailer = {
+          id: `trl-${crypto.randomUUID().slice(0, 8)}`,
+          tmdbId: newMovie.tmdbId,
+          mediaType: 'movie',
+          isUpcoming: false,
+          linkedMovieId: newMovie.id,
+          legalSource: resolvedLegalSource,
+          title: `${newMovie.title} — Official Trailer`,
+          youtubeId: tmdb.trailerYoutubeId || (!hasUploadedVideo ? youtubeId : ''),
+          videoType: trailerUsesYoutube ? 'youtube' : 'upload',
+          videoUrl: !trailerUsesYoutube && hasUploadedVideo ? rawVideoUrl : undefined,
+          category: newMovie.category,
+          year: newMovie.year,
+          description: newMovie.description,
+          posterUrl: newMovie.posterUrl,
+          createdAt: new Date().toISOString(),
+        };
+        store.trailers.unshift(createdTrailer);
+      }
+
+      if (normMovieTitle) {
+        for (const reqEntry of store.requests) {
+          if (normalizeLegalMatchTitle(reqEntry.title) === normMovieTitle) {
+            reqEntry.status = 'fulfilled';
+          }
+        }
+      }
+    }
+
     saveStore(store);
-    res.status(201).json({ movie: newMovie, stats: computeAdminStats(store) });
+    res.status(201).json({
+      movie: newMovie,
+      createdTrailer,
+      stats: computeAdminStats(store),
+    });
   });
 
   // Protected: Approve, toggle Front Page, or update Genres / Age Rating
@@ -2054,6 +2129,12 @@ async function startServer() {
     if (store.movies.length === before) {
       res.status(404).json({ error: 'Movie not found' });
       return;
+    }
+    for (const trl of store.trailers) {
+      if (trl.linkedMovieId === req.params.id) {
+        delete trl.linkedMovieId;
+        trl.isUpcoming = true;
+      }
     }
     saveStore(store);
     res.json({ deletedId: req.params.id, stats: computeAdminStats(store) });
@@ -2139,11 +2220,26 @@ async function startServer() {
       tmdb.genres.length > 0 ? tmdb.genres : ['Thriller', 'Drama']
     );
     const ageRating = normalizeAgeRating(req.body?.ageRating);
+    const rawLegalSource = String(req.body?.legalSource || '').trim();
+    const seriesDesc =
+      rawDescription || tmdb.overview || 'Full-length episodic series.';
+    const resolvedLegalSource =
+      rawLegalSource === 'catalog_only'
+        ? null
+        : inferLegalSourceFromMetadata({
+            legalSource: rawLegalSource || undefined,
+            category,
+            genres: parsedGenres,
+            year: resolvedYear,
+            title: resolvedTitle,
+            description: seriesDesc,
+          });
 
     const newSeries: SeriesItem = {
       id: `ser-${crypto.randomUUID().slice(0, 8)}`,
       tmdbId: tmdb.tmdbId || parsedTmdbId || undefined,
       trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
+      legalSource: resolvedLegalSource || undefined,
       title: resolvedTitle.toUpperCase(),
       year: resolvedYear,
       rating: tmdb.rating || 8.0,
@@ -2151,7 +2247,7 @@ async function startServer() {
       ageRating,
       genres: parsedGenres,
       category,
-      description: rawDescription || tmdb.overview || 'Full-length episodic series.',
+      description: seriesDesc,
       posterUrl: poster,
       backdropUrl: backdrop,
       approved: true,
@@ -2162,8 +2258,61 @@ async function startServer() {
     };
 
     store.series.unshift(newSeries);
+
+    let createdTrailer: AdminTrailer | null = null;
+    if (
+      resolvedLegalSource &&
+      (tmdb.trailerYoutubeId || hasUploadedVideo || youtubeId)
+    ) {
+      const normSeriesTitle = normalizeLegalMatchTitle(newSeries.title);
+      const existingTrailer = store.trailers.find(
+        (t) =>
+          (newSeries.tmdbId && t.tmdbId === newSeries.tmdbId) ||
+          (normSeriesTitle && normalizeLegalMatchTitle(t.title) === normSeriesTitle)
+      );
+
+      if (existingTrailer) {
+        existingTrailer.linkedSeriesId = newSeries.id;
+        existingTrailer.isUpcoming = false;
+        existingTrailer.legalSource = resolvedLegalSource;
+        createdTrailer = existingTrailer;
+      } else {
+        const trailerUsesYoutube = Boolean(tmdb.trailerYoutubeId || (!hasUploadedVideo && youtubeId));
+        createdTrailer = {
+          id: `trl-${crypto.randomUUID().slice(0, 8)}`,
+          tmdbId: newSeries.tmdbId,
+          mediaType: 'tv',
+          isUpcoming: false,
+          linkedSeriesId: newSeries.id,
+          legalSource: resolvedLegalSource,
+          title: `${resolvedTitle} — Official Trailer`,
+          youtubeId: tmdb.trailerYoutubeId || (!hasUploadedVideo ? youtubeId || '' : ''),
+          videoType: trailerUsesYoutube ? 'youtube' : 'upload',
+          videoUrl: !trailerUsesYoutube && hasUploadedVideo ? rawVideoUrl : undefined,
+          category: newSeries.category,
+          year: newSeries.year,
+          description: newSeries.description,
+          posterUrl: newSeries.posterUrl,
+          createdAt: new Date().toISOString(),
+        };
+        store.trailers.unshift(createdTrailer);
+      }
+
+      if (normSeriesTitle) {
+        for (const reqEntry of store.requests) {
+          if (normalizeLegalMatchTitle(reqEntry.title) === normSeriesTitle) {
+            reqEntry.status = 'fulfilled';
+          }
+        }
+      }
+    }
+
     saveStore(store);
-    res.status(201).json({ series: newSeries, stats: computeAdminStats(store) });
+    res.status(201).json({
+      series: newSeries,
+      createdTrailer,
+      stats: computeAdminStats(store),
+    });
   });
 
   app.post('/api/admin/series/:id/episodes', requireAdminAuth, (req, res) => {
@@ -2254,6 +2403,12 @@ async function startServer() {
       res.status(404).json({ error: 'Series not found' });
       return;
     }
+    for (const trl of store.trailers) {
+      if (trl.linkedSeriesId === req.params.id) {
+        delete trl.linkedSeriesId;
+        trl.isUpcoming = true;
+      }
+    }
     saveStore(store);
     res.json({ deletedId: req.params.id, stats: computeAdminStats(store) });
   });
@@ -2274,7 +2429,8 @@ async function startServer() {
     const rawCat: unknown = req.body?.category;
     const category: Exclude<CategoryKey, 'All'> = isValidCategory(rawCat)
       ? rawCat
-      : 'Hollywood Action';
+      : 'Kenyan Movies';
+    const rawLegalSource = String(req.body?.legalSource || '').trim();
     const year = Number(req.body?.year || 2025);
     const description = String(req.body?.description || '').trim();
 
@@ -2295,6 +2451,36 @@ async function startServer() {
       return;
     }
 
+    const resolvedTitle = rawTitle || `${tmdb?.title || 'Spotlight'} — Official Trailer`;
+    const resolvedYear = year >= 1915 && year <= 2035 ? year : tmdb?.year || 2025;
+    const resolvedDesc =
+      description || tmdb?.overview || 'Official legal trailer spotlight on StreamWilly FunZone.';
+
+    if (
+      !isLegalFunZoneCandidate({
+        title: resolvedTitle,
+        description: resolvedDesc,
+        category,
+        legalSource: rawLegalSource || undefined,
+        year: resolvedYear,
+      })
+    ) {
+      res.status(400).json({
+        error:
+          'FunZone only allows legal full-movie trailers (Archive.org / Public Domain, Nollywood Official, Bollywood Official, China Official / Youku / Tencent, Kenya / Indie, or Cartoons Public Domain). Hollywood or pirated trailers are not allowed.',
+      });
+      return;
+    }
+
+    const resolvedLegalSource =
+      inferLegalSourceFromMetadata({
+        title: resolvedTitle,
+        description: resolvedDesc,
+        category,
+        legalSource: rawLegalSource || undefined,
+        year: resolvedYear,
+      }) || undefined;
+
     const posterByCategory: Record<Exclude<CategoryKey, 'All'>, string> = {
       'Hollywood Action': '/src/assets/images/hero_black_ops_1796499196128.jpg',
       Nollywood: '/src/assets/images/poster_nollywood_drama_1796499197675.jpg',
@@ -2304,16 +2490,39 @@ async function startServer() {
 
     const rawPosterUrl = String(req.body?.posterUrl || req.body?.poster_url || '').trim();
     const hasUploadedPoster = isSafePosterImageUrl(rawPosterUrl);
+    const normTitle = normalizeLegalMatchTitle(resolvedTitle);
+    const matchedMovie = store.movies.find(
+      (m) =>
+        m.approved &&
+        !m.isTmdbTrending &&
+        ((parsedTmdbId && m.tmdbId === parsedTmdbId) ||
+          (normTitle && normalizeLegalMatchTitle(m.title) === normTitle))
+    );
+    const matchedSeries = !matchedMovie
+      ? store.series.find(
+          (s) =>
+            s.approved &&
+            !s.isTmdbTrending &&
+            ((parsedTmdbId && s.tmdbId === parsedTmdbId) ||
+              (normTitle && normalizeLegalMatchTitle(s.title) === normTitle))
+        )
+      : undefined;
+
     const trailer: AdminTrailer = {
       id: `trl-${crypto.randomUUID().slice(0, 8)}`,
-      title: rawTitle || `${tmdb?.title || 'Spotlight'} — Official Trailer`,
+      tmdbId: parsedTmdbId || tmdb?.tmdbId || undefined,
+      mediaType: matchedSeries ? 'tv' : 'movie',
+      isUpcoming: !(matchedMovie || matchedSeries),
+      linkedMovieId: matchedMovie?.id,
+      linkedSeriesId: matchedSeries?.id,
+      legalSource: resolvedLegalSource,
+      title: resolvedTitle,
       youtubeId,
       videoType: hasUploadedVideo ? 'upload' : 'youtube',
       videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
       category,
-      year: year >= 1950 && year <= 2035 ? year : tmdb?.year || 2025,
-      description:
-        description || tmdb?.overview || 'Official trailer spotlight on StreamWilly FunZone.',
+      year: resolvedYear,
+      description: resolvedDesc,
       posterUrl:
         (hasUploadedPoster ? rawPosterUrl : '') ||
         tmdb?.backdropUrl ||

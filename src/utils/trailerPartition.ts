@@ -1,4 +1,9 @@
 import type { AdminTrailer } from '../types/streamwilly';
+import {
+  inferLegalSourceFromMetadata,
+  isLegalFunZoneCandidate,
+  normalizeLegalMatchTitle,
+} from './legalFunZone';
 
 export interface CatalogTitleCandidate {
   id?: string;
@@ -7,9 +12,12 @@ export interface CatalogTitleCandidate {
 }
 
 const DEFAULT_SEED_TRAILER_IDS = new Set([
-  'trl-dune-two',
   'trl-nairobi-dawn',
   'trl-lagos-syndicate',
+  'trl-mumbai-express-official',
+  'trl-dragon-jade-youku',
+  'trl-his-girl-friday-pd',
+  'trl-big-buck-bunny-pd',
 ]);
 
 /**
@@ -17,14 +25,7 @@ const DEFAULT_SEED_TRAILER_IDS = new Set([
  * strips trailing "Official Trailer", "Teaser", "Full Movie", release years, and punctuation.
  */
 export function normalizeCatalogTitle(rawTitle: string): string {
-  return String(rawTitle || '')
-    .toLowerCase()
-    .replace(/\s*[—–\-|:]+\s*(official\s+)?(teaser\s+)?trailer.*$/i, '')
-    .replace(/\s*\b(official\s+trailer|full\s+movie|full\s+episode)\b.*$/i, '')
-    .replace(/\(\s*(19|20)\d{2}\s*\)/g, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeLegalMatchTitle(rawTitle);
 }
 
 /**
@@ -65,10 +66,13 @@ export interface PartitionFunZoneParams {
 }
 
 /**
- * Enforces the exclusive split rule:
- * - If a Movie/Series is inside the app, its trailer ONLY appears on its Movie/Series page (NEVER in FunZone).
- * - FunZone ONLY receives trailers for titles NOT present in the app catalog, ordered with
- *   custom admin uploads first, followed by live TMDB Upcoming/Popular unreleased trailers, then remaining non-overlapping fallbacks.
+ * Enforces the Legal-Only FunZone feed rule:
+ * - ONLY trailers from legal categories (Archive.org / Public Domain, Nollywood Official,
+ *   Bollywood Official, China Official / Youku / Tencent, Kenya / Indie, Cartoons Public Domain)
+ *   are allowed. Hollywood / pirated titles (e.g. Dune, Avengers, etc.) are strictly excluded.
+ * - Admin legal trailers (including trailers auto-created when Admin uploads a legal full movie)
+ *   are preserved in FunZone so users can tap "Request" -> "Watch Full Movie Now".
+ * - External TMDB discovery trailers are included only if legal AND not already in the app catalog.
  */
 export function partitionFunZoneTrailers({
   tmdbFunZoneTrailers,
@@ -82,10 +86,13 @@ export function partitionFunZoneTrailers({
   const seedAdminTrailers = adminTrailers.filter((t) =>
     DEFAULT_SEED_TRAILER_IDS.has(t.id)
   );
+  const filteredTmdbPool = tmdbFunZoneTrailers.filter(
+    (t) => !isTitleInAppCatalog(t, inAppMovies, inAppSeries)
+  );
 
   const orderedPool = [
     ...customAdminTrailers,
-    ...tmdbFunZoneTrailers,
+    ...filteredTmdbPool,
     ...seedAdminTrailers,
   ];
 
@@ -97,9 +104,28 @@ export function partitionFunZoneTrailers({
   for (const trailer of orderedPool) {
     if (!trailer.youtubeId && !trailer.videoUrl) continue;
 
-    if (isTitleInAppCatalog(trailer, inAppMovies, inAppSeries)) {
+    if (
+      !isLegalFunZoneCandidate({
+        id: trailer.id,
+        title: trailer.title,
+        description: trailer.description,
+        category: trailer.category,
+        legalSource: trailer.legalSource,
+        year: trailer.year,
+      })
+    ) {
       continue;
     }
+
+    const resolvedLegalSource =
+      inferLegalSourceFromMetadata({
+        id: trailer.id,
+        title: trailer.title,
+        description: trailer.description,
+        category: trailer.category,
+        legalSource: trailer.legalSource,
+        year: trailer.year,
+      }) || trailer.legalSource;
 
     if (typeof trailer.tmdbId === 'number' && trailer.tmdbId > 0) {
       if (seenTmdbIds.has(trailer.tmdbId)) continue;
@@ -120,7 +146,11 @@ export function partitionFunZoneTrailers({
 
     result.push({
       ...trailer,
-      isUpcoming: trailer.isUpcoming ?? true,
+      legalSource: resolvedLegalSource || undefined,
+      isUpcoming:
+        trailer.linkedMovieId || trailer.linkedSeriesId
+          ? false
+          : trailer.isUpcoming ?? true,
     });
   }
 

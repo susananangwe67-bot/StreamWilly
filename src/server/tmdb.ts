@@ -9,6 +9,10 @@ import {
   isTitleInAppCatalog,
   type CatalogTitleCandidate,
 } from '../utils/trailerPartition';
+import {
+  isLegalFunZoneCandidate,
+  type LegalFunZoneSource,
+} from '../utils/legalFunZone';
 import { extractTopCastFromCredits, type RawTmdbCredit } from '../utils/tmdbParser';
 
 export interface TmdbLookupResult {
@@ -516,12 +520,26 @@ interface RawTmdbDiscoveryItem {
   release_date?: string;
   first_air_date?: string;
   original_language?: string;
+  origin_country?: string[];
+  genre_ids?: number[];
   popularity?: number;
 }
 
+function mapLegalSourceToCategory(
+  legalSource: LegalFunZoneSource
+): Exclude<CategoryKey, 'All'> {
+  if (legalSource === 'Nollywood Official') return 'Nollywood';
+  if (legalSource === 'Bollywood Official') return 'Bollywood';
+  if (legalSource === 'Kenya / Indie') return 'Kenyan Movies';
+  if (legalSource === 'China Official / Youku / Tencent') return 'Bollywood';
+  return 'Kenyan Movies';
+}
+
 /**
- * Fetches upcoming & popular movie/TV trailers from TMDB that are NOT already in the app's
- * Movies or Series catalog (strictly extracting YouTube type=Trailer videos).
+ * Fetches legal-only trailers from TMDB targeted exclusively to movies/series
+ * eligible for legal full-length upload (Bollywood, Nollywood, China Official,
+ * Kenya / Indie, Archive.org Public Domain pre-1964, Cartoons Public Domain),
+ * strictly excluding Hollywood studio releases.
  */
 export async function fetchTmdbFunZoneTrailers(
   inAppMovies: CatalogTitleCandidate[],
@@ -537,37 +555,121 @@ export async function fetchTmdbFunZoneTrailers(
     Date.now() - funZonePoolCache.fetchedAt < FUNZONE_CACHE_TTL_MS
   ) {
     return funZonePoolCache.trailers.filter(
-      (trl) => !isTitleInAppCatalog(trl, inAppMovies, inAppSeries)
+      (trl) =>
+        isLegalFunZoneCandidate({
+          id: trl.id,
+          title: trl.title,
+          description: trl.description,
+          category: trl.category,
+          legalSource: trl.legalSource,
+          year: trl.year,
+        }) && !isTitleInAppCatalog(trl, inAppMovies, inAppSeries)
     );
   }
 
   try {
-    const endpoints: Array<{ path: string; kind: 'movie' | 'tv'; page: string }> = [
-      { path: '/movie/upcoming', kind: 'movie', page: '1' },
-      { path: '/tv/on_the_air', kind: 'tv', page: '1' },
-      { path: '/movie/popular', kind: 'movie', page: '1' },
-      { path: '/tv/popular', kind: 'tv', page: '1' },
+    const endpoints: Array<{
+      path: string;
+      kind: 'movie' | 'tv';
+      legalSource: LegalFunZoneSource;
+      params: Record<string, string>;
+    }> = [
+      {
+        path: '/discover/movie',
+        kind: 'movie',
+        legalSource: 'Nollywood Official',
+        params: { with_origin_country: 'NG', sort_by: 'popularity.desc', page: '1' },
+      },
+      {
+        path: '/discover/movie',
+        kind: 'movie',
+        legalSource: 'Bollywood Official',
+        params: { with_original_language: 'hi', sort_by: 'popularity.desc', page: '1' },
+      },
+      {
+        path: '/discover/movie',
+        kind: 'movie',
+        legalSource: 'China Official / Youku / Tencent',
+        params: {
+          with_original_language: 'zh',
+          with_origin_country: 'CN',
+          sort_by: 'popularity.desc',
+          page: '1',
+        },
+      },
+      {
+        path: '/discover/tv',
+        kind: 'tv',
+        legalSource: 'China Official / Youku / Tencent',
+        params: {
+          with_original_language: 'zh',
+          with_origin_country: 'CN',
+          sort_by: 'popularity.desc',
+          page: '1',
+        },
+      },
+      {
+        path: '/discover/movie',
+        kind: 'movie',
+        legalSource: 'Kenya / Indie',
+        params: { with_origin_country: 'KE', sort_by: 'popularity.desc', page: '1' },
+      },
+      {
+        path: '/discover/movie',
+        kind: 'movie',
+        legalSource: 'Archive.org / Public Domain',
+        params: {
+          'primary_release_date.lte': '1963-12-31',
+          sort_by: 'popularity.desc',
+          page: '1',
+        },
+      },
+      {
+        path: '/discover/movie',
+        kind: 'movie',
+        legalSource: 'Cartoons Public Domain',
+        params: {
+          'primary_release_date.lte': '1963-12-31',
+          with_genres: '16',
+          sort_by: 'popularity.desc',
+          page: '1',
+        },
+      },
     ];
 
     const responses = await Promise.all(
       endpoints.map(async (ep) => {
         try {
-          const req = buildTmdbFetchConfig(ep.path, { page: ep.page }, apiKey);
+          const req = buildTmdbFetchConfig(ep.path, ep.params, apiKey);
           const resp = await fetch(req.url, {
             headers: req.headers,
             signal: AbortSignal.timeout(5000),
           });
-          if (!resp.ok) return { kind: ep.kind, items: [] as RawTmdbDiscoveryItem[] };
+          if (!resp.ok) {
+            return {
+              kind: ep.kind,
+              legalSource: ep.legalSource,
+              items: [] as RawTmdbDiscoveryItem[],
+            };
+          }
           const json = (await resp.json()) as { results?: RawTmdbDiscoveryItem[] };
-          return { kind: ep.kind, items: json.results || [] };
+          return {
+            kind: ep.kind,
+            legalSource: ep.legalSource,
+            items: (json.results || []).slice(0, 6),
+          };
         } catch {
-          return { kind: ep.kind, items: [] as RawTmdbDiscoveryItem[] };
+          return {
+            kind: ep.kind,
+            legalSource: ep.legalSource,
+            items: [] as RawTmdbDiscoveryItem[],
+          };
         }
       })
     );
 
     const seenKeys = new Set<string>();
-    const candidates: Array<{
+    type FunZoneCandidate = {
       tmdbId: number;
       kind: 'movie' | 'tv';
       title: string;
@@ -575,15 +677,41 @@ export async function fetchTmdbFunZoneTrailers(
       description: string;
       posterUrl: string;
       category: Exclude<CategoryKey, 'All'>;
-    }> = [];
+      legalSource: LegalFunZoneSource;
+    };
+    const buckets: FunZoneCandidate[][] = [];
 
     for (const group of responses) {
+      const bucket: FunZoneCandidate[] = [];
       for (const item of group.items) {
         const rawTitle = (item.title || item.name || '').trim();
         if (!item.id || !rawTitle || !item.poster_path) continue;
         const dedupKey = `${group.kind}:${item.id}`;
         if (seenKeys.has(dedupKey)) continue;
         seenKeys.add(dedupKey);
+
+        const rawDate = item.release_date || item.first_air_date || '';
+        const parsedYear = Number(rawDate.slice(0, 4));
+        const year =
+          parsedYear >= 1915 && parsedYear <= 2035
+            ? parsedYear
+            : group.legalSource.includes('Public Domain')
+            ? 1955
+            : 2025;
+
+        if (
+          !isLegalFunZoneCandidate({
+            title: rawTitle,
+            description: item.overview || '',
+            year,
+            legalSource: group.legalSource,
+            originalLanguage: item.original_language,
+            originCountries: item.origin_country,
+            genreIds: item.genre_ids,
+          })
+        ) {
+          continue;
+        }
 
         if (
           isTitleInAppCatalog(
@@ -595,29 +723,35 @@ export async function fetchTmdbFunZoneTrailers(
           continue;
         }
 
-        const rawDate = item.release_date || item.first_air_date || '';
-        const parsedYear = Number(rawDate.slice(0, 4));
-        const year = parsedYear >= 1950 && parsedYear <= 2035 ? parsedYear : 2026;
         const posterUrl = `https://image.tmdb.org/t/p/w500${item.poster_path}`;
 
-        candidates.push({
+        bucket.push({
           tmdbId: item.id,
           kind: group.kind,
           title: rawTitle,
           year,
           description:
             item.overview?.trim() ||
-            'Upcoming release — tap Request This Movie/Series to notify Admin.',
+            `Legal ${group.legalSource} spotlight — tap Request to notify Admin.`,
           posterUrl,
-          category: mapLanguageToCategory(item.original_language),
+          category: mapLegalSourceToCategory(group.legalSource),
+          legalSource: group.legalSource,
         });
+      }
+      if (bucket.length > 0) buckets.push(bucket);
+    }
+
+    const candidates: FunZoneCandidate[] = [];
+    const maxBucketLen = buckets.reduce((m, b) => Math.max(m, b.length), 0);
+    for (let i = 0; i < maxBucketLen; i += 1) {
+      for (const b of buckets) {
+        if (b[i]) candidates.push(b[i]);
       }
     }
 
-    const poolTarget = candidates.slice(0, 20);
+    const poolTarget = candidates.slice(0, 24);
     const resolvedTrailers: AdminTrailer[] = [];
 
-    // Fetch /movie/{id}/videos and /tv/{id}/videos (type=Trailer) in parallel batches
     const batchSize = 8;
     for (let i = 0; i < poolTarget.length && resolvedTrailers.length < 14; i += batchSize) {
       const slice = poolTarget.slice(i, i + batchSize);
@@ -636,6 +770,7 @@ export async function fetchTmdbFunZoneTrailers(
           tmdbId: cand.tmdbId,
           mediaType: cand.kind,
           isUpcoming: true,
+          legalSource: cand.legalSource,
           title: cand.title,
           youtubeId: key,
           videoType: 'youtube',
@@ -656,7 +791,15 @@ export async function fetchTmdbFunZoneTrailers(
     }
 
     return resolvedTrailers.filter(
-      (trl) => !isTitleInAppCatalog(trl, inAppMovies, inAppSeries)
+      (trl) =>
+        isLegalFunZoneCandidate({
+          id: trl.id,
+          title: trl.title,
+          description: trl.description,
+          category: trl.category,
+          legalSource: trl.legalSource,
+          year: trl.year,
+        }) && !isTitleInAppCatalog(trl, inAppMovies, inAppSeries)
     );
   } catch {
     return [];

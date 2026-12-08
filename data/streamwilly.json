@@ -81,16 +81,6 @@
   ],
   "trailers": [
     {
-      "id": "trl-dune-two",
-      "title": "Dune: Part Two — Official Trailer",
-      "youtubeId": "Way9Dexny3w",
-      "category": "Hollywood Action",
-      "year": 2024,
-      "description": "Paul Atreides unites with Chani and the Fremen while seeking revenge against those who destroyed his family.",
-      "posterUrl": "/src/assets/images/hero_black_ops_1796499196128.jpg",
-      "createdAt": "2026-12-06T07:37:59.014Z"
-    },
-    {
       "id": "trl-nairobi-dawn",
       "title": "Nairobi Dawn — Official Trailer",
       "youtubeId": "aqz-KE-bpKQ",
@@ -98,7 +88,8 @@
       "year": 2025,
       "description": "A Rift Valley rescue pilot braves storm crosswinds to deliver critical medical supplies.",
       "posterUrl": "/src/assets/images/poster_kenyan_thriller_1796499198424.jpg",
-      "createdAt": "2026-12-06T06:37:59.014Z"
+      "createdAt": "2026-12-06T06:37:59.014Z",
+      "legalSource": "Kenya / Indie"
     },
     {
       "id": "trl-lagos-syndicate",
@@ -108,7 +99,52 @@
       "year": 2025,
       "description": "Inside Victoria Island’s highest-stakes corporate conspiracy, one prosecutor refuses to back down.",
       "posterUrl": "/src/assets/images/poster_nollywood_drama_1796499197675.jpg",
-      "createdAt": "2026-12-06T05:07:59.014Z"
+      "createdAt": "2026-12-06T05:07:59.014Z",
+      "legalSource": "Nollywood Official"
+    },
+    {
+      "id": "trl-mumbai-express-official",
+      "title": "Mumbai Express — Official Trailer",
+      "youtubeId": "R6MlUcmOul8",
+      "category": "Bollywood",
+      "legalSource": "Bollywood Official",
+      "year": 2025,
+      "description": "A high-speed cross-city thriller following a railway dispatch officer uncovering a gold heist. Official Bollywood release.",
+      "posterUrl": "/src/assets/images/poster_bollywood_action_1796499197998.jpg",
+      "createdAt": "2026-12-08T13:50:27.681Z"
+    },
+    {
+      "id": "trl-dragon-jade-youku",
+      "title": "Legend of Jade Valley — Official Trailer",
+      "youtubeId": "eRsGyueVLvQ",
+      "category": "Bollywood",
+      "legalSource": "China Official / Youku / Tencent",
+      "year": 2025,
+      "description": "An exiled martial archivist guards an ancient scroll across misty mountain passes. Official Youku / Tencent licensed drama.",
+      "posterUrl": "/src/assets/images/hero_black_ops_1796499196128.jpg",
+      "createdAt": "2026-12-08T13:20:27.681Z"
+    },
+    {
+      "id": "trl-his-girl-friday-pd",
+      "title": "His Girl Friday (1940) — Public Domain Trailer",
+      "youtubeId": "TLkA0RELQ1g",
+      "category": "Hollywood Action",
+      "legalSource": "Archive.org / Public Domain",
+      "year": 1940,
+      "description": "Classic fast-talking newsroom comedy preserved in the Archive.org Public Domain film collection.",
+      "posterUrl": "/src/assets/images/series_nightbound_1796499196494.jpg",
+      "createdAt": "2026-12-08T12:50:27.681Z"
+    },
+    {
+      "id": "trl-big-buck-bunny-pd",
+      "title": "Big Buck Bunny — Cartoons Public Domain",
+      "youtubeId": "SkVqJ1SGeL0",
+      "category": "Kenyan Movies",
+      "legalSource": "Cartoons Public Domain",
+      "year": 2008,
+      "description": "Open-licensed Creative Commons animated comedy short available freely under Public Domain / CC-BY terms.",
+      "posterUrl": "/src/assets/images/poster_kenyan_thriller_1796499198424.jpg",
+      "createdAt": "2026-12-08T12:20:27.681Z"
     }
   ],
   "localAds": [],
@@ -182,6 +218,16 @@
   ],
   "requests": [
     {
+      "id": "req-19ef88a7",
+      "userId": "viewer-zcyw4i1j-mxblzzgy",
+      "requesterName": "StreamWilly Viewer",
+      "trailerId": "fz-tmdb-movie-693134",
+      "title": "Dune: Part Two",
+      "type": "movie",
+      "status": "pending",
+      "createdAt": "2026-12-08T15:17:40.487Z"
+    },
+    {
       "id": "req-b939ee62",
       "userId": "viewer-o99qnvlg-mxd2wr8m",
       "requesterName": "StreamWilly Viewer",
@@ -210,15 +256,6 @@
       "type": "movie",
       "status": "pending",
       "createdAt": "2026-12-07T09:06:39.119Z"
-    },
-    {
-      "id": "req-2ddc97ff",
-      "userId": "viewer-kov3byo2-mxbka3r1",
-      "requesterName": "StreamWilly Viewer",
-      "trailerId": "trl-dune-two",
-      "title": "Dune: Part Two — Official Trailer",
-      "status": "fulfilled",
-      "createdAt": "2026-12-06T08:10:31.299Z"
     }
   ],
   "profiles": [],

@@ -27,6 +27,10 @@ import type {
   WatchProgressItem,
 } from '../types/streamwilly';
 import { DEFAULT_AD_CONFIG } from '../utils/adsEngine';
+import {
+  inferLegalSourceFromMetadata,
+  isLegalFunZoneCandidate,
+} from '../utils/legalFunZone';
 import { toPublicUser, type StoredUserAccount } from './userAuth';
 
 export interface PersistentStore {
@@ -64,6 +68,7 @@ const STORE_PATH = path.join(DATA_DIR, 'streamwilly.json');
 const IMG_HERO = '/src/assets/images/hero_black_ops_1796499196128.jpg';
 const IMG_NIGHTBOUND = '/src/assets/images/series_nightbound_1796499196494.jpg';
 const IMG_NOLLYWOOD = '/src/assets/images/poster_nollywood_drama_1796499197675.jpg';
+const IMG_BOLLYWOOD = '/src/assets/images/poster_bollywood_action_1796499197998.jpg';
 const IMG_KENYAN = '/src/assets/images/poster_kenyan_thriller_1796499198424.jpg';
 
 function createSeedStore(): PersistentStore {
@@ -192,36 +197,75 @@ function createSeedStore(): PersistentStore {
 
   const trailers: AdminTrailer[] = [
     {
-      id: 'trl-dune-two',
-      title: 'Dune: Part Two — Official Trailer',
-      youtubeId: 'Way9Dexny3w',
-      category: 'Hollywood Action',
-      year: 2024,
-      description:
-        'Paul Atreides unites with Chani and the Fremen while seeking revenge against those who destroyed his family.',
-      posterUrl: IMG_HERO,
-      createdAt: minAgo(30),
-    },
-    {
       id: 'trl-nairobi-dawn',
       title: 'Nairobi Dawn — Official Trailer',
       youtubeId: 'aqz-KE-bpKQ',
       category: 'Kenyan Movies',
+      legalSource: 'Kenya / Indie',
       year: 2025,
       description:
-        'A Rift Valley rescue pilot braves storm crosswinds to deliver critical medical supplies.',
+        'A Rift Valley rescue pilot braves storm crosswinds to deliver critical medical supplies. Indie Kenya cinema with creator permission.',
       posterUrl: IMG_KENYAN,
-      createdAt: minAgo(90),
+      createdAt: minAgo(30),
     },
     {
       id: 'trl-lagos-syndicate',
       title: 'Lagos Syndicate — Official Trailer',
       youtubeId: 'YE7VzlLtp-4',
       category: 'Nollywood',
+      legalSource: 'Nollywood Official',
       year: 2025,
       description:
-        'Inside Victoria Island’s highest-stakes corporate conspiracy, one prosecutor refuses to back down.',
+        'Inside Victoria Island’s highest-stakes corporate conspiracy, one prosecutor refuses to back down. Official Nollywood release.',
       posterUrl: IMG_NOLLYWOOD,
+      createdAt: minAgo(60),
+    },
+    {
+      id: 'trl-mumbai-express-official',
+      title: 'Mumbai Express — Official Trailer',
+      youtubeId: 'R6MlUcmOul8',
+      category: 'Bollywood',
+      legalSource: 'Bollywood Official',
+      year: 2025,
+      description:
+        'A high-speed cross-city thriller following a railway dispatch officer uncovering a gold heist. Official Bollywood release.',
+      posterUrl: IMG_BOLLYWOOD,
+      createdAt: minAgo(90),
+    },
+    {
+      id: 'trl-dragon-jade-youku',
+      title: 'Legend of Jade Valley — Official Trailer',
+      youtubeId: 'eRsGyueVLvQ',
+      category: 'Bollywood',
+      legalSource: 'China Official / Youku / Tencent',
+      year: 2025,
+      description:
+        'An exiled martial archivist guards an ancient scroll across misty mountain passes. Official Youku / Tencent licensed drama.',
+      posterUrl: IMG_HERO,
+      createdAt: minAgo(120),
+    },
+    {
+      id: 'trl-his-girl-friday-pd',
+      title: 'His Girl Friday (1940) — Public Domain Trailer',
+      youtubeId: 'TLkA0RELQ1g',
+      category: 'Hollywood Action',
+      legalSource: 'Archive.org / Public Domain',
+      year: 1940,
+      description:
+        'Classic fast-talking newsroom comedy preserved in the Archive.org Public Domain film collection.',
+      posterUrl: IMG_NIGHTBOUND,
+      createdAt: minAgo(150),
+    },
+    {
+      id: 'trl-big-buck-bunny-pd',
+      title: 'Big Buck Bunny — Cartoons Public Domain',
+      youtubeId: 'SkVqJ1SGeL0',
+      category: 'Kenyan Movies',
+      legalSource: 'Cartoons Public Domain',
+      year: 2008,
+      description:
+        'Open-licensed Creative Commons animated comedy short available freely under Public Domain / CC-BY terms.',
+      posterUrl: IMG_KENYAN,
       createdAt: minAgo(180),
     },
   ];
@@ -317,10 +361,37 @@ export function loadStore(): PersistentStore {
               cast: Array.isArray(s.cast) ? s.cast : [],
             }))
           : seeded.series,
-      trailers:
-        Array.isArray(parsed.trailers) && parsed.trailers.length > 0
-          ? parsed.trailers
-          : seeded.trailers,
+      trailers: (() => {
+        const rawTrailers = Array.isArray(parsed.trailers) ? parsed.trailers : [];
+        const legalExisting = rawTrailers
+          .filter((t) =>
+            isLegalFunZoneCandidate({
+              id: t.id,
+              title: t.title,
+              description: t.description,
+              category: t.category,
+              legalSource: t.legalSource,
+              year: t.year,
+            })
+          )
+          .map((t) => ({
+            ...t,
+            legalSource:
+              t.legalSource ||
+              inferLegalSourceFromMetadata({
+                id: t.id,
+                title: t.title,
+                description: t.description,
+                category: t.category,
+                year: t.year,
+              }) ||
+              undefined,
+          }));
+        if (legalExisting.length === 0) return seeded.trailers;
+        const existingIds = new Set(legalExisting.map((t) => t.id));
+        const missingSeeds = seeded.trailers.filter((s) => !existingIds.has(s.id));
+        return [...legalExisting, ...missingSeeds];
+      })(),
       localAds: Array.isArray(parsed.localAds) ? parsed.localAds : [],
       channels: Array.isArray(parsed.channels) ? parsed.channels : seeded.channels,
       adConfig: parsed.adConfig || { ...DEFAULT_AD_CONFIG },
@@ -328,7 +399,9 @@ export function loadStore(): PersistentStore {
       likes: Array.isArray(parsed.likes) ? parsed.likes : seeded.likes,
       subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
       feedback: Array.isArray(parsed.feedback) ? parsed.feedback : [],
-      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+      requests: Array.isArray(parsed.requests)
+        ? parsed.requests.filter((r) => r.trailerId !== 'trl-dune-two')
+        : [],
       profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
       watchProgress: Array.isArray(parsed.watchProgress) ? parsed.watchProgress : [],
       users: Array.isArray(parsed.users) ? parsed.users : [],
@@ -344,7 +417,14 @@ export function loadStore(): PersistentStore {
       contactMessages: Array.isArray(parsed.contactMessages) ? parsed.contactMessages : [],
       stats: parsed.stats || seeded.stats,
     };
-    if (!parsed.adminSessionSecret) {
+    const hadBlockedTrailer =
+      Array.isArray(parsed.trailers) &&
+      parsed.trailers.some((t) => t.id === 'trl-dune-two');
+    if (
+      !parsed.adminSessionSecret ||
+      hadBlockedTrailer ||
+      loaded.trailers.length !== (parsed.trailers?.length ?? 0)
+    ) {
       fs.writeFileSync(STORE_PATH, JSON.stringify(loaded, null, 2), 'utf8');
     }
     return loaded;
