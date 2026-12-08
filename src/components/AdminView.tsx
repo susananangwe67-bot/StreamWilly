@@ -6,16 +6,12 @@ import {
   Clapperboard,
   Download,
   Eye,
-  EyeOff,
   FileArchive,
   Film,
   Flag,
   Image as ImageIcon,
   Inbox,
-  KeyRound,
   Layers,
-  Lock,
-  LogOut,
   Mail,
   Megaphone,
   MessageSquare,
@@ -82,19 +78,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onExitAdmin,
   onCatalogMutated,
 }) => {
-  // Server-verified HMAC session held in React memory + HttpOnly cookie (never localStorage)
-  const [authenticated, setAuthenticated] = useState(false);
-  const [checkingAuth, setCheckingAuth] = useState(true);
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
-
-  const [passwordInput, setPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [adminPasswordConfigured, setAdminPasswordConfigured] = useState(true);
-  const [missingEnvError, setMissingEnvError] = useState<string | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
-  const [lockCountdownSec, setLockCountdownSec] = useState(0);
-  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -194,15 +177,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [bannerIdInput, setBannerIdInput] = useState('');
   const [interstitialIdInput, setInterstitialIdInput] = useState('');
 
-  const buildAuthHeaders = useCallback(
-    (json = false): HeadersInit => {
-      const headers: Record<string, string> = {};
-      if (json) headers['Content-Type'] = 'application/json';
-      if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
-      return headers;
-    },
-    [sessionToken]
-  );
+  const buildAuthHeaders = useCallback((json = false): HeadersInit => {
+    const headers: Record<string, string> = {};
+    if (json) headers['Content-Type'] = 'application/json';
+    return headers;
+  }, []);
 
   const flashSuccess = (msg: string) => {
     setErrorMessage(null);
@@ -237,26 +216,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     []
   );
 
-  const handleAdminLogout = useCallback(async () => {
-    await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' }).catch(
-      () => {}
-    );
-    setSessionToken(null);
-    setAuthenticated(false);
-    setPasswordInput('');
-    setAuthError(null);
-  }, []);
-
   const loadOverview = useCallback(async () => {
     const resp = await fetch('/api/admin/overview', {
       credentials: 'include',
       headers: buildAuthHeaders(false),
     });
-    if (resp.status === 401 || resp.status === 503) {
-      setAuthenticated(false);
-      setSessionToken(null);
-      return;
-    }
     if (!resp.ok) return;
     const data = await resp.json();
     setStats(data.stats);
@@ -283,155 +247,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   }, [buildAuthHeaders, epSeriesId]);
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/admin/auth-status', {
-      credentials: 'include',
-      headers: buildAuthHeaders(false),
-    })
-      .then(async (r) => {
-        if (!r.ok) return null;
-        return (await r.json()) as {
-          authenticated?: boolean;
-          adminPasswordConfigured?: boolean;
-          locked?: boolean;
-          lockedUntil?: number | null;
-          remainingSeconds?: number;
-          error?: string | null;
-        };
-      })
-      .then((d) => {
-        if (!active || !d) return;
-        const configured = d.adminPasswordConfigured === true;
-        setAdminPasswordConfigured(configured);
-        setMissingEnvError(
-          configured
-            ? null
-            : d.error ||
-                'Admin password is missing. Please configure ADMIN_PASSWORD in Vercel Environment Variables.'
-        );
-        if (d.locked) {
-          const until =
-            typeof d.lockedUntil === 'number' && d.lockedUntil > Date.now()
-              ? d.lockedUntil
-              : Date.now() + (d.remainingSeconds || 300) * 1000;
-          setLockedUntil(until);
-          setLockCountdownSec(
-            Math.max(1, Math.ceil((until - Date.now()) / 1000))
-          );
-          setAuthError('Access Denied');
-        } else {
-          setLockedUntil(null);
-          setLockCountdownSec(0);
-        }
-        if (d.authenticated && configured) {
-          setAuthenticated(true);
-        } else {
-          setSessionToken(null);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setCheckingAuth(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [buildAuthHeaders]);
-
-  useEffect(() => {
-    if (!lockedUntil) return;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((lockedUntil - Date.now()) / 1000));
-      setLockCountdownSec(remaining);
-      if (remaining <= 0) {
-        setLockedUntil(null);
-        setAuthError(null);
-      }
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [lockedUntil]);
-
-  useEffect(() => {
-    if (authenticated) {
-      void loadOverview();
-    }
-  }, [authenticated, loadOverview]);
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (lockedUntil && lockedUntil > Date.now()) {
-      setAuthError('Access Denied');
-      return;
-    }
-    setAuthError(null);
-    if (!adminPasswordConfigured) {
-      setAuthError(
-        missingEnvError ||
-          'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.'
-      );
-      return;
-    }
-    setAuthSubmitting(true);
-    try {
-      const resp = await fetch('/api/admin/login', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          password: passwordInput,
-        }),
-      });
-      const data = (await resp.json()) as {
-        token?: string;
-        error?: string;
-        locked?: boolean;
-        lockedUntil?: number | null;
-        remainingSeconds?: number;
-        remainingAttempts?: number;
-      };
-      if (!resp.ok || !data.token) {
-        if (resp.status === 503) {
-          setAdminPasswordConfigured(false);
-          setMissingEnvError(
-            data.error ||
-              'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.'
-          );
-        }
-        if (resp.status === 429 || data.locked) {
-          const until =
-            typeof data.lockedUntil === 'number' && data.lockedUntil > Date.now()
-              ? data.lockedUntil
-              : Date.now() + (data.remainingSeconds || 300) * 1000;
-          setLockedUntil(until);
-          setLockCountdownSec(
-            Math.max(1, Math.ceil((until - Date.now()) / 1000))
-          );
-          setPasswordInput('');
-          setAuthError('Access Denied');
-        } else if (typeof data.remainingAttempts === 'number') {
-          setAuthError(
-            `${data.error || 'Wrong Password'} (${data.remainingAttempts} attempt${
-              data.remainingAttempts === 1 ? '' : 's'
-            } remaining)`
-          );
-        } else {
-          setAuthError(data.error || 'Wrong Password');
-        }
-      } else {
-        setLockedUntil(null);
-        setLockCountdownSec(0);
-        setSessionToken(data.token);
-        setPasswordInput('');
-        setAuthenticated(true);
-      }
-    } catch {
-      setAuthError('Unable to reach server to verify Admin Password.');
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
+    void loadOverview();
+  }, [loadOverview]);
 
   const handleImportChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1132,138 +949,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  if (checkingAuth) {
-    return (
-      <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center text-xs text-neutral-400">
-        Verifying admin session...
-      </div>
-    );
-  }
-
-  // Auth Gate Screen (Password-Only, Remembered Persistently)
-  if (!authenticated) {
-    return (
-      <div className="min-h-screen bg-[#0A0A0A] flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-2xl bg-[#141414] border border-white/10 p-6 space-y-5">
-          <div className="flex items-center justify-between">
-            <span className="font-display text-2xl font-extrabold text-white">
-              Stream<span className="text-[#E50914]">Willy</span>
-            </span>
-            <span className="px-2.5 py-1 rounded-md border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider">
-              ADMIN ONLY
-            </span>
-          </div>
-
-          <div className="space-y-1">
-            <h1 className="font-display text-xl font-bold text-white flex items-center gap-2">
-              <Lock className="w-5 h-5 text-[#E50914]" />
-              <span>Admin Sign In</span>
-            </h1>
-            <p className="text-xs text-neutral-400">
-              Enter the Admin Password configured in your server environment to unlock Movies, Series, Trailers, Requests, Reports, and Messages.
-            </p>
-            {!adminPasswordConfigured && (
-              <p
-                role="alert"
-                data-testid="admin-missing-env-error"
-                className="text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/35 rounded-xl px-3 py-2.5 mt-2"
-              >
-                {missingEnvError ||
-                  'Admin password is missing. Configure ADMIN_PASSWORD in Vercel Environment Variables (or Secrets) before signing in.'}
-              </p>
-            )}
-          </div>
-
-          <form onSubmit={handleAuthSubmit} className="space-y-3">
-            <div>
-              <label
-                htmlFor="admin-password"
-                className="block text-[11px] font-semibold text-neutral-300 mb-1"
-              >
-                Admin Password
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="admin-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={1}
-                  disabled={Boolean(lockedUntil && lockCountdownSec > 0)}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  autoComplete="current-password"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Enter Admin Password"
-                  className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none disabled:opacity-50 text-sm text-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] rounded-lg hover:bg-white/10 flex items-center justify-center text-neutral-400"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {lockedUntil && lockCountdownSec > 0 ? (
-              <div
-                role="alert"
-                data-testid="admin-lockout-error"
-                className="text-xs font-semibold text-red-400 bg-red-500/15 border border-red-500/40 rounded-xl px-3.5 py-3 space-y-1"
-              >
-                <p className="text-sm font-bold text-red-300">Access Denied</p>
-                <p className="text-red-300/90 tabular-nums">
-                  Too many wrong attempts. Locked for{' '}
-                  {Math.floor(lockCountdownSec / 60)}m{' '}
-                  {String(lockCountdownSec % 60).padStart(2, '0')}s.
-                </p>
-              </div>
-            ) : (
-              authError && (
-                <p
-                  role="alert"
-                  className="text-xs font-semibold text-red-500 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2"
-                >
-                  {authError}
-                </p>
-              )
-            )}
-
-            <button
-              type="submit"
-              disabled={
-                authSubmitting ||
-                !adminPasswordConfigured ||
-                Boolean(lockedUntil && lockCountdownSec > 0)
-              }
-              className="w-full min-h-[46px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold transition-colors"
-            >
-              {lockedUntil && lockCountdownSec > 0
-                ? 'Access Denied'
-                : authSubmitting
-                  ? 'Verifying...'
-                  : 'Unlock Admin Panel'}
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={onExitAdmin}
-            className="w-full min-h-[42px] rounded-xl bg-white/5 hover:bg-white/10 text-neutral-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Return to StreamWilly App</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   const openInboxCount =
     requests.filter((r) => r.status === 'pending').length +
     feedback.filter((f) => f.status === 'open').length;
@@ -1295,18 +980,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline-flex px-2.5 py-1 rounded-lg border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
+            <span className="inline-flex px-2.5 py-1 rounded-lg border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
               <ShieldAlert className="w-3 h-3" />
               <span>ADMIN ONLY</span>
             </span>
-            <button
-              type="button"
-              onClick={handleAdminLogout}
-              className="min-h-[38px] px-3 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-400 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>LOGOUT</span>
-            </button>
           </div>
         </header>
 
@@ -2999,19 +2676,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   ))}
                 </div>
               )}
-            </section>
-
-            {/* Admin Security: Environment Variable Auth */}
-            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-2">
-              <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-[#E50914]" />
-                <h2 className="font-display text-base font-bold text-white">
-                  Admin Password (Environment Variable)
-                </h2>
-              </div>
-              <p className="text-xs text-neutral-400 leading-relaxed">
-                Admin authentication reads <code className="text-white">ADMIN_PASSWORD</code> strictly from server environment variables (Vercel / Secrets). No password is stored in code or GitHub.
-              </p>
             </section>
 
             {/* Code Export & API Status */}

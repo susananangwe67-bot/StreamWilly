@@ -126,7 +126,7 @@ function getOrCreateBrowserViewerId(): string {
 
 function parseUrlToScreen(pathname: string): ScreenMode {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/admin-secret-2026') return { kind: 'admin' };
+  if (clean === '/admin' || clean === '/admin-secret-2026') return { kind: 'admin' };
   if (clean === '/my-downloads') return { kind: 'myDownloads' };
   if (clean === '/downloads-history') return { kind: 'downloadHistory' };
   if (clean === '/my-list') return { kind: 'myList' };
@@ -150,7 +150,7 @@ function parseUrlToScreen(pathname: string): ScreenMode {
 function screenToUrl(next: ScreenMode): string {
   switch (next.kind) {
     case 'admin':
-      return '/admin-secret-2026';
+      return '/admin';
     case 'myDownloads':
       return '/my-downloads';
     case 'downloadHistory':
@@ -202,7 +202,9 @@ export default function App() {
   const [showWelcome, setShowWelcome] = useState<boolean>(() => {
     if (
       typeof window !== 'undefined' &&
-      window.location.pathname.replace(/\/+$/, '') === '/admin-secret-2026'
+      ['/admin', '/admin-secret-2026'].includes(
+        window.location.pathname.replace(/\/+$/, '')
+      )
     ) {
       return false;
     }

@@ -6,14 +6,6 @@ import JSZip from 'jszip';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
-  ADMIN_SESSION_TTL_MS,
-  isAdminPasswordConfigured,
-  issueAdminToken as issueSignedAdminToken,
-  verifyAdminPasswordInput,
-  verifyAdminToken as verifySignedAdminToken,
-} from './src/server/adminAuth';
-import { AdminLockoutTracker } from './src/server/adminLockout';
-import {
   computeAdminDashboardV2,
   computeAdminStats,
   loadStore,
@@ -87,14 +79,7 @@ const SESSION_SECRET =
   store.adminSessionSecret ||
   crypto.randomBytes(32).toString('hex');
 const ADMIN_COOKIE_NAME = 'sw_admin_session';
-const adminLockout = new AdminLockoutTracker();
 
-function getAdminClientKey(req: Request): string {
-  const forwarded = String(req.headers['x-forwarded-for'] || '')
-    .split(',')[0]
-    .trim();
-  return forwarded || req.ip || req.socket?.remoteAddress || 'default';
-}
 const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
 const UPLOADS_MOVIES_DIR = path.join(UPLOADS_DIR, 'movies');
 const UPLOADS_FUNZONE_DIR = path.join(UPLOADS_DIR, 'funzone');
@@ -104,14 +89,6 @@ for (const dir of [UPLOADS_DIR, UPLOADS_MOVIES_DIR, UPLOADS_FUNZONE_DIR]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-}
-
-function issueAdminToken(): string {
-  return issueSignedAdminToken(SESSION_SECRET);
-}
-
-function verifyAdminToken(token: string): boolean {
-  return verifySignedAdminToken(token, SESSION_SECRET);
 }
 
 function isHttpsRequest(req: Request): boolean {
@@ -154,15 +131,6 @@ function isSameOriginMutation(req: Request): boolean {
   }
 }
 
-function extractAdminTokenFromRequest(req: Request): string {
-  const authHeader = req.headers.authorization || '';
-  if (authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim();
-  }
-  const cookies = parseCookies(req.headers.cookie);
-  return cookies[ADMIN_COOKIE_NAME] || '';
-}
-
 function requireAdminAuth(req: Request, res: Response, next: NextFunction): void {
   if (
     req.method !== 'GET' &&
@@ -171,17 +139,6 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
     !isSameOriginMutation(req)
   ) {
     res.status(403).json({ error: 'Cross-origin request rejected.' });
-    return;
-  }
-  if (!getEnvAdminPassword()) {
-    res.status(503).json({
-      error: 'Admin password is missing. Configure ADMIN_PASSWORD in Vercel Environment Variables.',
-    });
-    return;
-  }
-  const token = extractAdminTokenFromRequest(req);
-  if (!token || !verifyAdminToken(token)) {
-    res.status(401).json({ error: 'Unauthorized: admin sign-in required.' });
     return;
   }
   next();
@@ -297,10 +254,6 @@ function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
   if (raw === 'series') return 'series';
   if (raw === 'trailer') return 'trailer';
   return 'movie';
-}
-
-function getEnvAdminPassword(): string {
-  return (process.env.ADMIN_PASSWORD || '').trim();
 }
 
 function isSafeCloudinaryMediaUrl(urlStr: string): boolean {
@@ -1591,105 +1544,50 @@ async function startServer() {
   });
 
   // ============================================================================
-  // ADMIN AUTHENTICATION (Password-only, Persistent 30-day HMAC Session)
+  // ADMIN ACCESS (Direct open access — no password required)
   // ============================================================================
 
-  app.get('/api/admin/auth-status', (req, res) => {
-    const envPass = getEnvAdminPassword();
-    const configured = isAdminPasswordConfigured(envPass);
-    const lockout = adminLockout.getStatus(getAdminClientKey(req));
-    const token = extractAdminTokenFromRequest(req);
-    const authenticated = Boolean(configured && token && verifyAdminToken(token));
+  app.get('/api/admin/auth-status', (_req, res) => {
     res.json({
-      authenticated,
+      authenticated: true,
       requiresSecretValue: false,
-      adminPasswordConfigured: configured,
-      locked: lockout.locked,
-      lockedUntil: lockout.lockedUntil,
-      remainingSeconds: lockout.remainingSeconds,
-      error: lockout.locked
-        ? 'Access Denied'
-        : configured
-          ? null
-          : 'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.',
+      adminPasswordConfigured: true,
+      passwordRequired: false,
+      locked: false,
+      lockedUntil: null,
+      remainingSeconds: 0,
+      error: null,
+    });
+  });
+
+  app.get('/api/admin/verify', (_req, res) => {
+    res.json({
+      ok: true,
+      verified: true,
+      authenticated: true,
+      passwordRequired: false,
+    });
+  });
+
+  app.post('/api/admin/verify', (_req, res) => {
+    res.json({
+      ok: true,
+      verified: true,
+      authenticated: true,
+      passwordRequired: false,
     });
   });
 
   app.post('/api/admin/setup-password', (_req, res) => {
-    res.status(403).json({
-      error: 'Admin password is managed strictly via the ADMIN_PASSWORD environment variable.',
-    });
+    res.json({ ok: true, passwordRequired: false });
   });
 
-  app.post('/api/admin/login', (req, res) => {
-    const envPass = getEnvAdminPassword();
-    if (!isAdminPasswordConfigured(envPass)) {
-      res.status(503).json({
-        error: 'Admin password is missing. Please set ADMIN_PASSWORD in Vercel Environment Variables.',
-      });
-      return;
-    }
-
-    const clientKey = getAdminClientKey(req);
-    const existingLock = adminLockout.getStatus(clientKey);
-    if (existingLock.locked) {
-      res.status(429).json({
-        error: 'Access Denied',
-        locked: true,
-        lockedUntil: existingLock.lockedUntil,
-        remainingSeconds: existingLock.remainingSeconds,
-        remainingAttempts: 0,
-      });
-      return;
-    }
-
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    const passOk = verifyAdminPasswordInput({
-      input: password,
-      envPassword: envPass,
-    });
-
-    if (!passOk) {
-      const failStatus = adminLockout.recordFailure(clientKey);
-      if (failStatus.locked) {
-        res.status(429).json({
-          error: 'Access Denied',
-          locked: true,
-          lockedUntil: failStatus.lockedUntil,
-          remainingSeconds: failStatus.remainingSeconds,
-          remainingAttempts: 0,
-        });
-        return;
-      }
-      res.status(401).json({
-        error: 'Wrong Password',
-        locked: false,
-        remainingAttempts: failStatus.remainingAttempts,
-      });
-      return;
-    }
-
-    adminLockout.clear(clientKey);
-    const token = issueAdminToken();
-    const maxAgeMs = ADMIN_SESSION_TTL_MS;
-    const isHttps = isHttpsRequest(req);
-
-    res.cookie(ADMIN_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: isHttps,
-      sameSite: isHttps ? 'none' : 'lax',
-      ...(isHttps ? { partitioned: true } : {}),
-      maxAge: maxAgeMs,
-      path: '/',
-    } as express.CookieOptions);
-
-    res.json({ token, expiresAt: Date.now() + maxAgeMs });
+  app.post('/api/admin/login', (_req, res) => {
+    res.json({ ok: true, authenticated: true, passwordRequired: false });
   });
 
   app.post('/api/admin/change-password', requireAdminAuth, (_req, res) => {
-    res.status(403).json({
-      error: 'Update ADMIN_PASSWORD in Vercel Environment Variables to change the Admin password.',
-    });
+    res.json({ ok: true, passwordRequired: false });
   });
 
   app.post('/api/admin/logout', (req, res) => {
