@@ -61,7 +61,14 @@ import {
   normalizeLegalMatchTitle,
 } from './src/utils/legalFunZone';
 import { partitionFunZoneTrailers } from './src/utils/trailerPartition';
+import { resolvePosterUrl } from './src/utils/posterFallback';
 import {
+  deleteMovieFromSupabase,
+  fetchMoviesFromSupabase,
+  insertMovieToSupabase,
+} from './src/utils/supabaseClient';
+import {
+  buildYouTubeWatchUrl,
   classifyAndFilterYouTubeVideo,
   extractYouTubeChannelIdentifier,
   extractYouTubeVideoId,
@@ -254,6 +261,45 @@ function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
   if (raw === 'series') return 'series';
   if (raw === 'trailer') return 'trailer';
   return 'movie';
+}
+
+function mergeMoviesWithSupabase(
+  localMovies: MovieItem[],
+  supabaseMovies: MovieItem[]
+): MovieItem[] {
+  const byKey = new Map<string, MovieItem>();
+  const normalizedLocal = localMovies.map((m) => ({
+    ...m,
+    posterUrl: resolvePosterUrl(m.posterUrl, m.category),
+    backdropUrl: resolvePosterUrl(m.backdropUrl || m.posterUrl, m.category),
+  }));
+
+  for (const sm of supabaseMovies) {
+    const key = sm.title.trim().toLowerCase() || sm.id;
+    const localMatch = normalizedLocal.find(
+      (lm) => lm.id === sm.id || lm.title.trim().toLowerCase() === key
+    );
+    byKey.set(key, {
+      ...sm,
+      tmdbId: sm.tmdbId || localMatch?.tmdbId,
+      trailerYoutubeId: localMatch?.trailerYoutubeId || sm.trailerYoutubeId,
+      cast: localMatch?.cast?.length ? localMatch.cast : sm.cast,
+      views: Math.max(sm.views || 0, localMatch?.views || 0),
+      youtubeId: sm.youtubeId || localMatch?.youtubeId || '',
+      youtubeUrl: sm.youtubeUrl || localMatch?.youtubeUrl,
+      videoUrl: sm.videoUrl || localMatch?.videoUrl,
+      videoType: sm.videoUrl || localMatch?.videoUrl ? (sm.youtubeId || localMatch?.youtubeId ? sm.videoType : 'upload') : 'youtube',
+    });
+  }
+
+  for (const lm of normalizedLocal) {
+    const key = lm.title.trim().toLowerCase() || lm.id;
+    if (!byKey.has(key)) {
+      byKey.set(key, lm);
+    }
+  }
+
+  return Array.from(byKey.values());
 }
 
 function isSafeCloudinaryMediaUrl(urlStr: string): boolean {
@@ -491,7 +537,15 @@ async function startServer() {
       ? store.subscriptions.some((s) => s.userId === viewerId)
       : false;
 
-    const approvedMovies = store.movies.filter((m) => m.approved);
+    const localApprovedMovies = store.movies.filter((m) => m.approved);
+    const sbMoviesRes = await fetchMoviesFromSupabase().catch(() => ({
+      ok: false,
+      movies: [] as MovieItem[],
+    }));
+    const approvedMovies = mergeMoviesWithSupabase(
+      localApprovedMovies,
+      sbMoviesRes.ok ? sbMoviesRes.movies : []
+    );
     const approvedSeries = store.series.filter((s) => s.approved);
     const tmdbTrending = await fetchTmdbTrendingCatalog();
 
@@ -577,6 +631,53 @@ async function startServer() {
       overview: details.overview,
       genres: details.genres,
       rating: details.rating,
+    });
+  });
+
+  // Live TMDB Metadata Lookup for Admin Add Movie / Series forms
+  app.get('/api/tmdb/lookup', async (req, res) => {
+    const kind = req.query.kind === 'tv' ? 'tv' : 'movie';
+    const rawTmdbInput = String(req.query.tmdbId || '').trim();
+    const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
+    const title = String(req.query.title || '').trim();
+    const apiKey = (process.env.TMDB_API_KEY || '').trim();
+
+    if (!apiKey) {
+      res.json({
+        configured: false,
+        found: false,
+        error: 'TMDB_API_KEY is missing in server Environment Variables.',
+      });
+      return;
+    }
+
+    if (!parsedTmdbId && !title) {
+      res.status(400).json({
+        configured: true,
+        found: false,
+        error: 'Enter a Movie Title or TMDB ID to look up.',
+      });
+      return;
+    }
+
+    const details = parsedTmdbId
+      ? await fetchTmdbById(parsedTmdbId, kind)
+      : await fetchTmdbCastAndDetails(title, kind);
+
+    const found = Boolean(details.tmdbId || details.title || details.posterUrl);
+    res.json({
+      configured: true,
+      found,
+      tmdbId: details.tmdbId,
+      title: details.title,
+      posterUrl: details.posterUrl,
+      backdropUrl: details.backdropUrl,
+      overview: details.overview,
+      year: details.year,
+      rating: details.rating,
+      genres: details.genres,
+      trailerYoutubeId: details.trailerYoutubeId,
+      cast: details.cast,
     });
   });
 
@@ -1603,11 +1704,21 @@ async function startServer() {
   });
 
   // Protected Admin Overview (includes Movies, Series, Admin Trailers, Feedback, Requests, Reports, Messages, Ads)
-  app.get('/api/admin/overview', requireAdminAuth, (_req, res) => {
+  app.get('/api/admin/overview', requireAdminAuth, async (_req, res) => {
+    const sbMoviesRes = await fetchMoviesFromSupabase().catch(() => ({
+      ok: false,
+      movies: [] as MovieItem[],
+      error: undefined as string | undefined,
+    }));
+    const mergedMovies = mergeMoviesWithSupabase(
+      store.movies,
+      sbMoviesRes.ok ? sbMoviesRes.movies : []
+    );
+    const tempStore = { ...store, movies: mergedMovies };
     res.json({
-      stats: computeAdminStats(store),
-      dashboardV2: computeAdminDashboardV2(store),
-      movies: store.movies,
+      stats: computeAdminStats(tempStore),
+      dashboardV2: computeAdminDashboardV2(tempStore),
+      movies: mergedMovies,
       series: store.series,
       trailers: store.trailers,
       feedback: store.feedback,
@@ -1619,6 +1730,8 @@ async function startServer() {
       adConfig: store.adConfig,
       youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
       tmdbApiConfigured: Boolean(process.env.TMDB_API_KEY),
+      supabaseMoviesOk: sbMoviesRes.ok,
+      supabaseMoviesError: sbMoviesRes.error || null,
     });
   });
 
@@ -1866,20 +1979,18 @@ async function startServer() {
       }
     }
 
-    const posterByCategory: Record<Exclude<CategoryKey, 'All'>, string> = {
-      'Hollywood Action': '/src/assets/images/poster_hollywood_action_1796499196891.jpg',
-      Nollywood: '/src/assets/images/poster_nollywood_drama_1796499197675.jpg',
-      Bollywood: '/src/assets/images/poster_bollywood_action_1796499197998.jpg',
-      'Kenyan Movies': '/src/assets/images/poster_kenyan_thriller_1796499198424.jpg',
-    };
-
     const resolvedYear =
       rawYear >= 1950 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
 
-    const movieGenres = normalizeGenresInput(
-      req.body?.genres,
-      tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]]
-    );
+    const useTmdbGenres =
+      req.body?.useTmdbGenres === true || !Array.isArray(req.body?.genres) || req.body.genres.length === 0;
+    const movieGenres =
+      useTmdbGenres && tmdb.genres.length > 0
+        ? tmdb.genres
+        : normalizeGenresInput(
+            req.body?.genres,
+            tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]]
+          );
     const ageRating = normalizeAgeRating(req.body?.ageRating);
     const rawLegalSource = String(req.body?.legalSource || '').trim();
     const movieDescription =
@@ -1899,9 +2010,53 @@ async function startServer() {
             description: movieDescription,
           });
 
+    const resolvedPosterUrl = resolvePosterUrl(
+      (hasUploadedPoster ? rawPosterUrl : '') ||
+        String(req.body?.posterUrl || req.body?.poster_url || '').trim() ||
+        tmdb.posterUrl ||
+        ytThumb ||
+        '',
+      category
+    );
+    const resolvedBackdropUrl = resolvePosterUrl(
+      tmdb.backdropUrl ||
+        (hasUploadedPoster ? rawPosterUrl : '') ||
+        resolvedPosterUrl,
+      category
+    );
+    const resolvedRating =
+      typeof req.body?.rating === 'number' && req.body.rating > 0
+        ? Number(Number(req.body.rating).toFixed(1))
+        : tmdb.rating || 7.8;
+    const resolvedYoutubeUrl = youtubeInput
+      ? buildYouTubeWatchUrl(youtubeInput)
+      : youtubeId
+        ? buildYouTubeWatchUrl(youtubeId)
+        : '';
+
+    const sbInsert = await insertMovieToSupabase({
+      title: cleanTitle,
+      category,
+      youtube_url: resolvedYoutubeUrl,
+      genres: movieGenres,
+      age_rating: ageRating,
+      description: movieDescription,
+      poster_url: resolvedPosterUrl,
+      video_url: hasUploadedVideo ? rawVideoUrl : undefined,
+    });
+
+    if (!sbInsert.ok) {
+      res.status(400).json({
+        error: sbInsert.error || 'Failed to save movie to Supabase.',
+        supabaseCode: sbInsert.code || null,
+      });
+      return;
+    }
+
     const newMovie: MovieItem = {
-      id: `mov-${crypto.randomUUID().slice(0, 8)}`,
+      id: sbInsert.movie?.id || `mov-${crypto.randomUUID().slice(0, 8)}`,
       youtubeId,
+      youtubeUrl: resolvedYoutubeUrl || undefined,
       trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
       videoType: hasUploadedVideo ? requestedVideoType : 'youtube',
       videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
@@ -1912,22 +2067,13 @@ async function startServer() {
       year: resolvedYear,
       durationSeconds,
       durationLabel: formatDuration(durationSeconds),
-      rating: tmdb.rating || 7.8,
+      rating: resolvedRating,
       ageRating,
       genres: movieGenres,
       category,
       description: movieDescription,
-      posterUrl:
-        (hasUploadedPoster ? rawPosterUrl : '') ||
-        tmdb.posterUrl ||
-        ytThumb ||
-        posterByCategory[category],
-      backdropUrl:
-        tmdb.backdropUrl ||
-        (hasUploadedPoster ? rawPosterUrl : '') ||
-        tmdb.posterUrl ||
-        ytThumb ||
-        posterByCategory[category],
+      posterUrl: resolvedPosterUrl,
+      backdropUrl: resolvedBackdropUrl,
       channelTitle: 'StreamWilly',
       approved: true,
       frontPage: req.body?.frontPage !== false,
@@ -1994,6 +2140,8 @@ async function startServer() {
     res.status(201).json({
       movie: newMovie,
       createdTrailer,
+      supabaseSaved: true,
+      supabaseTable: sbInsert.table,
       stats: computeAdminStats(store),
     });
   });
@@ -2021,10 +2169,16 @@ async function startServer() {
     res.json({ movie, stats: computeAdminStats(store) });
   });
 
-  app.delete('/api/admin/movies/:id', requireAdminAuth, (req, res) => {
+  app.delete('/api/admin/movies/:id', requireAdminAuth, async (req, res) => {
+    const targetMovie = store.movies.find((m) => m.id === req.params.id);
+    await deleteMovieFromSupabase({
+      id: req.params.id,
+      title: targetMovie?.title,
+    }).catch(() => {});
+
     const before = store.movies.length;
     store.movies = store.movies.filter((m) => m.id !== req.params.id);
-    if (store.movies.length === before) {
+    if (store.movies.length === before && !req.params.id.startsWith('sb-')) {
       res.status(404).json({ error: 'Movie not found' });
       return;
     }

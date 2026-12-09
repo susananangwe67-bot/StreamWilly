@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Clock, Film, Star } from 'lucide-react';
+import {
+  getFallbackPosterForCategory,
+  resolvePosterUrl,
+} from '../utils/posterFallback';
 
 interface PosterCardProps {
   title: string;
@@ -22,7 +26,15 @@ export const PosterCard: React.FC<PosterCardProps> = ({
   onClick,
   className = '',
 }) => {
+  const fallbackPoster = getFallbackPosterForCategory(genre);
+  const initialSrc = resolvePosterUrl(posterUrl, genre);
+  const [currentSrc, setCurrentSrc] = useState(initialSrc);
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setCurrentSrc(resolvePosterUrl(posterUrl, genre));
+    setImgFailed(false);
+  }, [posterUrl, genre]);
 
   return (
     <button
@@ -34,13 +46,19 @@ export const PosterCard: React.FC<PosterCardProps> = ({
     >
       {/* Pure Poster Artwork Only */}
       <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden bg-[#181818] border border-white/10 shadow-md">
-        {!imgFailed && posterUrl ? (
+        {!imgFailed && currentSrc ? (
           <img
-            src={posterUrl}
+            src={currentSrc}
             alt={title}
             loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
+            onError={() => {
+              if (currentSrc !== fallbackPoster) {
+                setCurrentSrc(fallbackPoster);
+              } else {
+                setImgFailed(true);
+              }
+            }}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (

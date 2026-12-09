@@ -273,7 +273,16 @@ export async function fetchTmdbCastAndDetails(
       }>;
     };
 
-    const topMatch = searchJson.results?.[0];
+    const results = searchJson.results || [];
+    const normalizedNeedle = cleanTitle.toLowerCase();
+    const topMatch =
+      results.find(
+        (r) =>
+          Boolean(r.poster_path) &&
+          (r.title || r.name || '').trim().toLowerCase() === normalizedNeedle
+      ) ||
+      results.find((r) => Boolean(r.poster_path)) ||
+      results[0];
     if (!topMatch?.id) {
       return EMPTY_RESULT;
     }

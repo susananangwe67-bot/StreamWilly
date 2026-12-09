@@ -57,6 +57,7 @@ export interface CastMember {
 export interface MovieItem {
   id: string;
   youtubeId: string;
+  youtubeUrl?: string;
   trailerYoutubeId?: string;
   videoType?: VideoSourceType;
   videoUrl?: string;

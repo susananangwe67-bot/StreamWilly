@@ -40,6 +40,7 @@ import {
   type SubtitleLanguage,
 } from '../utils/subtitles';
 import { formatTimecode } from '../utils/youtubeFilter';
+import { getFallbackPosterForCategory } from '../utils/posterFallback';
 import {
   PRIVACY_EMBED_HOST,
   loadYouTubeIframeAPI,
@@ -104,6 +105,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const playerDomId = `sw-player-${reactId}`;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const ytMountRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
 
@@ -121,6 +123,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const [muted, setMuted] = useState(false);
   const [brightness, setBrightness] = useState(DEFAULT_BRIGHTNESS);
   const [embedUnavailable, setEmbedUnavailable] = useState(false);
+  const [useDirectIframeFallback, setUseDirectIframeFallback] = useState(false);
+  const [iframeEmbedHost, setIframeEmbedHost] = useState(PRIVACY_EMBED_HOST);
+  const [posterFailed, setPosterFailed] = useState(false);
 
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 390,
@@ -268,6 +273,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     setIsBuffering(true);
     setHasEnded(false);
     setEmbedUnavailable(false);
+    setUseDirectIframeFallback(false);
+    setIframeEmbedHost(PRIVACY_EMBED_HOST);
+    setPosterFailed(false);
     setCurrentTime(initialStartSeconds);
     setDuration(fallbackDurationSeconds);
 
@@ -390,7 +398,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     }
 
     loadYouTubeIframeAPI().then(() => {
-      if (!active || !window.YT || !window.YT.Player) {
+      if (!active) return;
+      if (!window.YT || !window.YT.Player || !ytMountRef.current) {
+        setUseDirectIframeFallback(true);
+        setPlayerReady(true);
+        setIsBuffering(false);
         return;
       }
       if (playerRef.current) {
@@ -401,6 +413,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         }
         playerRef.current = null;
       }
+
+      ytMountRef.current.innerHTML = '';
+      const targetEl = document.createElement('div');
+      targetEl.id = playerDomId;
+      targetEl.className = 'w-full h-full pointer-events-none';
+      ytMountRef.current.appendChild(targetEl);
 
       playerRef.current = new window.YT.Player(playerDomId, {
         host: PRIVACY_EMBED_HOST,
@@ -460,11 +478,19 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               onEndedRef.current?.();
             }
           },
-          onError: () => {
-            if (active) {
+          onError: (ev?: { data?: number }) => {
+            if (!active) return;
+            const errCode = ev?.data;
+            if (errCode === 100) {
               setIsBuffering(false);
               setEmbedUnavailable(true);
+              return;
             }
+            // Retry with standard YouTube embed host when nocookie/jsapi player hits host or adapter error
+            setIframeEmbedHost('https://www.youtube.com');
+            setUseDirectIframeFallback(true);
+            setPlayerReady(true);
+            setIsBuffering(false);
           },
         },
       });
@@ -494,6 +520,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           // ignore
         }
         playerRef.current = null;
+      }
+      if (ytMountRef.current) {
+        ytMountRef.current.innerHTML = '';
       }
     };
   }, [youtubeId, videoUrl, useDirectVideo, initialStartSeconds, fallbackDurationSeconds, playerDomId, scheduleAutoHide]);
@@ -839,11 +868,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             : 'relative w-full aspect-video bg-black overflow-hidden'
         }
       >
-        {posterUrl && (
+        {(posterUrl || posterFailed) && (
           <img
-            src={posterUrl}
+            src={posterFailed ? getFallbackPosterForCategory() : posterUrl}
             alt={title}
             referrerPolicy="no-referrer"
+            onError={() => setPosterFailed(true)}
             className="absolute inset-0 w-full h-full object-cover opacity-50 pointer-events-none"
           />
         )}
@@ -892,10 +922,22 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             }
           >
             <div
-              id={playerDomId}
-              className="w-full h-full pointer-events-none"
-              title={title}
+              ref={ytMountRef}
+              className={
+                useDirectIframeFallback
+                  ? 'hidden'
+                  : 'w-full h-full pointer-events-none'
+              }
             />
+            {useDirectIframeFallback && (
+              <iframe
+                src={`${iframeEmbedHost}/embed/${encodeURIComponent(youtubeId)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&controls=0&iv_load_policy=3&start=${Math.floor(initialStartSeconds)}`}
+                title={title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+                className="w-full h-full border-0 pointer-events-none"
+              />
+            )}
           </div>
         )}
 

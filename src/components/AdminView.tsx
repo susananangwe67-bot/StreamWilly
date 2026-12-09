@@ -12,12 +12,15 @@ import {
   Image as ImageIcon,
   Inbox,
   Layers,
+  Loader2,
   Mail,
   Megaphone,
   MessageSquare,
   Plus,
   Send,
   ShieldAlert,
+  Sparkles,
+  Star,
   Trash2,
   Upload,
   Users,
@@ -25,6 +28,16 @@ import {
   Youtube,
 } from 'lucide-react';
 import { uploadToCloudinary } from '../utils/cloudinary';
+import {
+  getFallbackPosterForCategory,
+  resolvePosterUrl,
+} from '../utils/posterFallback';
+import {
+  deleteMovieFromSupabase,
+  fetchMoviesFromSupabase,
+  insertMovieToSupabase,
+} from '../utils/supabaseClient';
+import { buildYouTubeWatchUrl, extractYouTubeVideoId } from '../utils/youtubeFilter';
 import {
   LEGAL_FUNZONE_SOURCES,
   STREAMWILLY_GENRES,
@@ -124,7 +137,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
     useState<Exclude<CategoryKey, 'All'>>('Kenyan Movies');
   const [movieLegalSource, setMovieLegalSource] = useState<string>('auto');
   const [movieGenres, setMovieGenres] = useState<string[]>(['Action']);
+  const [movieGenresCustomized, setMovieGenresCustomized] = useState(false);
   const [movieAgeRating, setMovieAgeRating] = useState<AgeRating>('13+');
+  const [movieDescription, setMovieDescription] = useState('');
+  const [movieTmdbPosterUrl, setMovieTmdbPosterUrl] = useState('');
+  const [movieTmdbRating, setMovieTmdbRating] = useState<number | null>(null);
+  const [movieTmdbYear, setMovieTmdbYear] = useState<number | null>(null);
+  const [fetchingTmdb, setFetchingTmdb] = useState(false);
   const [addingMovie, setAddingMovie] = useState(false);
 
   // Hybrid Create Series (Option 1: Upload Ep1 OR Option 2: YouTube Link / TMDB ID)
@@ -217,32 +236,43 @@ export const AdminView: React.FC<AdminViewProps> = ({
   );
 
   const loadOverview = useCallback(async () => {
-    const resp = await fetch('/api/admin/overview', {
-      credentials: 'include',
-      headers: buildAuthHeaders(false),
-    });
-    if (!resp.ok) return;
-    const data = await resp.json();
-    setStats(data.stats);
-    setDashboardV2(data.dashboardV2 || null);
-    setMovies(data.movies || []);
-    setSeries(data.series || []);
-    setTrailers(data.trailers || []);
-    setRequests(data.requests || []);
-    setFeedback(data.feedback || []);
-    setReports(data.reports || []);
-    setMessages(data.messages || []);
-    setChannels(data.channels || []);
-    setLocalAds(data.localAds || []);
-    setAdConfig(data.adConfig || null);
-    setYtConfigured(Boolean(data.youtubeApiConfigured));
-    setTmdbConfigured(Boolean(data.tmdbApiConfigured));
-    if (data.adConfig) {
-      setBannerIdInput(data.adConfig.bannerUnitId || '');
-      setInterstitialIdInput(data.adConfig.interstitialUnitId || '');
+    try {
+      const resp = await fetch('/api/admin/overview', {
+        credentials: 'include',
+        headers: buildAuthHeaders(false),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        setStats(data.stats);
+        setDashboardV2(data.dashboardV2 || null);
+        setMovies(data.movies || []);
+        setSeries(data.series || []);
+        setTrailers(data.trailers || []);
+        setRequests(data.requests || []);
+        setFeedback(data.feedback || []);
+        setReports(data.reports || []);
+        setMessages(data.messages || []);
+        setChannels(data.channels || []);
+        setLocalAds(data.localAds || []);
+        setAdConfig(data.adConfig || null);
+        setYtConfigured(Boolean(data.youtubeApiConfigured));
+        setTmdbConfigured(Boolean(data.tmdbApiConfigured));
+        if (data.adConfig) {
+          setBannerIdInput(data.adConfig.bannerUnitId || '');
+          setInterstitialIdInput(data.adConfig.interstitialUnitId || '');
+        }
+        if (data.series?.length > 0 && !epSeriesId) {
+          setEpSeriesId(data.series[0].id);
+        }
+        return;
+      }
+    } catch {
+      // Fall back to direct Supabase query on static deployments
     }
-    if (data.series?.length > 0 && !epSeriesId) {
-      setEpSeriesId(data.series[0].id);
+
+    const sbRes = await fetchMoviesFromSupabase();
+    if (sbRes.ok) {
+      setMovies(sbRes.movies);
     }
   }, [buildAuthHeaders, epSeriesId]);
 
@@ -305,17 +335,35 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleDeleteMovie = async (movie: MovieItem) => {
-    const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-      headers: buildAuthHeaders(false),
-    });
-    const data = await resp.json();
-    if (resp.ok) {
+    try {
+      const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: buildAuthHeaders(false),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data) {
+        setMovies((prev) => prev.filter((m) => m.id !== movie.id));
+        if (data.stats) setStats(data.stats);
+        flashSuccess(`Deleted "${movie.title}".`);
+        onCatalogMutated();
+        return;
+      }
+      if (data?.error) {
+        flashError(data.error);
+        return;
+      }
+    } catch {
+      // Fall back to direct Supabase delete if backend endpoint is unavailable
+    }
+
+    const sbDel = await deleteMovieFromSupabase(movie);
+    if (sbDel.ok) {
       setMovies((prev) => prev.filter((m) => m.id !== movie.id));
-      setStats(data.stats);
       flashSuccess(`Deleted "${movie.title}".`);
       onCatalogMutated();
+    } else {
+      flashError(sbDel.error || 'Could not delete movie.');
     }
   };
 
@@ -396,6 +444,106 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleFetchMovieTmdb = async (opts?: { silent?: boolean }) => {
+    const cleanId = movieTmdbId.trim();
+    const cleanTitle = movieTitle.trim();
+    if (!cleanId && !cleanTitle) {
+      if (!opts?.silent) {
+        flashError('Enter a Movie Title or TMDB ID first to fetch from TMDB.');
+      }
+      return;
+    }
+
+    setFetchingTmdb(true);
+    setMovieUploadError(null);
+    try {
+      const params = new URLSearchParams({ kind: 'movie' });
+      if (cleanId) params.set('tmdbId', cleanId);
+      if (cleanTitle) params.set('title', cleanTitle);
+
+      const resp = await fetch(`/api/tmdb/lookup?${params.toString()}`, {
+        credentials: 'include',
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) {
+        if (!opts?.silent) {
+          flashError(data?.error || 'Could not reach TMDB lookup.');
+        }
+        return;
+      }
+      if (!data.configured) {
+        if (!opts?.silent) {
+          flashError(
+            data.error || 'TMDB_API_KEY is missing in server Environment Variables.'
+          );
+        }
+        return;
+      }
+      if (!data.found) {
+        if (!opts?.silent) {
+          flashError(`No TMDB match found for "${cleanId || cleanTitle}".`);
+        }
+        return;
+      }
+
+      if (data.title && (!movieTitle.trim() || Boolean(cleanId))) {
+        setMovieTitle(data.title);
+      }
+      if (data.tmdbId && !cleanId) {
+        setMovieTmdbId(String(data.tmdbId));
+      }
+      if (data.overview) {
+        setMovieDescription(data.overview);
+      }
+      setMovieTmdbPosterUrl(resolvePosterUrl(data.posterUrl, movieCategory));
+      setMovieTmdbRating(
+        typeof data.rating === 'number' && data.rating > 0 ? data.rating : null
+      );
+      setMovieTmdbYear(
+        typeof data.year === 'number' && data.year > 1900 ? data.year : null
+      );
+      if (Array.isArray(data.genres) && data.genres.length > 0 && !movieGenresCustomized) {
+        setMovieGenres(data.genres);
+      }
+      if (!opts?.silent) {
+        flashSuccess(
+          `Loaded TMDB metadata for "${data.title || cleanTitle}"${data.posterUrl ? ' + poster' : ' (using fallback poster)'}.`
+        );
+      }
+    } catch {
+      if (!opts?.silent) {
+        flashError('Could not connect to TMDB lookup service.');
+      }
+    } finally {
+      setFetchingTmdb(false);
+    }
+  };
+
+  const resetMovieFormFields = () => {
+    setMovieTitle('');
+    setMovieYtUrl('');
+    setMovieTmdbId('');
+    setMovieDescription('');
+    setMovieTmdbPosterUrl('');
+    setMovieTmdbRating(null);
+    setMovieTmdbYear(null);
+    setMovieGenres(['Action']);
+    setMovieGenresCustomized(false);
+    setMovieVideoFile(null);
+    setMovieUploadedUrl('');
+    setMovieUploadProgress(null);
+    setMovieUploadName('');
+    setMoviePosterFile(null);
+    setMoviePosterUploadedUrl('');
+    setMoviePosterProgress(null);
+    setMoviePosterName('');
+    if (moviePosterPreviewUrl) {
+      URL.revokeObjectURL(moviePosterPreviewUrl);
+      setMoviePosterPreviewUrl('');
+    }
+    setMovieUploadError(null);
+  };
+
   const handleCreateMovie = async (e: React.FormEvent) => {
     e.preventDefault();
     setMovieUploadError(null);
@@ -436,61 +584,96 @@ export const AdminView: React.FC<AdminViewProps> = ({
           setMoviePosterUploadedUrl(finalPosterUrl);
         }
 
-        const resp = await fetch('/api/admin/movies', {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildAuthHeaders(true),
-          body: JSON.stringify({
-            title: movieTitle.trim(),
-            videoType: 'upload',
-            videoUrl: finalVideoUrl,
-            video_url: finalVideoUrl,
-            posterUrl: finalPosterUrl || undefined,
-            poster_url: finalPosterUrl || undefined,
-            category: movieCategory,
-            legalSource:
-              movieLegalSource === 'auto' ? undefined : movieLegalSource,
-            genres: movieGenres,
-            ageRating: movieAgeRating,
-            frontPage: true,
-          }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          const msg = data.error || 'Could not save uploaded movie.';
-          setMovieUploadError(msg);
-          flashError(msg);
-          return;
+        const effectivePoster = resolvePosterUrl(
+          finalPosterUrl || movieTmdbPosterUrl,
+          movieCategory
+        );
+
+        let backendHandled = false;
+        try {
+          const resp = await fetch('/api/admin/movies', {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildAuthHeaders(true),
+            body: JSON.stringify({
+              title: movieTitle.trim(),
+              videoType: 'upload',
+              videoUrl: finalVideoUrl,
+              video_url: finalVideoUrl,
+              posterUrl: finalPosterUrl || movieTmdbPosterUrl || undefined,
+              poster_url: finalPosterUrl || movieTmdbPosterUrl || undefined,
+              description: movieDescription.trim() || undefined,
+              rating: movieTmdbRating || undefined,
+              year: movieTmdbYear || undefined,
+              tmdbId: movieTmdbId.trim() || undefined,
+              category: movieCategory,
+              legalSource:
+                movieLegalSource === 'auto' ? undefined : movieLegalSource,
+              genres: movieGenres,
+              useTmdbGenres: !movieGenresCustomized,
+              ageRating: movieAgeRating,
+              frontPage: true,
+            }),
+          });
+          const rawText = await resp.text();
+          let data: Record<string, any> | null = null;
+          try {
+            data = rawText ? (JSON.parse(rawText) as Record<string, any>) : null;
+          } catch {
+            data = null;
+          }
+
+          if (data) {
+            backendHandled = true;
+            if (!resp.ok) {
+              const msg = data.error || 'Could not save uploaded movie to Supabase.';
+              setErrorMessage(null);
+              setMovieUploadError(msg);
+              return;
+            }
+            setMovies((prev) => [data!.movie, ...prev]);
+            if (data.createdTrailer) {
+              setTrailers((prev) => [
+                data!.createdTrailer,
+                ...prev.filter((t) => t.id !== data!.createdTrailer.id),
+              ]);
+            }
+            if (data.stats) setStats(data.stats);
+            resetMovieFormFields();
+            flashSuccess(
+              data.createdTrailer
+                ? `Uploaded "${data.movie.title}" to Supabase & auto-created FunZone trailer.`
+                : `Uploaded "${data.movie.title}" to Cloudinary & saved to Supabase.`
+            );
+            onCatalogMutated();
+            return;
+          }
+        } catch {
+          // Fall back to direct Supabase insert below
         }
 
-        setMovies((prev) => [data.movie, ...prev]);
-        if (data.createdTrailer) {
-          setTrailers((prev) => [
-            data.createdTrailer,
-            ...prev.filter((t) => t.id !== data.createdTrailer.id),
-          ]);
+        if (!backendHandled) {
+          const sbRes = await insertMovieToSupabase({
+            title: movieTitle.trim(),
+            category: movieCategory,
+            youtube_url: '',
+            genres: movieGenres,
+            age_rating: movieAgeRating,
+            description: movieDescription.trim() || 'Full-length feature presentation.',
+            poster_url: effectivePoster,
+            video_url: finalVideoUrl,
+          });
+          if (!sbRes.ok || !sbRes.movie) {
+            const msg = sbRes.error || 'Could not save uploaded movie to Supabase.';
+            setErrorMessage(null);
+            setMovieUploadError(msg);
+            return;
+          }
+          setMovies((prev) => [sbRes.movie!, ...prev]);
+          resetMovieFormFields();
+          flashSuccess(`Published "${sbRes.movie.title}" to Supabase!`);
+          onCatalogMutated();
         }
-        setStats(data.stats);
-        setMovieTitle('');
-        setMovieVideoFile(null);
-        setMovieUploadedUrl('');
-        setMovieUploadProgress(null);
-        setMovieUploadName('');
-        setMoviePosterFile(null);
-        setMoviePosterUploadedUrl('');
-        setMoviePosterProgress(null);
-        setMoviePosterName('');
-        if (moviePosterPreviewUrl) {
-          URL.revokeObjectURL(moviePosterPreviewUrl);
-          setMoviePosterPreviewUrl('');
-        }
-        setMovieUploadError(null);
-        flashSuccess(
-          data.createdTrailer
-            ? `Uploaded "${data.movie.title}" & auto-created FunZone trailer.`
-            : `Uploaded "${data.movie.title}" to Cloudinary & saved to catalog.`
-        );
-        onCatalogMutated();
       } catch (err) {
         const msg =
           err instanceof Error
@@ -506,52 +689,115 @@ export const AdminView: React.FC<AdminViewProps> = ({
       return;
     }
 
-    setAddingMovie(true);
-    try {
-      const resp = await fetch('/api/admin/movies', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(true),
-        body: JSON.stringify({
-          title: movieTitle,
-          videoType: 'youtube',
-          youtubeUrl: movieYtUrl,
-          tmdbId: movieTmdbId,
-          category: movieCategory,
-          legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
-          genres: movieGenres,
-          ageRating: movieAgeRating,
-          frontPage: true,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        const msg = data.error || 'Could not add movie.';
-        setMovieUploadError(msg);
-        flashError(msg);
-        return;
-      }
-      setMovies((prev) => [data.movie, ...prev]);
-      if (data.createdTrailer) {
-        setTrailers((prev) => [
-          data.createdTrailer,
-          ...prev.filter((t) => t.id !== data.createdTrailer.id),
-        ]);
-      }
-      setStats(data.stats);
-      setMovieTitle('');
-      setMovieYtUrl('');
-      setMovieTmdbId('');
-      flashSuccess(
-        data.createdTrailer
-          ? `Added "${data.movie.title}" & auto-created FunZone trailer.`
-          : `Added "${data.movie.title}" (YouTube/TMDB Stream).`
-      );
-      onCatalogMutated();
-    } catch {
-      const msg = 'Network error saving movie.';
+    const cleanTitle = movieTitle.trim();
+    const cleanYt = movieYtUrl.trim();
+    const cleanTmdb = movieTmdbId.trim();
+
+    if (!cleanTitle && !cleanTmdb) {
+      const msg = 'Enter a Movie Title or TMDB ID.';
       setMovieUploadError(msg);
       flashError(msg);
+      return;
+    }
+    if (!cleanYt && !cleanTmdb) {
+      const msg = 'Paste a valid YouTube Link or TMDB ID.';
+      setMovieUploadError(msg);
+      flashError(msg);
+      return;
+    }
+
+    setAddingMovie(true);
+    try {
+      let backendHandled = false;
+      try {
+        const resp = await fetch('/api/admin/movies', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({
+            title: cleanTitle,
+            videoType: 'youtube',
+            youtubeUrl: cleanYt,
+            tmdbId: cleanTmdb,
+            description: movieDescription.trim() || undefined,
+            posterUrl: movieTmdbPosterUrl || undefined,
+            rating: movieTmdbRating || undefined,
+            year: movieTmdbYear || undefined,
+            category: movieCategory,
+            legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
+            genres: movieGenres,
+            useTmdbGenres: !movieGenresCustomized,
+            ageRating: movieAgeRating,
+            frontPage: true,
+          }),
+        });
+        const rawText = await resp.text();
+        let data: Record<string, any> | null = null;
+        try {
+          data = rawText ? (JSON.parse(rawText) as Record<string, any>) : null;
+        } catch {
+          data = null;
+        }
+
+        if (data) {
+          backendHandled = true;
+          if (!resp.ok) {
+            const msg = data.error || 'Could not save movie to Supabase.';
+            setErrorMessage(null);
+            setMovieUploadError(msg);
+            return;
+          }
+          setMovies((prev) => [data!.movie, ...prev]);
+          if (data.createdTrailer) {
+            setTrailers((prev) => [
+              data!.createdTrailer,
+              ...prev.filter((t) => t.id !== data!.createdTrailer.id),
+            ]);
+          }
+          if (data.stats) setStats(data.stats);
+          resetMovieFormFields();
+          flashSuccess(
+            data.createdTrailer
+              ? `Published "${data.movie.title}" to Supabase & created FunZone trailer!`
+              : `Published "${data.movie.title}" to Supabase!`
+          );
+          onCatalogMutated();
+          return;
+        }
+      } catch {
+        // Fall through to direct browser Supabase insert
+      }
+
+      if (!backendHandled) {
+        const ytId = extractYouTubeVideoId(cleanYt) || '';
+        const watchUrl = ytId ? buildYouTubeWatchUrl(ytId) : cleanYt;
+        const sbRes = await insertMovieToSupabase({
+          title: cleanTitle || `Movie #${cleanTmdb}`,
+          category: movieCategory,
+          youtube_url: watchUrl,
+          genres: movieGenres,
+          age_rating: movieAgeRating,
+          description: movieDescription.trim() || 'Full-length feature presentation.',
+          poster_url: resolvePosterUrl(movieTmdbPosterUrl, movieCategory),
+        });
+        if (!sbRes.ok || !sbRes.movie) {
+          const msg = sbRes.error || 'Could not save movie to Supabase.';
+          setErrorMessage(null);
+          setMovieUploadError(msg);
+          return;
+        }
+        setMovies((prev) => [sbRes.movie!, ...prev]);
+        resetMovieFormFields();
+        flashSuccess(`Published "${sbRes.movie.title}" to Supabase!`);
+        onCatalogMutated();
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not connect to Supabase to save movie.';
+      setErrorMessage(null);
+      setMovieUploadError(msg);
     } finally {
       setAddingMovie(false);
     }
@@ -1549,39 +1795,117 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       type="text"
                       value={movieYtUrl}
                       onChange={(e) => setMovieYtUrl(e.target.value)}
-                      placeholder="YouTube Link or Video ID (optional if TMDB ID)"
+                      placeholder="YouTube Link or Video ID (e.g. https://youtu.be/...)"
                       aria-label="Movie YouTube Link"
                       className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                     />
-                    <input
-                      type="text"
-                      value={movieTmdbId}
-                      onChange={(e) => setMovieTmdbId(e.target.value)}
-                      placeholder="TMDB ID or Link (e.g. 533535)"
-                      aria-label="Movie TMDB ID"
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={movieTmdbId}
+                        onChange={(e) => setMovieTmdbId(e.target.value)}
+                        onBlur={() => {
+                          if (movieTmdbId.trim() && !movieTmdbPosterUrl) {
+                            void handleFetchMovieTmdb({ silent: true });
+                          }
+                        }}
+                        placeholder="TMDB ID or Link (e.g. 533535)"
+                        aria-label="Movie TMDB ID"
+                        className="flex-1 min-w-0 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleFetchMovieTmdb()}
+                        disabled={fetchingTmdb}
+                        data-testid="admin-fetch-tmdb-btn"
+                        className="min-h-[44px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 border border-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        {fetchingTmdb ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-[#E50914]" />
+                        )}
+                        <span>{fetchingTmdb ? 'Fetching...' : 'Auto-Fill TMDB'}</span>
+                      </button>
+                    </div>
                   </>
                 )}
+
+                {/* TMDB Metadata Preview + Description */}
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-3 items-start rounded-xl bg-[#0A0A0A] border border-white/10 p-3">
+                  <div className="w-20 aspect-[3/4] rounded-lg overflow-hidden bg-[#181818] border border-white/15 shrink-0 relative">
+                    <img
+                      src={resolvePosterUrl(
+                        moviePosterPreviewUrl || movieTmdbPosterUrl,
+                        movieCategory
+                      )}
+                      alt={movieTitle || 'Poster preview'}
+                      referrerPolicy="no-referrer"
+                      onError={(ev) => {
+                        const fallback = getFallbackPosterForCategory(movieCategory);
+                        if (ev.currentTarget.getAttribute('src') !== fallback) {
+                          ev.currentTarget.src = fallback;
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="space-y-2 min-w-0 w-full">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-neutral-300">
+                        Description &amp; Poster Preview
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px] text-neutral-400 tabular-nums">
+                        {movieTmdbRating !== null && (
+                          <span className="inline-flex items-center gap-1 text-amber-400 font-bold">
+                            <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                            {movieTmdbRating.toFixed(1)}
+                          </span>
+                        )}
+                        {movieTmdbYear !== null && <span>{movieTmdbYear}</span>}
+                        {movieSourceMode === 'upload' && (movieTmdbId.trim() || movieTitle.trim()) && (
+                          <button
+                            type="button"
+                            onClick={() => handleFetchMovieTmdb()}
+                            disabled={fetchingTmdb}
+                            className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-white inline-flex items-center gap-1"
+                          >
+                            <Sparkles className="w-3 h-3 text-[#E50914]" />
+                            <span>Auto-Fill TMDB</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      value={movieDescription}
+                      onChange={(e) => setMovieDescription(e.target.value)}
+                      rows={3}
+                      placeholder="Movie description (auto-filled from TMDB or type your own)"
+                      aria-label="Movie Description"
+                      className="w-full px-3 py-2 rounded-lg bg-[#141414] border border-white/15 text-xs text-white resize-y"
+                    />
+                  </div>
+                </div>
 
                 {/* Genre Pills & Age Rating */}
                 <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2 space-y-1.5">
                     <span className="block text-[11px] text-neutral-400">Genres</span>
                     <div className="flex flex-wrap gap-1.5">
-                      {STREAMWILLY_GENRES.map((g) => {
+                      {Array.from(new Set([...STREAMWILLY_GENRES, ...movieGenres])).map((g) => {
                         const selected = movieGenres.includes(g);
                         return (
                           <button
                             key={g}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setMovieGenresCustomized(true);
                               setMovieGenres((prev) =>
                                 prev.includes(g)
                                   ? prev.filter((item) => item !== g)
                                   : [...prev, g]
-                              )
-                            }
+                              );
+                            }}
                             className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
                               selected
                                 ? 'bg-[#E50914] border-[#E50914] text-white'

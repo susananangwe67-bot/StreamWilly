@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildYouTubeWatchUrl,
   classifyAndFilterYouTubeVideo,
   extractYouTubeChannelIdentifier,
   extractYouTubeVideoId,
@@ -86,7 +87,10 @@ test('classifyAndFilterYouTubeVideo rejects titles missing Full Movie/Episode/Se
 test('extractYouTubeVideoId and extractYouTubeChannelIdentifier parse common URLs', () => {
   assert.equal(extractYouTubeVideoId('https://www.youtube.com/watch?v=aqz-KE-bpKQ'), 'aqz-KE-bpKQ');
   assert.equal(extractYouTubeVideoId('https://youtu.be/YE7VzlLtp-4'), 'YE7VzlLtp-4');
+  assert.equal(extractYouTubeVideoId('https://youtube.com/shorts/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('www.youtube.com/watch?v=dQw4w9WgXcQ&feature=share'), 'dQw4w9WgXcQ');
   assert.equal(extractYouTubeVideoId('aqz-KE-bpKQ'), 'aqz-KE-bpKQ');
+  assert.equal(buildYouTubeWatchUrl('YE7VzlLtp-4'), 'https://www.youtube.com/watch?v=YE7VzlLtp-4');
   assert.deepEqual(extractYouTubeChannelIdentifier('https://www.youtube.com/channel/UCk8GzjMOrta8yxDcKfylJYw'), {
     type: 'id',
     value: 'UCk8GzjMOrta8yxDcKfylJYw',

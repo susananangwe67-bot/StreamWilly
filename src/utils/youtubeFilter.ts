@@ -74,18 +74,31 @@ export function extractYouTubeVideoId(input: string): string | null {
   if (!trimmed) return null;
   if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
 
+  const candidateUrl = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.includes('youtu')
+      ? `https://${trimmed}`
+      : '';
+  if (!candidateUrl) return null;
+
   try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.replace(/^www\./, '');
+    const parsed = new URL(candidateUrl);
+    const host = parsed.hostname.replace(/^(?:www\.|m\.)/, '').toLowerCase();
     if (host === 'youtu.be') {
       const id = parsed.pathname.slice(1).split('/')[0];
       return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
     }
-    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+    if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
       const vParam = parsed.searchParams.get('v');
       if (vParam && /^[a-zA-Z0-9_-]{11}$/.test(vParam)) return vParam;
       const segments = parsed.pathname.split('/').filter(Boolean);
-      if ((segments[0] === 'embed' || segments[0] === 'live') && segments[1]) {
+      if (
+        (segments[0] === 'embed' ||
+          segments[0] === 'live' ||
+          segments[0] === 'shorts' ||
+          segments[0] === 'v') &&
+        segments[1]
+      ) {
         return /^[a-zA-Z0-9_-]{11}$/.test(segments[1]) ? segments[1] : null;
       }
     }
@@ -94,6 +107,14 @@ export function extractYouTubeVideoId(input: string): string | null {
   }
 
   return null;
+}
+
+export function buildYouTubeWatchUrl(input: string): string {
+  const trimmed = (input || '').trim();
+  if (!trimmed) return '';
+  const id = extractYouTubeVideoId(trimmed);
+  if (id) return `https://www.youtube.com/watch?v=${id}`;
+  return trimmed;
 }
 
 /**

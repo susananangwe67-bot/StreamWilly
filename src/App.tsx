@@ -61,6 +61,7 @@ import {
   saveLocalSettings,
 } from './utils/settings';
 import { recordSecretAdminTap } from './utils/secretAdminTrigger';
+import { fetchMoviesFromSupabase } from './utils/supabaseClient';
 
 type PrimaryTab = 'home' | 'movies' | 'series' | 'funzone' | 'profile';
 type ScreenMode =
@@ -663,27 +664,45 @@ export default function App() {
   };
 
   const fetchCatalog = useCallback(async () => {
+    let loadedFromBackend = false;
     try {
       const [catResp, progResp] = await Promise.all([
         fetch(`/api/catalog?viewerId=${encodeURIComponent(viewerId)}`),
         fetch(`/api/watch-progress?viewerId=${encodeURIComponent(viewerId)}`),
       ]);
       if (catResp.ok) {
-        const data = await catResp.json();
-        setMovies(data.movies || []);
-        setSeries(data.series || []);
-        setTmdbTrendingMovies(data.tmdbTrending?.movies || []);
-        setTmdbTrendingSeries(data.tmdbTrending?.series || []);
-        setTrailers(data.trailers || []);
-        setTrailerEngagement(data.trailerEngagement || {});
-        setLocalAds(data.localAds || []);
-        setAdConfig(data.adConfig || DEFAULT_AD_CONFIG);
-        setYoutubeApiConfigured(Boolean(data.youtubeApiConfigured));
-        setSubscribedToChannel(Boolean(data.subscribedByMe));
+        const data = await catResp.json().catch(() => null);
+        if (data && Array.isArray(data.movies)) {
+          loadedFromBackend = true;
+          const backendMovies = data.movies as MovieItem[];
+          if (data.supabaseMoviesOk === false) {
+            const sbRes = await fetchMoviesFromSupabase();
+            if (sbRes.ok && sbRes.movies.length > 0) {
+              const seen = new Set(backendMovies.map((m) => m.title.toLowerCase()));
+              setMovies([
+                ...backendMovies,
+                ...sbRes.movies.filter((sm) => !seen.has(sm.title.toLowerCase())),
+              ]);
+            } else {
+              setMovies(backendMovies);
+            }
+          } else {
+            setMovies(backendMovies);
+          }
+          setSeries(data.series || []);
+          setTmdbTrendingMovies(data.tmdbTrending?.movies || []);
+          setTmdbTrendingSeries(data.tmdbTrending?.series || []);
+          setTrailers(data.trailers || []);
+          setTrailerEngagement(data.trailerEngagement || {});
+          setLocalAds(data.localAds || []);
+          setAdConfig(data.adConfig || DEFAULT_AD_CONFIG);
+          setYoutubeApiConfigured(Boolean(data.youtubeApiConfigured));
+          setSubscribedToChannel(Boolean(data.subscribedByMe));
+        }
       }
       if (progResp.ok) {
-        const progData = await progResp.json();
-        if (Array.isArray(progData.items) && progData.items.length > 0) {
+        const progData = await progResp.json().catch(() => null);
+        if (progData && Array.isArray(progData.items) && progData.items.length > 0) {
           setWatchProgress(progData.items);
           try {
             localStorage.setItem(
@@ -695,9 +714,17 @@ export default function App() {
           }
         }
       }
-    } finally {
-      setLoading(false);
+    } catch {
+      // Fall back to direct Supabase query below
     }
+
+    if (!loadedFromBackend) {
+      const sbRes = await fetchMoviesFromSupabase();
+      if (sbRes.ok) {
+        setMovies(sbRes.movies);
+      }
+    }
+    setLoading(false);
   }, [viewerId]);
 
   useEffect(() => {

@@ -13,6 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import type { WatchProgressItem } from '../types/streamwilly';
+import {
+  getFallbackPosterForCategory,
+  resolvePosterUrl,
+} from '../utils/posterFallback';
 import { formatTimecode } from '../utils/youtubeFilter';
 
 export interface HeroSlideItem {
@@ -100,9 +104,15 @@ export const HeroBannerCarousel: React.FC<HeroBannerCarouselProps> = ({
       className="relative rounded-2xl overflow-hidden bg-[#121214] border border-white/10 shadow-2xl min-h-[340px] sm:min-h-[420px] flex flex-col justify-end"
     >
       <img
-        src={slide.backdropUrl || slide.posterUrl}
+        src={resolvePosterUrl(slide.backdropUrl || slide.posterUrl)}
         alt={slide.title}
         referrerPolicy="no-referrer"
+        onError={(ev) => {
+          const fb = getFallbackPosterForCategory();
+          if (ev.currentTarget.getAttribute('src') !== fb) {
+            ev.currentTarget.src = fb;
+          }
+        }}
         className="absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-500"
       />
       <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/60 to-black/20" />
@@ -262,9 +272,15 @@ export const ContinueWatchingRow: React.FC<ContinueWatchingRowProps> = ({
               >
                 <div className="relative aspect-video w-full bg-black overflow-hidden">
                   <img
-                    src={item.backdropUrl || item.posterUrl}
+                    src={resolvePosterUrl(item.backdropUrl || item.posterUrl)}
                     alt={item.title}
                     referrerPolicy="no-referrer"
+                    onError={(ev) => {
+                      const fb = getFallbackPosterForCategory();
+                      if (ev.currentTarget.getAttribute('src') !== fb) {
+                        ev.currentTarget.src = fb;
+                      }
+                    }}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
@@ -377,10 +393,16 @@ export const Top10Row: React.FC<Top10RowProps> = ({
 
             <div className="relative z-10 w-[114px] sm:w-[132px] aspect-[3/4] rounded-xl overflow-hidden bg-[#181818] border border-white/15 shadow-lg">
               <img
-                src={item.posterUrl}
+                src={resolvePosterUrl(item.posterUrl)}
                 alt={item.title}
                 loading="lazy"
                 referrerPolicy="no-referrer"
+                onError={(ev) => {
+                  const fb = getFallbackPosterForCategory();
+                  if (ev.currentTarget.getAttribute('src') !== fb) {
+                    ev.currentTarget.src = fb;
+                  }
+                }}
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
               />
               <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black via-black/75 to-transparent" />

@@ -27,6 +27,10 @@ const GENRE_OPTIONS = [
   'Crime',
   'Comedy',
   'Adventure',
+  'Sci-Fi',
+  'Horror',
+  'Romance',
+  'Animation',
 ] as const;
 
 type SortMode = (typeof SORT_OPTIONS)[number]['key'];
@@ -112,7 +116,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
         m.title.toLowerCase().includes(normalized) ||
         m.genres.some((g) => g.toLowerCase().includes(normalized)) ||
         m.category.toLowerCase().includes(normalized) ||
-        m.description.toLowerCase().includes(normalized)
+        m.description.toLowerCase().includes(normalized) ||
+        String(m.year).includes(normalized) ||
+        (m.cast || []).some((c) => c.name.toLowerCase().includes(normalized))
       );
     });
 

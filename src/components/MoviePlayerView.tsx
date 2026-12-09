@@ -17,6 +17,8 @@ import type {
   StreamWillySettings,
   UserAccountPublic,
 } from '../types/streamwilly';
+import { resolvePosterUrl } from '../utils/posterFallback';
+import { extractYouTubeVideoId } from '../utils/youtubeFilter';
 import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
@@ -87,10 +89,12 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   onOpenSignup,
   onShowToast,
 }) => {
+  const initialMovieYoutubeId =
+    movie.youtubeId || extractYouTubeVideoId(movie.youtubeUrl || '') || '';
   const [playNonce, setPlayNonce] = useState(0);
   const [isLandscape, setIsLandscape] = useState(false);
   const [playerMode, setPlayerMode] = useState<'movie' | 'trailer'>(initialMode);
-  const [resolvedYoutubeId, setResolvedYoutubeId] = useState(movie.youtubeId);
+  const [resolvedYoutubeId, setResolvedYoutubeId] = useState(initialMovieYoutubeId);
   const [resolvedTrailerId, setResolvedTrailerId] = useState(
     initialTrailerYoutubeId || movie.trailerYoutubeId || ''
   );
@@ -99,8 +103,10 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   const lastSavedAtRef = useRef(0);
 
   useEffect(() => {
+    const baseYoutubeId =
+      movie.youtubeId || extractYouTubeVideoId(movie.youtubeUrl || '') || '';
     setPlayerMode(initialMode);
-    setResolvedYoutubeId(movie.youtubeId);
+    setResolvedYoutubeId(baseYoutubeId);
     setResolvedTrailerId(
       initialTrailerYoutubeId || movie.trailerYoutubeId || ''
     );
@@ -108,7 +114,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     setShowPostMovieGuestPrompt(false);
 
     const needsTmdbLookup =
-      (!movie.youtubeId && movie.videoType !== 'upload') ||
+      (!baseYoutubeId && movie.videoType !== 'upload') ||
       (!initialTrailerYoutubeId && !movie.trailerYoutubeId) ||
       !movie.cast?.length;
 
@@ -125,11 +131,11 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        if (!movie.youtubeId && data.trailerYoutubeId) {
+        if (!baseYoutubeId && data.trailerYoutubeId) {
           setResolvedYoutubeId(data.trailerYoutubeId);
         }
         if (!initialTrailerYoutubeId && !movie.trailerYoutubeId) {
-          setResolvedTrailerId(data.trailerYoutubeId || movie.youtubeId || '');
+          setResolvedTrailerId(data.trailerYoutubeId || baseYoutubeId || '');
         }
         if ((!movie.cast || movie.cast.length === 0) && Array.isArray(data.cast)) {
           setResolvedCast(data.cast);
@@ -232,7 +238,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         videoType={isTrailerMode ? 'youtube' : movie.videoType}
         videoUrl={isTrailerMode ? undefined : movie.videoUrl}
         title={isTrailerMode ? `${movie.title} — Trailer` : movie.title}
-        posterUrl={movie.backdropUrl || movie.posterUrl}
+        posterUrl={resolvePosterUrl(movie.backdropUrl || movie.posterUrl, movie.category)}
         subtitleKey={`movie:${movie.id}`}
         subtitleOverview={movie.description}
         initialStartSeconds={isTrailerMode ? 0 : initialStartSeconds}

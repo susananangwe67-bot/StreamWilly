@@ -10,6 +10,10 @@ import {
   Star,
 } from 'lucide-react';
 import type { AdConfig, MovieItem, UserAccountPublic } from '../types/streamwilly';
+import {
+  getFallbackPosterForCategory,
+  resolvePosterUrl,
+} from '../utils/posterFallback';
 import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
@@ -183,9 +187,15 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
       <section className="relative">
         <div className="relative h-[260px] sm:h-[360px] w-full overflow-hidden bg-black">
           <img
-            src={movie.backdropUrl || movie.posterUrl}
+            src={resolvePosterUrl(movie.backdropUrl || movie.posterUrl, movie.category)}
             alt={movie.title}
             referrerPolicy="no-referrer"
+            onError={(ev) => {
+              const fb = getFallbackPosterForCategory(movie.category);
+              if (ev.currentTarget.getAttribute('src') !== fb) {
+                ev.currentTarget.src = fb;
+              }
+            }}
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-black/60 to-black/25" />
@@ -194,9 +204,15 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
         <div className="px-4 -mt-24 sm:-mt-28 relative z-10 flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
           <div className="w-28 sm:w-36 aspect-[3/4] rounded-2xl overflow-hidden bg-[#181818] border border-white/15 shadow-2xl shrink-0">
             <img
-              src={movie.posterUrl}
+              src={resolvePosterUrl(movie.posterUrl, movie.category)}
               alt={movie.title}
               referrerPolicy="no-referrer"
+              onError={(ev) => {
+                const fb = getFallbackPosterForCategory(movie.category);
+                if (ev.currentTarget.getAttribute('src') !== fb) {
+                  ev.currentTarget.src = fb;
+                }
+              }}
               className="w-full h-full object-cover"
             />
           </div>
