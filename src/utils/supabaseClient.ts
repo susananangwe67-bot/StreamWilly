@@ -1,5 +1,14 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { AgeRating, CategoryKey, MovieItem } from '../types/streamwilly';
+import type {
+  AdminTrailer,
+  AgeRating,
+  CategoryKey,
+  MovieItem,
+} from '../types/streamwilly';
+import {
+  FUNZONE_ONLY_CATEGORY_SET,
+  mapFunZoneCategoryToAppCategory,
+} from './funZoneCatalog100';
 import { resolvePosterUrl } from './posterFallback';
 import { buildYouTubeWatchUrl, extractYouTubeVideoId } from './youtubeFilter';
 
@@ -88,6 +97,7 @@ export interface SupabaseMovieRow {
   created_at?: string;
   title?: string | null;
   category?: string | null;
+  type?: string | null;
   youtube_url?: string | null;
   genres?: string[] | string | null;
   age_rating?: string | null;
@@ -158,6 +168,70 @@ function normalizeGenresField(
     if (clean.length > 0) return clean;
   }
   return [fallbackCategory.split(' ')[0]];
+}
+
+export function isSupabaseFunZoneRow(row: SupabaseMovieRow): boolean {
+  const genres = normalizeGenresField(row.genres, 'Hollywood Action').map((g) =>
+    g.toLowerCase()
+  );
+  if (genres.includes('funzone')) return true;
+  const rawCategory = String(row.category || '').trim();
+  if (FUNZONE_ONLY_CATEGORY_SET.has(rawCategory)) return true;
+  return false;
+}
+
+export function mapSupabaseRowToFunZoneTrailer(row: SupabaseMovieRow): AdminTrailer {
+  const rawCategory = String(row.category || '').trim() || 'Hollywood';
+  const appCategory = mapFunZoneCategoryToAppCategory(rawCategory);
+  const title = String(row.title || 'Untitled Trailer').trim();
+  const youtubeUrl = String(row.youtube_url || '').trim();
+  const youtubeId = extractYouTubeVideoId(youtubeUrl) || '';
+  const videoUrl = String(row.video_url || '').trim();
+  const parsedTmdb = Number(row.tmdb_id);
+  const tmdbId =
+    Number.isFinite(parsedTmdb) && parsedTmdb > 0 ? Math.round(parsedTmdb) : undefined;
+  const genres = normalizeGenresField(row.genres, appCategory);
+  const inferredSeries =
+    String(row.type || '').toLowerCase() === 'series' ||
+    genres.some((g) => g.toLowerCase() === 'series') ||
+    rawCategory === 'K-Drama' ||
+    rawCategory === 'Series';
+  const mediaType: 'movie' | 'tv' = inferredSeries ? 'tv' : 'movie';
+  const parsedYear = Number(row.year);
+  const year =
+    Number.isFinite(parsedYear) && parsedYear >= 1915 && parsedYear <= 2035
+      ? Math.round(parsedYear)
+      : 2024;
+  const parsedRating = Number(row.rating);
+  const rating =
+    Number.isFinite(parsedRating) && parsedRating > 0
+      ? Number(parsedRating.toFixed(1))
+      : null;
+
+  return {
+    id: tmdbId
+      ? `fz-curated-${mediaType}-${tmdbId}`
+      : `sb-fz-${String(row.id || title).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 28)}`,
+    tmdbId,
+    mediaType,
+    typeLabel: inferredSeries ? 'Series' : 'Movie',
+    isUpcoming: true,
+    isCuratedFunZone: true,
+    funZoneCategory: rawCategory,
+    title,
+    youtubeId,
+    youtubeUrl: youtubeUrl || (youtubeId ? buildYouTubeWatchUrl(youtubeId) : undefined),
+    videoType: videoUrl && !youtubeId ? 'upload' : 'youtube',
+    videoUrl: videoUrl || undefined,
+    category: rawCategory,
+    year,
+    rating,
+    description:
+      String(row.description || '').trim() ||
+      `${rawCategory} trailer spotlight on StreamWilly FunZone.`,
+    posterUrl: resolvePosterUrl(row.poster_url, appCategory),
+    createdAt: row.created_at || new Date().toISOString(),
+  };
 }
 
 export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
@@ -245,11 +319,22 @@ const TABLE_CANDIDATES = ['movies', 'Movies'] as const;
 export async function fetchMoviesFromSupabase(options?: {
   config?: Partial<SupabaseRuntimeConfig>;
   fetchImpl?: FetchLike;
-}): Promise<{ ok: boolean; table?: string; movies: MovieItem[]; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  table?: string;
+  movies: MovieItem[];
+  funZoneTrailers?: AdminTrailer[];
+  error?: string;
+}> {
   const cfg = { ...getSupabaseConfig(), ...options?.config };
   const fetchFn = options?.fetchImpl || fetch;
   if (!cfg.url || !cfg.publishableKey) {
-    return { ok: false, movies: [], error: 'Supabase configuration is missing.' };
+    return {
+      ok: false,
+      movies: [],
+      funZoneTrailers: [],
+      error: 'Supabase configuration is missing.',
+    };
   }
 
   let lastError = 'Could not load movies from Supabase.';
@@ -269,8 +354,14 @@ export async function fetchMoviesFromSupabase(options?: {
         });
         if (resp.ok) {
           const rows = (await resp.json()) as SupabaseMovieRow[];
-          const list = Array.isArray(rows) ? rows.map(mapSupabaseMovieRow) : [];
-          return { ok: true, table, movies: list };
+          const allRows = Array.isArray(rows) ? rows : [];
+          const fullMovies = allRows
+            .filter((r) => !isSupabaseFunZoneRow(r))
+            .map(mapSupabaseMovieRow);
+          const funZoneTrailers = allRows
+            .filter((r) => isSupabaseFunZoneRow(r))
+            .map(mapSupabaseRowToFunZoneTrailer);
+          return { ok: true, table, movies: fullMovies, funZoneTrailers };
         }
         const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
         if (errBody?.code === 'PGRST205') {
@@ -284,29 +375,32 @@ export async function fetchMoviesFromSupabase(options?: {
           continue;
         }
         lastError = formatSupabaseErrorMessage(table, resp.status, errBody);
-        return { ok: false, movies: [], error: lastError };
+        return { ok: false, movies: [], funZoneTrailers: [], error: lastError };
       } catch (err) {
         lastError =
           err instanceof Error ? err.message : 'Network error connecting to Supabase.';
-        return { ok: false, movies: [], error: lastError };
+        return { ok: false, movies: [], funZoneTrailers: [], error: lastError };
       }
     }
 
     if (!missingTable) break;
   }
 
-  return { ok: false, movies: [], error: lastError };
+  return { ok: false, movies: [], funZoneTrailers: [], error: lastError };
 }
 
 export interface SupabaseMovieInsertInput {
   title: string;
-  category: Exclude<CategoryKey, 'All'>;
+  category: Exclude<CategoryKey, 'All'> | string;
   youtube_url: string;
   genres: string[];
-  age_rating: AgeRating;
+  age_rating: AgeRating | string;
   description: string;
   poster_url: string;
   video_url?: string;
+  tmdb_id?: number;
+  type?: 'Movie' | 'Series';
+  year?: number;
 }
 
 export interface SupabaseInsertResult {
@@ -343,6 +437,15 @@ export async function insertMovieToSupabase(
   };
   if (input.video_url && input.video_url.trim()) {
     basePayload.video_url = input.video_url.trim();
+  }
+  if (typeof input.tmdb_id === 'number' && input.tmdb_id > 0) {
+    basePayload.tmdb_id = input.tmdb_id;
+  }
+  if (input.type) {
+    basePayload.type = input.type;
+  }
+  if (typeof input.year === 'number' && input.year >= 1915) {
+    basePayload.year = input.year;
   }
 
   const attemptInsert = async (
@@ -524,3 +627,69 @@ export async function deleteMovieFromSupabase(
   }
   return { ok: true };
 }
+
+export async function syncCuratedFunZoneToSupabase(
+  trailers: AdminTrailer[],
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{ synced: number; skipped: number }> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey || trailers.length === 0) {
+    return { synced: 0, skipped: trailers.length };
+  }
+
+  const existing = await fetchMoviesFromSupabase({ config: cfg, fetchImpl: fetchFn });
+  if (!existing.ok) {
+    return { synced: 0, skipped: trailers.length };
+  }
+
+  const existingKeys = new Set<string>();
+  for (const row of existing.funZoneTrailers || []) {
+    if (row.tmdbId) existingKeys.add(`${row.mediaType || 'movie'}:${row.tmdbId}`);
+    if (row.title) existingKeys.add(row.title.trim().toLowerCase());
+  }
+
+  let synced = 0;
+  let skipped = 0;
+  for (const trl of trailers) {
+    const tmdbKey = trl.tmdbId ? `${trl.mediaType || 'movie'}:${trl.tmdbId}` : '';
+    const titleKey = trl.title.trim().toLowerCase();
+    if ((tmdbKey && existingKeys.has(tmdbKey)) || existingKeys.has(titleKey)) {
+      skipped += 1;
+      continue;
+    }
+
+    const typeLabel: 'Movie' | 'Series' =
+      trl.typeLabel || (trl.mediaType === 'tv' ? 'Series' : 'Movie');
+    const ytUrl =
+      trl.youtubeUrl || (trl.youtubeId ? buildYouTubeWatchUrl(trl.youtubeId) : '');
+    const res = await insertMovieToSupabase(
+      {
+        title: trl.title,
+        tmdb_id: trl.tmdbId,
+        category: trl.funZoneCategory || trl.category,
+        type: typeLabel,
+        youtube_url: ytUrl,
+        genres: ['FunZone', typeLabel],
+        age_rating: '13+',
+        description: trl.description,
+        poster_url: trl.posterUrl,
+        year: trl.year,
+      },
+      { config: cfg, fetchImpl: fetchFn }
+    );
+    if (res.ok) {
+      synced += 1;
+      if (tmdbKey) existingKeys.add(tmdbKey);
+      existingKeys.add(titleKey);
+    } else {
+      break;
+    }
+  }
+
+  return { synced, skipped };
+}
+

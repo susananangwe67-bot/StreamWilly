@@ -722,6 +722,9 @@ export default function App() {
       const sbRes = await fetchMoviesFromSupabase();
       if (sbRes.ok) {
         setMovies(sbRes.movies);
+        if (sbRes.funZoneTrailers && sbRes.funZoneTrailers.length > 0) {
+          setTrailers(sbRes.funZoneTrailers);
+        }
       }
     }
     setLoading(false);

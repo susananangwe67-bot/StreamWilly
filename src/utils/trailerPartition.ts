@@ -60,22 +60,22 @@ export function isTitleInAppCatalog(
 
 export interface PartitionFunZoneParams {
   tmdbFunZoneTrailers: AdminTrailer[];
+  curatedFunZoneTrailers?: AdminTrailer[];
   adminTrailers: AdminTrailer[];
   inAppMovies: CatalogTitleCandidate[];
   inAppSeries: CatalogTitleCandidate[];
 }
 
 /**
- * Enforces the Legal-Only FunZone feed rule:
- * - ONLY trailers from legal categories (Archive.org / Public Domain, Nollywood Official,
- *   Bollywood Official, China Official / Youku / Tencent, Kenya / Indie, Cartoons Public Domain)
- *   are allowed. Hollywood / pirated titles (e.g. Dune, Avengers, etc.) are strictly excluded.
- * - Admin legal trailers (including trailers auto-created when Admin uploads a legal full movie)
- *   are preserved in FunZone so users can tap "Request" -> "Watch Full Movie Now".
- * - External TMDB discovery trailers are included only if legal AND not already in the app catalog.
+ * Builds the FunZone vertical trailer feed:
+ * - Preserves custom admin trailers & existing discovery trailers (e.g. Ramayana, Jagun Jagun 2).
+ * - Merges all 100 curated FunZone trailers (Bollywood, Chinese, K-Drama, Cartoons, Hollywood,
+ *   Nollywood, Japanese, Series) without deleting existing posts.
+ * - Deduplicates by (mediaType + tmdbId) and normalized title while keeping curated items intact.
  */
 export function partitionFunZoneTrailers({
   tmdbFunZoneTrailers,
+  curatedFunZoneTrailers = [],
   adminTrailers,
   inAppMovies,
   inAppSeries,
@@ -93,20 +93,27 @@ export function partitionFunZoneTrailers({
   const orderedPool = [
     ...customAdminTrailers,
     ...filteredTmdbPool,
+    ...curatedFunZoneTrailers,
     ...seedAdminTrailers,
   ];
 
-  const seenTmdbIds = new Set<number>();
+  const seenMediaTmdbIds = new Set<string>();
   const seenYoutubeIds = new Set<string>();
   const seenTitles = new Set<string>();
   const result: AdminTrailer[] = [];
 
   for (const trailer of orderedPool) {
-    if (!trailer.youtubeId && !trailer.videoUrl) continue;
+    const isCurated = Boolean(
+      trailer.isCuratedFunZone || trailer.id.startsWith('fz-curated-')
+    );
+
+    if (!isCurated && !trailer.youtubeId && !trailer.videoUrl) continue;
 
     if (
+      !isCurated &&
       !isLegalFunZoneCandidate({
         id: trailer.id,
+        isCuratedFunZone: trailer.isCuratedFunZone,
         title: trailer.title,
         description: trailer.description,
         category: trailer.category,
@@ -117,23 +124,25 @@ export function partitionFunZoneTrailers({
       continue;
     }
 
-    const resolvedLegalSource =
-      inferLegalSourceFromMetadata({
-        id: trailer.id,
-        title: trailer.title,
-        description: trailer.description,
-        category: trailer.category,
-        legalSource: trailer.legalSource,
-        year: trailer.year,
-      }) || trailer.legalSource;
+    const resolvedLegalSource = isCurated
+      ? trailer.legalSource
+      : inferLegalSourceFromMetadata({
+          id: trailer.id,
+          title: trailer.title,
+          description: trailer.description,
+          category: trailer.category,
+          legalSource: trailer.legalSource,
+          year: trailer.year,
+        }) || trailer.legalSource;
 
     if (typeof trailer.tmdbId === 'number' && trailer.tmdbId > 0) {
-      if (seenTmdbIds.has(trailer.tmdbId)) continue;
-      seenTmdbIds.add(trailer.tmdbId);
+      const kindKey = `${trailer.mediaType || 'movie'}:${trailer.tmdbId}`;
+      if (seenMediaTmdbIds.has(kindKey)) continue;
+      seenMediaTmdbIds.add(kindKey);
     }
 
     const ytKey = trailer.youtubeId?.trim();
-    if (ytKey) {
+    if (ytKey && !isCurated) {
       if (seenYoutubeIds.has(ytKey)) continue;
       seenYoutubeIds.add(ytKey);
     }

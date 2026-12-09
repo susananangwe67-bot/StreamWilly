@@ -72,11 +72,13 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
   onToggleMute,
   onTimeUpdate,
 }) => {
-  const domId = `sw-fz-${useId().replace(/:/g, '')}`;
+  const playerHostId = `sw-fz-${useId().replace(/:/g, '')}`;
+  const ytMountRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const directVideoRef = useRef<HTMLVideoElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [useDirectEmbedFallback, setUseDirectEmbedFallback] = useState(false);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   const elapsedFallbackRef = useRef(0);
@@ -89,10 +91,15 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
 
   useEffect(() => {
     let active = true;
+    let readyTimeoutId: number | undefined;
     setIsPlaying(false);
     setUnavailable(false);
+    setUseDirectEmbedFallback(false);
 
-    if (useDirectVideo) {
+    const cleanupYouTube = () => {
+      if (readyTimeoutId !== undefined) {
+        window.clearTimeout(readyTimeoutId);
+      }
       if (playerRef.current) {
         try {
           playerRef.current.destroy();
@@ -101,6 +108,13 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
         }
         playerRef.current = null;
       }
+      if (ytMountRef.current) {
+        ytMountRef.current.innerHTML = '';
+      }
+    };
+
+    if (useDirectVideo) {
+      cleanupYouTube();
       const vid = directVideoRef.current;
       if (!vid) return;
 
@@ -125,87 +139,106 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
     }
 
     if (!videoId) {
+      cleanupYouTube();
       setUnavailable(true);
       return;
     }
 
-    loadYouTubeIframeAPI().then(() => {
-      if (!active || !window.YT || !window.YT.Player) return;
-      if (playerRef.current) {
-        try {
-          playerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-        playerRef.current = null;
+    readyTimeoutId = window.setTimeout(() => {
+      if (active && !playerRef.current) {
+        setUseDirectEmbedFallback(true);
+        setIsPlaying(true);
       }
+    }, 3500);
 
-      playerRef.current = new window.YT.Player(domId, {
-        host: PRIVACY_EMBED_HOST,
-        videoId,
-        playerVars: {
-          autoplay: 1,
-          mute: 1,
-          loop: 1,
-          playlist: videoId,
-          playsinline: 1,
-          rel: 0,
-          modestbranding: 1,
-          controls: 0,
-          cc_load_policy: 0,
-          iv_load_policy: 3,
-          disablekb: 1,
-          fs: 0,
-          enablejsapi: 1,
-        },
-        events: {
-          onReady: (ev) => {
-            if (!active) return;
-            try {
-              if (mutedRef.current) {
-                ev.target.mute();
-              } else {
-                ev.target.unMute();
-                ev.target.setVolume(100);
-              }
-              ev.target.playVideo();
-            } catch {
-              // ignore
-            }
+    loadYouTubeIframeAPI()
+      .then(() => {
+        if (!active) return;
+        const container = ytMountRef.current;
+        if (!container || !window.YT || !window.YT.Player) {
+          setUseDirectEmbedFallback(true);
+          setIsPlaying(true);
+          return;
+        }
+        cleanupYouTube();
+        const hostEl = document.createElement('div');
+        hostEl.id = playerHostId;
+        hostEl.className = 'w-full h-full pointer-events-none';
+        container.appendChild(hostEl);
+
+        playerRef.current = new window.YT.Player(playerHostId, {
+          host: PRIVACY_EMBED_HOST,
+          videoId,
+          playerVars: {
+            autoplay: 1,
+            mute: 1,
+            loop: 1,
+            playlist: videoId,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            controls: 0,
+            cc_load_policy: 0,
+            iv_load_policy: 3,
+            disablekb: 1,
+            fs: 0,
+            enablejsapi: 1,
           },
-          onStateChange: (ev) => {
-            if (!active) return;
-            if (ev.data === 1) {
-              setIsPlaying(true);
-            } else if (ev.data === 0) {
-              // Seamless loop without showing native end suggestions
+          events: {
+            onReady: (ev) => {
+              if (!active) return;
+              if (readyTimeoutId !== undefined) {
+                window.clearTimeout(readyTimeoutId);
+              }
               try {
-                ev.target.seekTo(0, true);
+                if (mutedRef.current) {
+                  ev.target.mute();
+                } else {
+                  ev.target.unMute();
+                  ev.target.setVolume(100);
+                }
                 ev.target.playVideo();
               } catch {
                 // ignore
               }
-            }
+            },
+            onStateChange: (ev) => {
+              if (!active) return;
+              if (ev.data === 1) {
+                setIsPlaying(true);
+              } else if (ev.data === 0) {
+                // Seamless loop without showing native end suggestions
+                try {
+                  ev.target.seekTo(0, true);
+                  ev.target.playVideo();
+                } catch {
+                  // ignore
+                }
+              }
+            },
+            onError: () => {
+              if (!active) return;
+              if (readyTimeoutId !== undefined) {
+                window.clearTimeout(readyTimeoutId);
+              }
+              setUseDirectEmbedFallback(true);
+              setIsPlaying(true);
+            },
           },
-          onError: () => {
-            if (active) setUnavailable(true);
-          },
-        },
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setUseDirectEmbedFallback(true);
+          setIsPlaying(true);
+        }
       });
-    });
 
     return () => {
       active = false;
-      if (playerRef.current) {
-        try {
-          playerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-        playerRef.current = null;
-      }
+      cleanupYouTube();
     };
-  }, [videoId, videoUrl, useDirectVideo, domId]);
+  }, [videoId, videoUrl, useDirectVideo, playerHostId]);
 
   useEffect(() => {
     if (useDirectVideo && directVideoRef.current) {
@@ -295,7 +328,21 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
           }}
           className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
         >
-          <div id={domId} className="w-full h-full pointer-events-none" title={title} />
+          {useDirectEmbedFallback && videoId ? (
+            <iframe
+              key={`fz-embed-${videoId}-${muted ? 'm' : 'u'}`}
+              title={title}
+              src={`https://www.youtube.com/embed/${encodeURIComponent(
+                videoId
+              )}?autoplay=1&mute=${muted ? 1 : 0}&loop=1&playlist=${encodeURIComponent(
+                videoId
+              )}&playsinline=1&controls=0&rel=0&modestbranding=1`}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              className="w-full h-full border-0 pointer-events-none"
+            />
+          ) : (
+            <div ref={ytMountRef} className="w-full h-full pointer-events-none" title={title} />
+          )}
         </div>
       )}
 
@@ -355,8 +402,8 @@ interface FunZoneViewProps {
 }
 
 function inferTrailerRequestType(trailer: AdminTrailer): 'movie' | 'series' {
-  if (trailer.mediaType === 'tv') return 'series';
-  if (trailer.mediaType === 'movie') return 'movie';
+  if (trailer.typeLabel === 'Series' || trailer.mediaType === 'tv') return 'series';
+  if (trailer.typeLabel === 'Movie' || trailer.mediaType === 'movie') return 'movie';
   const hay = `${trailer.title} ${trailer.description}`.toLowerCase();
   if (hay.includes('series') || hay.includes('season') || hay.includes('episode')) {
     return 'series';
@@ -826,9 +873,14 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
             likedByMe: false,
             commentsCount: 0,
           };
-          const legalLabel =
+          const displayCategory =
+            trailer.funZoneCategory ||
             trailer.legalSource ||
-            (trailer.mediaType === 'tv' ? 'Series' : trailer.category);
+            trailer.category ||
+            (trailer.mediaType === 'tv' ? 'Series' : 'Movie');
+          const typeLabel: 'Movie' | 'Series' =
+            trailer.typeLabel ||
+            (trailer.mediaType === 'tv' ? 'Series' : 'Movie');
 
           return (
             <section
@@ -854,6 +906,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                 <img
                   src={trailer.posterUrl}
                   alt={trailer.title}
+                  loading={Math.abs(index - activeIndex) <= 2 ? 'eager' : 'lazy'}
                   referrerPolicy="no-referrer"
                   className="absolute inset-0 w-full h-full object-cover"
                 />
@@ -888,7 +941,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                   );
                 })()}
 
-              {/* BOTTOM LEFT: Legal Source / Availability Badge, @StreamWilly, Movie/Series Title (bold), Short Description */}
+              {/* BOTTOM LEFT: Category / Availability Badge, @StreamWilly, Movie/Series Title (bold), Short Description */}
               <div className="pointer-events-none absolute left-4 right-24 bottom-5 z-20 space-y-1.5 max-w-md">
                 <button
                   type="button"
@@ -899,10 +952,10 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                 >
                   <span>
                     {isAvailableNow
-                      ? `${legalLabel.toUpperCase()} · FULL AVAILABLE`
+                      ? `${displayCategory.toUpperCase()} · FULL AVAILABLE`
                       : isRequested
                       ? 'REQUEST SENT ✓'
-                      : `${legalLabel.toUpperCase()} · REQUEST`}
+                      : `${displayCategory.toUpperCase()} · REQUEST`}
                   </span>
                 </button>
 
@@ -914,7 +967,11 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
                     @StreamWilly
                   </span>
                   <span className="text-[11px] text-neutral-300 drop-shadow truncate">
-                    · {legalLabel} · {trailer.year}
+                    · {displayCategory}
+                    {displayCategory !== typeLabel ? ` · ${typeLabel}` : ''} · {trailer.year}
+                    {typeof trailer.rating === 'number' && trailer.rating > 0
+                      ? ` · ★ ${trailer.rating.toFixed(1)}`
+                      : ''}
                   </span>
                 </div>
 

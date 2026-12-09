@@ -10,9 +10,17 @@ import {
   type CatalogTitleCandidate,
 } from '../utils/trailerPartition';
 import {
+  doesTmdbTitleMatchEntry,
+  FUNZONE_CURATED_100,
+  mapFunZoneCategoryToAppCategory,
+  toTmdbKind,
+  type CuratedFunZoneEntry,
+} from '../utils/funZoneCatalog100';
+import {
   isLegalFunZoneCandidate,
   type LegalFunZoneSource,
 } from '../utils/legalFunZone';
+import { getFallbackPosterForCategory } from '../utils/posterFallback';
 import { extractTopCastFromCredits, type RawTmdbCredit } from '../utils/tmdbParser';
 
 export interface TmdbLookupResult {
@@ -134,7 +142,11 @@ async function fetchTmdbVideosYoutubeKey(
   strictTrailerOnly = false
 ): Promise<string | null> {
   try {
-    const req = buildTmdbFetchConfig(`/${kind}/${tmdbId}/videos`, {}, apiKey);
+    const req = buildTmdbFetchConfig(
+      `/${kind}/${tmdbId}/videos`,
+      { include_video_language: 'en,hi,ko,zh,ja,ta,te,fr,es,de,pt,null' },
+      apiKey
+    );
     const resp = await fetch(req.url, {
       headers: req.headers,
       signal: AbortSignal.timeout(4500),
@@ -164,7 +176,10 @@ export async function fetchTmdbById(
   try {
     const req = buildTmdbFetchConfig(
       `/${kind}/${tmdbId}`,
-      { append_to_response: 'credits,videos' },
+      {
+        append_to_response: 'credits,videos',
+        include_video_language: 'en,hi,ko,zh,ja,ta,te,fr,es,de,pt,null',
+      },
       apiKey
     );
     const resp = await fetch(req.url, {
@@ -814,4 +829,148 @@ export async function fetchTmdbFunZoneTrailers(
     return [];
   }
 }
+
+let curatedFunZoneCache: TmdbFunZoneCache | null = null;
+const CURATED_FUNZONE_CACHE_TTL_MS = 60 * 60 * 1000;
+let curatedFunZoneInFlight: Promise<AdminTrailer[]> | null = null;
+
+function isYearCompatible(expectedYear: number | undefined, actualYear: number | null): boolean {
+  if (!expectedYear || !actualYear) return true;
+  return Math.abs(expectedYear - actualYear) <= 1;
+}
+
+async function hydrateSingleCuratedFunZoneEntry(
+  entry: CuratedFunZoneEntry,
+  apiKey: string
+): Promise<AdminTrailer> {
+  const kind = toTmdbKind(entry.type);
+  let resolved = await fetchTmdbById(entry.tmdbId, kind);
+
+  const primaryOk =
+    Boolean(resolved.tmdbId) &&
+    doesTmdbTitleMatchEntry(entry, resolved.title) &&
+    isYearCompatible(entry.expectedYear, resolved.year) &&
+    Boolean(resolved.posterUrl || resolved.backdropUrl);
+
+  if (!primaryOk || !resolved.trailerYoutubeId) {
+    if (entry.fallbackTmdbId && entry.fallbackTmdbId !== entry.tmdbId) {
+      const alt = await fetchTmdbById(entry.fallbackTmdbId, kind);
+      if (
+        alt.tmdbId &&
+        doesTmdbTitleMatchEntry(entry, alt.title) &&
+        isYearCompatible(entry.expectedYear, alt.year)
+      ) {
+        resolved = alt;
+      }
+    }
+  }
+
+  const stillInvalid =
+    !resolved.tmdbId ||
+    !doesTmdbTitleMatchEntry(entry, resolved.title) ||
+    !isYearCompatible(entry.expectedYear, resolved.year) ||
+    (!resolved.posterUrl && !resolved.backdropUrl);
+
+  if (stillInvalid || !resolved.trailerYoutubeId) {
+    const searched = await fetchTmdbCastAndDetails(
+      entry.searchQuery || entry.title,
+      kind
+    );
+    if (
+      searched.tmdbId &&
+      doesTmdbTitleMatchEntry(entry, searched.title) &&
+      isYearCompatible(entry.expectedYear, searched.year) &&
+      (searched.posterUrl || searched.backdropUrl)
+    ) {
+      if (stillInvalid || searched.trailerYoutubeId) {
+        resolved = searched;
+      }
+    }
+  }
+
+  if (resolved.tmdbId && !resolved.trailerYoutubeId && apiKey) {
+    const looseKey = await fetchTmdbVideosYoutubeKey(resolved.tmdbId, kind, apiKey, false);
+    if (looseKey) {
+      resolved = { ...resolved, trailerYoutubeId: looseKey };
+    }
+  }
+
+  const finalTmdbId = resolved.tmdbId || entry.fallbackTmdbId || entry.tmdbId;
+  const youtubeId = resolved.trailerYoutubeId || '';
+  const appCategory = mapFunZoneCategoryToAppCategory(entry.category);
+  const posterUrl =
+    resolved.posterUrl ||
+    resolved.backdropUrl ||
+    getFallbackPosterForCategory(appCategory);
+
+  return {
+    id: `fz-curated-${kind}-${finalTmdbId}`,
+    tmdbId: finalTmdbId,
+    mediaType: kind,
+    typeLabel: entry.type,
+    isUpcoming: true,
+    isCuratedFunZone: true,
+    funZoneCategory: entry.category,
+    title: entry.title,
+    youtubeId,
+    youtubeUrl: youtubeId ? `https://www.youtube.com/watch?v=${youtubeId}` : undefined,
+    videoType: 'youtube',
+    category: entry.category,
+    year: resolved.year || entry.expectedYear || 2024,
+    rating: resolved.rating ?? null,
+    description:
+      resolved.overview ||
+      `${entry.category} ${entry.type} trailer spotlight on StreamWilly FunZone.`,
+    posterUrl,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fetches all 100 curated FunZone trailers from TMDB API (poster, overview,
+ * rating, year, YouTube trailer key) using batched concurrency and an in-memory TTL cache.
+ */
+export async function fetchTmdbCuratedFunZoneTrailers(): Promise<AdminTrailer[]> {
+  const apiKey = (process.env.TMDB_API_KEY || '').trim();
+
+  if (
+    curatedFunZoneCache &&
+    Date.now() - curatedFunZoneCache.fetchedAt < CURATED_FUNZONE_CACHE_TTL_MS
+  ) {
+    return curatedFunZoneCache.trailers;
+  }
+
+  if (curatedFunZoneInFlight) {
+    return curatedFunZoneInFlight;
+  }
+
+  curatedFunZoneInFlight = (async () => {
+    try {
+      const results: AdminTrailer[] = [];
+      const batchSize = 20;
+      for (let i = 0; i < FUNZONE_CURATED_100.length; i += batchSize) {
+        const slice = FUNZONE_CURATED_100.slice(i, i + batchSize);
+        const batch = await Promise.all(
+          slice.map((entry) => hydrateSingleCuratedFunZoneEntry(entry, apiKey))
+        );
+        results.push(...batch);
+      }
+
+      if (apiKey && results.length === FUNZONE_CURATED_100.length) {
+        curatedFunZoneCache = {
+          fetchedAt: Date.now(),
+          trailers: results,
+        };
+      }
+      return results;
+    } catch {
+      return [];
+    } finally {
+      curatedFunZoneInFlight = null;
+    }
+  })();
+
+  return curatedFunZoneInFlight;
+}
+
 

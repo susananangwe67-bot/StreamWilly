@@ -146,4 +146,30 @@ describe('trailerPartition — legal-only FunZone feed & deduplication', () => {
     assert.equal(result[1]?.isUpcoming, true);
     assert.equal(result[2]?.legalSource, 'Nollywood Official');
   });
+
+  it('retains curated FunZone items even if marked Hollywood or matching in-app TMDB trending titles', () => {
+    const result = partitionFunZoneTrailers({
+      tmdbFunZoneTrailers: [],
+      curatedFunZoneTrailers: [
+        makeTrailer({
+          id: 'fz-curated-movie-27205',
+          tmdbId: 27205,
+          mediaType: 'movie',
+          typeLabel: 'Movie',
+          isCuratedFunZone: true,
+          funZoneCategory: 'Hollywood',
+          title: 'Inception',
+          category: 'Hollywood',
+          youtubeId: 'YoHD9XEInc0',
+        }),
+      ],
+      adminTrailers: [],
+      inAppMovies: [{ id: 'tmdb-mov-27205', tmdbId: 27205, title: 'INCEPTION' }],
+      inAppSeries: [],
+    });
+
+    assert.equal(result.length, 1);
+    assert.equal(result[0]?.title, 'Inception');
+    assert.equal(result[0]?.funZoneCategory, 'Hollywood');
+  });
 });

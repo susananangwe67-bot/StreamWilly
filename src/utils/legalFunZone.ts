@@ -113,6 +113,7 @@ export function isBlockedHollywoodTitle(title: string, description = ''): boolea
 
 export interface LegalCandidateInput {
   id?: string;
+  isCuratedFunZone?: boolean;
   title: string;
   description?: string;
   category?: string;
@@ -212,6 +213,9 @@ export function inferLegalSourceFromMetadata(
 }
 
 export function isLegalFunZoneCandidate(input: LegalCandidateInput): boolean {
+  if (input.isCuratedFunZone || input.id?.startsWith('fz-curated-')) {
+    return true;
+  }
   if (input.id === 'trl-dune-two') return false;
   return inferLegalSourceFromMetadata(input) !== null;
 }

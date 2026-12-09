@@ -195,6 +195,20 @@
       "targetType": "trailer",
       "userId": "viewer-13sk02qb-mxd1qzom",
       "createdAt": "2026-12-07T09:07:25.615Z"
+    },
+    {
+      "id": "like-f86c5322",
+      "targetId": "fz-curated-tv-93405",
+      "targetType": "trailer",
+      "userId": "viewer-3vaj2yls-mxg6nind",
+      "createdAt": "2026-12-09T13:47:56.829Z"
+    },
+    {
+      "id": "like-2e042992",
+      "targetId": "fz-curated-tv-93405",
+      "targetType": "trailer",
+      "userId": "viewer-c3wityqm-mxg6p6ek",
+      "createdAt": "2026-12-09T13:49:16.718Z"
     }
   ],
   "subscriptions": [
@@ -217,6 +231,26 @@
     }
   ],
   "requests": [
+    {
+      "id": "req-77c01034",
+      "userId": "viewer-c3wityqm-mxg6p6ek",
+      "requesterName": "StreamWilly Viewer",
+      "trailerId": "fz-curated-tv-93405",
+      "title": "Squid Game",
+      "type": "series",
+      "status": "pending",
+      "createdAt": "2026-12-09T13:49:17.254Z"
+    },
+    {
+      "id": "req-19851a96",
+      "userId": "viewer-3vaj2yls-mxg6nind",
+      "requesterName": "StreamWilly Viewer",
+      "trailerId": "fz-curated-tv-93405",
+      "title": "Squid Game",
+      "type": "series",
+      "status": "pending",
+      "createdAt": "2026-12-09T13:47:57.439Z"
+    },
     {
       "id": "req-19ef88a7",
       "userId": "viewer-zcyw4i1j-mxblzzgy",
@@ -260,6 +294,30 @@
   ],
   "profiles": [],
   "watchProgress": [
+    {
+      "id": "viewer-zcyw4i1j-mxblzzgy:movie:sb-2",
+      "viewerId": "viewer-zcyw4i1j-mxblzzgy",
+      "itemType": "movie",
+      "itemId": "sb-2",
+      "title": "A high speed heist",
+      "posterUrl": "/posters/kenyan-movies.jpg",
+      "backdropUrl": "/posters/kenyan-movies.jpg",
+      "positionSeconds": 2860,
+      "durationSeconds": 5597,
+      "updatedAt": 1796823638516
+    },
+    {
+      "id": "viewer-zcyw4i1j-mxblzzgy:movie:sb-3",
+      "viewerId": "viewer-zcyw4i1j-mxblzzgy",
+      "itemType": "movie",
+      "itemId": "sb-3",
+      "title": "Tears of steal",
+      "posterUrl": "/posters/hollywood-action.jpg",
+      "backdropUrl": "/posters/hollywood-action.jpg",
+      "positionSeconds": 9,
+      "durationSeconds": 734,
+      "updatedAt": 1796823559171
+    },
     {
       "id": "viewer-zcyw4i1j-mxblzzgy:series:ser-nightbound",
       "viewerId": "viewer-zcyw4i1j-mxblzzgy",

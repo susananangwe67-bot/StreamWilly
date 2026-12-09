@@ -31,6 +31,7 @@ import {
   extractTmdbIdFromInput,
   fetchTmdbById,
   fetchTmdbCastAndDetails,
+  fetchTmdbCuratedFunZoneTrailers,
   fetchTmdbFunZoneTrailers,
   fetchTmdbTrendingCatalog,
 } from './src/server/tmdb';
@@ -66,6 +67,7 @@ import {
   deleteMovieFromSupabase,
   fetchMoviesFromSupabase,
   insertMovieToSupabase,
+  syncCuratedFunZoneToSupabase,
 } from './src/utils/supabaseClient';
 import {
   buildYouTubeWatchUrl,
@@ -529,6 +531,8 @@ async function startServer() {
   // Serve uploaded local ad images & MP4/WebM videos with HTTP range support
   app.use('/uploads', express.static(UPLOADS_DIR, { acceptRanges: true }));
 
+  let funZoneSupabaseSyncPromise: Promise<void> | null = null;
+
   // Public catalog endpoint (approved movies/series + exclusive unreleased FunZone trailers + TMDB trending)
   app.get('/api/catalog', async (req, res) => {
     const viewerId = String(req.query.viewerId || '').trim();
@@ -541,6 +545,7 @@ async function startServer() {
     const sbMoviesRes = await fetchMoviesFromSupabase().catch(() => ({
       ok: false,
       movies: [] as MovieItem[],
+      funZoneTrailers: [] as AdminTrailer[],
     }));
     const approvedMovies = mergeMoviesWithSupabase(
       localApprovedMovies,
@@ -551,10 +556,25 @@ async function startServer() {
 
     const inAppMovies = [...approvedMovies, ...tmdbTrending.movies];
     const inAppSeries = [...approvedSeries, ...tmdbTrending.series];
-    const tmdbFunZonePool = await fetchTmdbFunZoneTrailers(inAppMovies, inAppSeries);
+    const [tmdbFunZonePool, curatedFunZonePool] = await Promise.all([
+      fetchTmdbFunZoneTrailers(inAppMovies, inAppSeries),
+      fetchTmdbCuratedFunZoneTrailers(),
+    ]);
+
+    if (!funZoneSupabaseSyncPromise && curatedFunZonePool.length > 0 && process.env.TMDB_API_KEY) {
+      funZoneSupabaseSyncPromise = syncCuratedFunZoneToSupabase(curatedFunZonePool)
+        .then(() => {})
+        .catch(() => {});
+    }
+
+    const mergedCuratedPool =
+      curatedFunZonePool.length > 0
+        ? curatedFunZonePool
+        : sbMoviesRes.funZoneTrailers || [];
 
     const funzoneTrailers = partitionFunZoneTrailers({
       tmdbFunZoneTrailers: tmdbFunZonePool,
+      curatedFunZoneTrailers: mergedCuratedPool,
       adminTrailers: store.trailers,
       inAppMovies,
       inAppSeries,
@@ -1024,8 +1044,11 @@ async function startServer() {
     const requesterName = String(req.body?.requesterName || 'Viewer').trim().slice(0, 60);
     const trailerId = String(req.body?.trailerId || 'general-request').trim();
     const title = String(req.body?.title || '').trim().slice(0, 160);
+    const rawType = String(req.body?.type || '').trim().toLowerCase();
     const requestType: 'movie' | 'series' =
-      req.body?.type === 'series' || /\bseries|season|episode\b/i.test(title)
+      rawType === 'series' ||
+      rawType === 'tv' ||
+      /\bseries|season|episode\b/i.test(title)
         ? 'series'
         : 'movie';
 
