@@ -23,6 +23,7 @@ import type {
   SubscriptionRecord,
   TitleComment,
   TitleLikeRecord,
+  ViewRecord,
   ViewerProfile,
   WatchProgressItem,
 } from '../types/streamwilly';
@@ -56,6 +57,8 @@ export interface PersistentStore {
   userSettings: Record<string, StreamWillySettings>;
   reports: ReportItem[];
   contactMessages: ContactMessageItem[];
+  views: ViewRecord[];
+  classicOverrides?: Record<string, boolean>;
   stats: {
     baseSubscribers: number;
     baseViews: number;
@@ -325,6 +328,8 @@ function createSeedStore(): PersistentStore {
     userSettings: {},
     reports: [],
     contactMessages: [],
+    views: [],
+    classicOverrides: {},
     adminSessionSecret: crypto.randomBytes(32).toString('hex'),
     stats: {
       baseSubscribers: 1240,
@@ -415,6 +420,11 @@ export function loadStore(): PersistentStore {
           : {},
       reports: Array.isArray(parsed.reports) ? parsed.reports : [],
       contactMessages: Array.isArray(parsed.contactMessages) ? parsed.contactMessages : [],
+      views: Array.isArray(parsed.views) ? parsed.views : [],
+      classicOverrides:
+        parsed.classicOverrides && typeof parsed.classicOverrides === 'object'
+          ? parsed.classicOverrides
+          : {},
       stats: parsed.stats || seeded.stats,
     };
     const hadBlockedTrailer =

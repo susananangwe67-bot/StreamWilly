@@ -19,7 +19,6 @@ import type {
 } from '../types/streamwilly';
 import { resolvePosterUrl } from '../utils/posterFallback';
 import { extractYouTubeVideoId } from '../utils/youtubeFilter';
-import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
 import { YouTubePlayerFrame } from './YouTubePlayerFrame';
@@ -114,9 +113,10 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     setShowPostMovieGuestPrompt(false);
 
     const needsTmdbLookup =
-      (!baseYoutubeId && movie.videoType !== 'upload') ||
-      (!initialTrailerYoutubeId && !movie.trailerYoutubeId) ||
-      !movie.cast?.length;
+      !movie.id.startsWith('arc-') &&
+      ((!baseYoutubeId && movie.videoType !== 'upload') ||
+        (!initialTrailerYoutubeId && !movie.trailerYoutubeId) ||
+        !movie.cast?.length);
 
     if (!needsTmdbLookup || (!movie.title && !movie.tmdbId)) return;
 
@@ -279,10 +279,6 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
 
       {!isLandscape && (
         <div className="px-4 pt-4 space-y-5">
-          {!settings.blockAds && (
-            <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
-          )}
-
           {/* Movie Title & Metadata */}
           <section className="space-y-2.5">
             <div className="flex items-center gap-2 flex-wrap">
@@ -311,7 +307,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
 
             {movie.genres.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
-                {movie.genres.map((g) => (
+                {Array.from(new Set(movie.genres)).map((g) => (
                   <button
                     key={g}
                     type="button"

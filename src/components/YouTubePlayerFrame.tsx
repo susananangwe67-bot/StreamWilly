@@ -847,6 +847,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       {/* Inner Video Stage (Portrait 16:9 OR Fullscreen Landscape) */}
       <div
         ref={stageRef}
+        onContextMenu={(e) => e.preventDefault()}
         style={{
           filter: `brightness(${brightness}%)`,
           ...(landscapeActive && cssRotateActive
@@ -900,6 +901,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               src={videoUrl}
               poster={posterUrl}
               playsInline
+              controlsList="nodownload noplaybackrate noremoteplayback"
+              disablePictureInPicture
+              onContextMenu={(e) => e.preventDefault()}
               preload="metadata"
               data-testid="streamwilly-direct-video"
               className="w-full h-full object-contain bg-black pointer-events-none"

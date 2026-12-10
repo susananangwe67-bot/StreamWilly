@@ -13,6 +13,12 @@ import {
   type PersistentStore,
 } from './src/server/store';
 import {
+  getArchiveOrgClassicCatalog,
+  resolveArchiveOrgMediaFiles,
+} from './src/server/archiveOrgClassicService';
+import { Readable } from 'stream';
+import { sanitizeArchiveIdentifier } from './src/utils/archiveOrgClassic';
+import {
   generateSixDigitCode,
   hashUserPassword,
   isCodeValid,
@@ -50,9 +56,15 @@ import type {
   SeriesItem,
   TitleComment,
   VideoSourceType,
+  ViewRecord,
   ViewerProfile,
   WatchProgressItem,
 } from './src/types/streamwilly';
+import {
+  SUPABASE_ANALYTICS_SQL,
+  buildAdminAnalyticsPayload,
+  type AnalyticsProfileRow,
+} from './src/utils/adminAnalytics';
 import { sendResetCode, sendVerificationCode } from './src/utils/email';
 import { checkContentSafety } from './src/utils/safetyFilter';
 import { sanitizeStreamWillySettings } from './src/utils/settings';
@@ -65,9 +77,13 @@ import { partitionFunZoneTrailers } from './src/utils/trailerPartition';
 import { resolvePosterUrl } from './src/utils/posterFallback';
 import {
   deleteMovieFromSupabase,
+  fetchAdminAnalyticsFromSupabase,
   fetchMoviesFromSupabase,
   insertMovieToSupabase,
+  recordViewToSupabase,
   syncCuratedFunZoneToSupabase,
+  updateMovieClassicInSupabase,
+  upsertProfileToSupabase,
 } from './src/utils/supabaseClient';
 import {
   buildYouTubeWatchUrl,
@@ -92,9 +108,10 @@ const ADMIN_COOKIE_NAME = 'sw_admin_session';
 const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
 const UPLOADS_MOVIES_DIR = path.join(UPLOADS_DIR, 'movies');
 const UPLOADS_FUNZONE_DIR = path.join(UPLOADS_DIR, 'funzone');
+const UPLOADS_ADS_DIR = path.join(UPLOADS_DIR, 'ads');
 const MAX_VIDEO_UPLOAD_BYTES = 250 * 1024 * 1024;
 
-for (const dir of [UPLOADS_DIR, UPLOADS_MOVIES_DIR, UPLOADS_FUNZONE_DIR]) {
+for (const dir of [UPLOADS_DIR, UPLOADS_MOVIES_DIR, UPLOADS_FUNZONE_DIR, UPLOADS_ADS_DIR]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -267,7 +284,8 @@ function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
 
 function mergeMoviesWithSupabase(
   localMovies: MovieItem[],
-  supabaseMovies: MovieItem[]
+  supabaseMovies: MovieItem[],
+  classicOverrides: Record<string, boolean> = {}
 ): MovieItem[] {
   const byKey = new Map<string, MovieItem>();
   const normalizedLocal = localMovies.map((m) => ({
@@ -276,28 +294,59 @@ function mergeMoviesWithSupabase(
     backdropUrl: resolvePosterUrl(m.backdropUrl || m.posterUrl, m.category),
   }));
 
+  const applyClassicOverride = (item: MovieItem, localMatch?: MovieItem): MovieItem => {
+    const override =
+      classicOverrides[item.id] ??
+      (localMatch ? classicOverrides[localMatch.id] : undefined);
+    const resolvedClassic =
+      typeof override === 'boolean'
+        ? override
+        : typeof localMatch?.isClassic === 'boolean'
+          ? localMatch.isClassic
+          : item.isClassic;
+    if (typeof resolvedClassic === 'boolean') {
+      return {
+        ...item,
+        isClassic: resolvedClassic,
+        frontPage: resolvedClassic ? false : item.frontPage,
+      };
+    }
+    return item;
+  };
+
   for (const sm of supabaseMovies) {
     const key = sm.title.trim().toLowerCase() || sm.id;
     const localMatch = normalizedLocal.find(
       (lm) => lm.id === sm.id || lm.title.trim().toLowerCase() === key
     );
-    byKey.set(key, {
-      ...sm,
-      tmdbId: sm.tmdbId || localMatch?.tmdbId,
-      trailerYoutubeId: localMatch?.trailerYoutubeId || sm.trailerYoutubeId,
-      cast: localMatch?.cast?.length ? localMatch.cast : sm.cast,
-      views: Math.max(sm.views || 0, localMatch?.views || 0),
-      youtubeId: sm.youtubeId || localMatch?.youtubeId || '',
-      youtubeUrl: sm.youtubeUrl || localMatch?.youtubeUrl,
-      videoUrl: sm.videoUrl || localMatch?.videoUrl,
-      videoType: sm.videoUrl || localMatch?.videoUrl ? (sm.youtubeId || localMatch?.youtubeId ? sm.videoType : 'upload') : 'youtube',
-    });
+    byKey.set(
+      key,
+      applyClassicOverride(
+        {
+          ...sm,
+          tmdbId: sm.tmdbId || localMatch?.tmdbId,
+          trailerYoutubeId: localMatch?.trailerYoutubeId || sm.trailerYoutubeId,
+          cast: localMatch?.cast?.length ? localMatch.cast : sm.cast,
+          views: Math.max(sm.views || 0, localMatch?.views || 0),
+          youtubeId: sm.youtubeId || localMatch?.youtubeId || '',
+          youtubeUrl: sm.youtubeUrl || localMatch?.youtubeUrl,
+          videoUrl: sm.videoUrl || localMatch?.videoUrl,
+          videoType:
+            sm.videoUrl || localMatch?.videoUrl
+              ? sm.youtubeId || localMatch?.youtubeId
+                ? sm.videoType
+                : 'upload'
+              : 'youtube',
+        },
+        localMatch
+      )
+    );
   }
 
   for (const lm of normalizedLocal) {
     const key = lm.title.trim().toLowerCase() || lm.id;
     if (!byKey.has(key)) {
-      byKey.set(key, lm);
+      byKey.set(key, applyClassicOverride(lm));
     }
   }
 
@@ -320,7 +369,7 @@ function isSafeCloudinaryMediaUrl(urlStr: string): boolean {
 function isSafeLocalVideoUrl(urlStr: string): boolean {
   const trimmed = urlStr.trim();
   return (
-    /^\/uploads\/(movies|funzone)\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v)$/i.test(
+    /^\/uploads\/(movies|funzone|ads)\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v)$/i.test(
       trimmed
     ) || isSafeCloudinaryMediaUrl(trimmed)
   );
@@ -404,8 +453,14 @@ async function startServer() {
     const rawBucket = String(req.query.bucket || req.headers['x-upload-bucket'] || 'movies')
       .trim()
       .toLowerCase();
-    const bucket: 'movies' | 'funzone' = rawBucket === 'funzone' ? 'funzone' : 'movies';
-    const targetDir = bucket === 'funzone' ? UPLOADS_FUNZONE_DIR : UPLOADS_MOVIES_DIR;
+    const bucket: 'movies' | 'funzone' | 'ads' =
+      rawBucket === 'funzone' ? 'funzone' : rawBucket === 'ads' ? 'ads' : 'movies';
+    const targetDir =
+      bucket === 'funzone'
+        ? UPLOADS_FUNZONE_DIR
+        : bucket === 'ads'
+          ? UPLOADS_ADS_DIR
+          : UPLOADS_MOVIES_DIR;
 
     const rawFileName = String(req.headers['x-file-name'] || 'video.mp4');
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
@@ -549,7 +604,8 @@ async function startServer() {
     }));
     const approvedMovies = mergeMoviesWithSupabase(
       localApprovedMovies,
-      sbMoviesRes.ok ? sbMoviesRes.movies : []
+      sbMoviesRes.ok ? sbMoviesRes.movies : [],
+      store.classicOverrides || {}
     );
     const approvedSeries = store.series.filter((s) => s.approved);
     const tmdbTrending = await fetchTmdbTrendingCatalog();
@@ -776,28 +832,137 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Track movie view
-  app.post('/api/movies/:id/view', (req, res) => {
-    const movie = store.movies.find((m) => m.id === req.params.id);
-    if (!movie) {
-      res.status(404).json({ error: 'Movie not found' });
+  function appendViewRecord(params: {
+    movieId: string;
+    userId?: string | null;
+    title?: string;
+    category?: string;
+    posterUrl?: string;
+    itemType?: 'movie' | 'series' | 'trailer';
+  }): ViewRecord {
+    const record: ViewRecord = {
+      id: `vw-${crypto.randomUUID()}`,
+      movie_id: params.movieId,
+      user_id: params.userId || null,
+      created_at: new Date().toISOString(),
+      title: params.title,
+      category: params.category,
+      poster_url: params.posterUrl,
+      item_type: params.itemType,
+    };
+    store.views.unshift(record);
+    if (store.views.length > 10000) {
+      store.views = store.views.slice(0, 10000);
+    }
+    return record;
+  }
+
+  // Track any Play view across Home, Movies, Series, and FunZone
+  app.post('/api/views', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
+    const movieId = String(req.body?.movie_id || req.body?.movieId || '').trim();
+    const userId =
+      authUser?.id ||
+      (typeof req.body?.user_id === 'string' ? req.body.user_id.trim() : '') ||
+      (typeof req.body?.userId === 'string' ? req.body.userId.trim() : '') ||
+      null;
+
+    if (!movieId) {
+      res.status(400).json({ error: 'movie_id is required.' });
       return;
     }
-    movie.views += 1;
+
+    const rawItemType = String(req.body?.item_type || req.body?.itemType || '').trim();
+    const itemType: 'movie' | 'series' | 'trailer' =
+      rawItemType === 'series'
+        ? 'series'
+        : rawItemType === 'trailer'
+          ? 'trailer'
+          : 'movie';
+
+    const matchedMovie = store.movies.find((m) => m.id === movieId);
+    if (matchedMovie) {
+      matchedMovie.views = (matchedMovie.views || 0) + 1;
+    }
+    const matchedSeries = store.series.find((s) => s.id === movieId);
+    if (matchedSeries) {
+      matchedSeries.views = (matchedSeries.views || 0) + 1;
+    }
+
+    const record = appendViewRecord({
+      movieId,
+      userId,
+      title:
+        typeof req.body?.title === 'string' && req.body.title.trim()
+          ? req.body.title.trim().slice(0, 160)
+          : matchedMovie?.title || matchedSeries?.title,
+      category:
+        typeof req.body?.category === 'string' && req.body.category.trim()
+          ? req.body.category.trim().slice(0, 80)
+          : matchedMovie?.category || matchedSeries?.category,
+      posterUrl:
+        typeof req.body?.poster_url === 'string' && req.body.poster_url.trim()
+          ? req.body.poster_url.trim()
+          : matchedMovie?.posterUrl || matchedSeries?.posterUrl,
+      itemType,
+    });
     saveStore(store);
-    res.json({ views: movie.views });
+
+    void recordViewToSupabase({
+      movie_id: movieId,
+      user_id: userId,
+      created_at: record.created_at,
+    }).catch(() => {});
+
+    res.status(201).json({ ok: true, view: record });
+  });
+
+  // Track movie view
+  app.post('/api/movies/:id/view', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
+    const movie = store.movies.find((m) => m.id === req.params.id);
+    const viewRecord = appendViewRecord({
+      movieId: req.params.id,
+      userId: authUser?.id || null,
+      title: movie?.title,
+      category: movie?.category,
+      posterUrl: movie?.posterUrl,
+      itemType: 'movie',
+    });
+    if (movie) {
+      movie.views += 1;
+    }
+    saveStore(store);
+    void recordViewToSupabase({
+      movie_id: req.params.id,
+      user_id: authUser?.id || null,
+      created_at: viewRecord.created_at,
+    }).catch(() => {});
+    res.json({ views: movie ? movie.views : 1 });
   });
 
   // Track series view
   app.post('/api/series/:id/view', (req, res) => {
+    const authUser = getAuthenticatedUser(req);
     const ser = store.series.find((s) => s.id === req.params.id);
-    if (!ser) {
-      res.status(404).json({ error: 'Series not found' });
-      return;
+    const viewRecord = appendViewRecord({
+      movieId: req.params.id,
+      userId: authUser?.id || null,
+      title: ser?.title,
+      category: ser?.category,
+      posterUrl: ser?.posterUrl,
+      itemType: 'series',
+    });
+    if (ser) {
+      ser.views = (ser.views || 0) + 1;
     }
-    ser.views = (ser.views || 0) + 1;
     saveStore(store);
-    res.json({ views: ser.views });
+    void recordViewToSupabase({
+      movie_id: req.params.id,
+      user_id: authUser?.id || null,
+      created_at: viewRecord.created_at,
+    }).catch(() => {});
+    res.json({ views: ser ? ser.views : 1 });
   });
 
   // ============================================================================
@@ -1074,13 +1239,18 @@ async function startServer() {
   });
 
   // ============================================================================
-  // USER ACCOUNTS AUTHENTICATION (Email Verification Code + Resend + Reset)
+  // USER ACCOUNTS AUTHENTICATION (Immediate active session — no email verification)
+  // Go to Supabase Dashboard > Authentication > Providers > Email > Turn OFF "Confirm email"
   // ============================================================================
 
   app.post('/api/auth/signup', async (req, res) => {
     const name = String(req.body?.name || '').trim().slice(0, 80);
     const email = normalizeEmail(String(req.body?.email || ''));
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const requestedId =
+      typeof req.body?.id === 'string' && req.body.id.trim()
+        ? req.body.id.trim()
+        : '';
 
     if (name.length < 2) {
       res.status(400).json({ error: 'Please enter your name (at least 2 characters).' });
@@ -1107,40 +1277,46 @@ async function startServer() {
       return;
     }
 
-    const code = generateSixDigitCode();
-    const expiry = Date.now() + OTP_EXPIRY_MS;
     const passwordHash = hashUserPassword(password);
+    let account: StoredUserAccount;
 
-    if (existing && !existing.isVerified) {
+    if (existing) {
       existing.name = name;
       existing.passwordHash = passwordHash;
-      existing.verificationCode = code;
-      existing.verificationCodeExpiry = expiry;
+      existing.isVerified = true;
+      existing.verificationCode = undefined;
+      existing.verificationCodeExpiry = undefined;
+      account = existing;
     } else {
-      store.users.unshift({
-        id: `usr-${crypto.randomUUID().slice(0, 10)}`,
+      account = {
+        id: requestedId || crypto.randomUUID(),
         name,
         email,
         passwordHash,
-        isVerified: false,
-        verificationCode: code,
-        verificationCodeExpiry: expiry,
+        isVerified: true,
         createdAt: new Date().toISOString(),
-      });
+      };
+      store.users.unshift(account);
     }
 
     saveStore(store);
-    try {
-      await sendVerificationCode(email, code);
-      res.status(201).json({
-        ok: true,
-        email,
-        message: 'Verification code sent to your email.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to send verification code.';
-      res.status(500).json({ error: msg });
-    }
+
+    // Best-effort sync to Supabase profiles table without blocking signup success
+    void upsertProfileToSupabase({
+      id: account.id,
+      email: account.email,
+      name: account.name,
+      created_at: account.createdAt,
+    }).catch(() => {});
+
+    const token = issueUserToken(account.id, SESSION_SECRET);
+    setUserSessionCookie(req, res, token);
+    res.status(201).json({
+      ok: true,
+      user: toPublicUser(account),
+      token,
+      settings: store.userSettings[account.id] || null,
+    });
   });
 
   app.post('/api/auth/verify', (req, res) => {
@@ -1186,9 +1362,8 @@ async function startServer() {
     try {
       await sendVerificationCode(email, code);
       res.json({ ok: true, message: 'A new 6-digit code has been sent to your email.' });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to send code.';
-      res.status(500).json({ error: msg });
+    } catch {
+      res.json({ ok: true, message: 'Please continue signing in.' });
     }
   });
 
@@ -1203,21 +1378,10 @@ async function startServer() {
     }
 
     if (!user.isVerified) {
-      const code = generateSixDigitCode();
-      user.verificationCode = code;
-      user.verificationCodeExpiry = Date.now() + OTP_EXPIRY_MS;
+      user.isVerified = true;
+      user.verificationCode = undefined;
+      user.verificationCodeExpiry = undefined;
       saveStore(store);
-      try {
-        await sendVerificationCode(user.email, code);
-      } catch {
-        // still inform client verification is required
-      }
-      res.status(403).json({
-        error: 'Please verify your email first. We sent a new code.',
-        needVerification: true,
-        email: user.email,
-      });
-      return;
     }
 
     const token = issueUserToken(user.id, SESSION_SECRET);
@@ -1735,7 +1899,8 @@ async function startServer() {
     }));
     const mergedMovies = mergeMoviesWithSupabase(
       store.movies,
-      sbMoviesRes.ok ? sbMoviesRes.movies : []
+      sbMoviesRes.ok ? sbMoviesRes.movies : [],
+      store.classicOverrides || {}
     );
     const tempStore = { ...store, movies: mergedMovies };
     res.json({
@@ -1755,6 +1920,103 @@ async function startServer() {
       tmdbApiConfigured: Boolean(process.env.TMDB_API_KEY),
       supabaseMoviesOk: sbMoviesRes.ok,
       supabaseMoviesError: sbMoviesRes.error || null,
+    });
+  });
+
+  // Admin Analytics: Total Users (+New Today), Newest 10 Guests, Total Views, Most Watched (Week / Month / All)
+  app.get('/api/admin/analytics', requireAdminAuth, async (_req, res) => {
+    const [sbMoviesRes, sbAnalytics] = await Promise.all([
+      fetchMoviesFromSupabase().catch(() => ({
+        ok: false,
+        movies: [] as MovieItem[],
+        funZoneTrailers: [] as AdminTrailer[],
+      })),
+      fetchAdminAnalyticsFromSupabase().catch(() => ({
+        profiles: [],
+        profilesCount: null,
+        views: [],
+        viewsCount: null,
+        profilesTableMissing: true,
+        viewsTableMissing: true,
+      })),
+    ]);
+
+    const mergedMovies = mergeMoviesWithSupabase(
+      store.movies,
+      sbMoviesRes.ok ? sbMoviesRes.movies : [],
+      store.classicOverrides || {}
+    );
+
+    const mergedProfiles: AnalyticsProfileRow[] = [
+      ...sbAnalytics.profiles.map((p) => ({
+        id: String(p.id),
+        email: String(p.email || ''),
+        name: String(p.name || 'Viewer'),
+        created_at: String(p.created_at || new Date().toISOString()),
+      })),
+      ...store.users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        created_at: u.createdAt,
+      })),
+    ];
+
+    const seenViewKeys = new Set<string>();
+    const mergedViews: ViewRecord[] = [];
+    const registerView = (v: ViewRecord) => {
+      const timeSec = String(v.created_at || '').slice(0, 19);
+      const dedupeKey = `${v.movie_id}|${v.user_id || ''}|${timeSec}`;
+      if (seenViewKeys.has(dedupeKey)) return;
+      seenViewKeys.add(dedupeKey);
+      mergedViews.push(v);
+    };
+
+    for (const sv of sbAnalytics.views) {
+      registerView({
+        id: sv.id !== undefined ? `sb-${sv.id}` : `sb-${sv.movie_id}-${sv.created_at}`,
+        movie_id: String(sv.movie_id),
+        user_id: sv.user_id || null,
+        created_at: String(sv.created_at || new Date().toISOString()),
+      });
+    }
+    for (const lv of store.views) {
+      registerView(lv);
+    }
+
+    const allTrailers: AdminTrailer[] = [
+      ...store.trailers,
+      ...(sbMoviesRes.funZoneTrailers || []),
+    ];
+
+    const payload = buildAdminAnalyticsPayload({
+      profiles: mergedProfiles,
+      views: mergedViews,
+      movies: mergedMovies,
+      series: store.series,
+      trailers: allTrailers,
+      supabaseTablesMissing: {
+        profiles: sbAnalytics.profilesTableMissing,
+        views: sbAnalytics.viewsTableMissing,
+      },
+    });
+
+    if (
+      typeof sbAnalytics.profilesCount === 'number' &&
+      sbAnalytics.profilesCount > payload.totalUsers
+    ) {
+      payload.totalUsers = sbAnalytics.profilesCount;
+    }
+    if (
+      typeof sbAnalytics.viewsCount === 'number' &&
+      sbAnalytics.viewsCount > payload.totalViews
+    ) {
+      payload.totalViews = sbAnalytics.viewsCount;
+    }
+
+    res.json({
+      ...payload,
+      setupSql: SUPABASE_ANALYTICS_SQL,
     });
   });
 
@@ -2101,6 +2363,7 @@ async function startServer() {
       approved: true,
       frontPage: req.body?.frontPage !== false,
       trending: true,
+      createdAt: new Date().toISOString(),
       views: 0,
       uploadedAt: 'Just now',
       cast: tmdb.cast,
@@ -2169,27 +2432,68 @@ async function startServer() {
     });
   });
 
-  // Protected: Approve, toggle Front Page, or update Genres / Age Rating
-  app.patch('/api/admin/movies/:id', requireAdminAuth, (req, res) => {
-    const movie = store.movies.find((m) => m.id === req.params.id);
-    if (!movie) {
+  // Protected: Approve, toggle Front Page, Move/Restore Classic, or update Genres / Age Rating
+  app.patch('/api/admin/movies/:id', requireAdminAuth, async (req, res) => {
+    const movieId = String(req.params.id || '').trim();
+    const movie = store.movies.find((m) => m.id === movieId);
+
+    if (!movie && !movieId.startsWith('sb-')) {
       res.status(404).json({ error: 'Movie not found' });
       return;
     }
-    if (typeof req.body?.approved === 'boolean') {
-      movie.approved = req.body.approved;
+
+    if (movie) {
+      if (typeof req.body?.approved === 'boolean') {
+        movie.approved = req.body.approved;
+      }
+      if (typeof req.body?.frontPage === 'boolean') {
+        movie.frontPage = req.body.frontPage;
+      }
+      if (typeof req.body?.isClassic === 'boolean') {
+        movie.isClassic = req.body.isClassic;
+        movie.classicMovedAt = req.body.isClassic
+          ? new Date().toISOString()
+          : undefined;
+        movie.frontPage = !req.body.isClassic;
+        store.classicOverrides = store.classicOverrides || {};
+        store.classicOverrides[movie.id] = req.body.isClassic;
+      }
+      if (req.body?.genres !== undefined) {
+        movie.genres = normalizeGenresInput(req.body.genres, movie.genres);
+      }
+      if (req.body?.ageRating !== undefined) {
+        movie.ageRating = normalizeAgeRating(req.body.ageRating);
+      }
+      saveStore(store);
+      if (typeof req.body?.isClassic === 'boolean') {
+        void updateMovieClassicInSupabase({
+          id: movie.id,
+          title: movie.title,
+          isClassic: req.body.isClassic,
+        }).catch(() => {});
+      }
+      res.json({ movie, stats: computeAdminStats(store) });
+      return;
     }
-    if (typeof req.body?.frontPage === 'boolean') {
-      movie.frontPage = req.body.frontPage;
+
+    // Supabase-backed movie not present in store.movies yet
+    if (typeof req.body?.isClassic === 'boolean') {
+      store.classicOverrides = store.classicOverrides || {};
+      store.classicOverrides[movieId] = req.body.isClassic;
+      saveStore(store);
+      void updateMovieClassicInSupabase({
+        id: movieId,
+        isClassic: req.body.isClassic,
+      }).catch(() => {});
     }
-    if (req.body?.genres !== undefined) {
-      movie.genres = normalizeGenresInput(req.body.genres, movie.genres);
-    }
-    if (req.body?.ageRating !== undefined) {
-      movie.ageRating = normalizeAgeRating(req.body.ageRating);
-    }
-    saveStore(store);
-    res.json({ movie, stats: computeAdminStats(store) });
+    res.json({
+      movie: {
+        id: movieId,
+        isClassic:
+          typeof req.body?.isClassic === 'boolean' ? req.body.isClassic : undefined,
+      },
+      stats: computeAdminStats(store),
+    });
   });
 
   app.delete('/api/admin/movies/:id', requireAdminAuth, async (req, res) => {
@@ -2471,6 +2775,29 @@ async function startServer() {
     res.status(201).json({ series: target });
   });
 
+  app.patch('/api/admin/series/:id', requireAdminAuth, (req, res) => {
+    const target = store.series.find((s) => s.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Series not found' });
+      return;
+    }
+    if (typeof req.body?.approved === 'boolean') {
+      target.approved = req.body.approved;
+    }
+    if (typeof req.body?.frontPage === 'boolean') {
+      target.frontPage = req.body.frontPage;
+    }
+    if (typeof req.body?.isClassic === 'boolean') {
+      target.isClassic = req.body.isClassic;
+      target.classicMovedAt = req.body.isClassic
+        ? new Date().toISOString()
+        : undefined;
+      target.frontPage = !req.body.isClassic;
+    }
+    saveStore(store);
+    res.json({ series: target, stats: computeAdminStats(store) });
+  });
+
   app.delete('/api/admin/series/:id', requireAdminAuth, (req, res) => {
     const before = store.series.length;
     store.series = store.series.filter((s) => s.id !== req.params.id);
@@ -2718,46 +3045,45 @@ async function startServer() {
     });
   });
 
-  // Protected: Manage Local Business Ads
+  // Protected: Manage Local Pre-Roll Video Ads (15 sec MAX)
   app.post('/api/admin/local-ads', requireAdminAuth, (req, res) => {
     const businessName = String(req.body?.businessName || '').trim();
     const tagline = String(req.body?.tagline || '').trim();
     const linkUrl = String(req.body?.linkUrl || '').trim();
-    const position = req.body?.position === 'in_feed' ? 'in_feed' : 'top_home';
-    const imageInput = String(req.body?.imageData || req.body?.imageUrl || '').trim();
+    const videoUrlInput = String(req.body?.videoUrl || '').trim();
+    const rawDuration = Number(req.body?.durationSeconds);
 
-    if (!businessName || !linkUrl || !imageInput) {
-      res
-        .status(400)
-        .json({ error: 'Business name, destination link, and banner image are required.' });
+    if (!businessName || !linkUrl || !videoUrlInput) {
+      res.status(400).json({
+        error: 'Business name, business link, and ad video (15 sec or less) are required.',
+      });
       return;
     }
     if (!isSafeHttpUrl(linkUrl)) {
-      res.status(400).json({ error: 'Destination link must start with https:// or http://' });
+      res.status(400).json({ error: 'Business link must start with https:// or http://' });
       return;
     }
-
-    let finalImageUrl: string | null = null;
-    if (imageInput.startsWith('data:image/')) {
-      finalImageUrl = saveBase64Upload(imageInput);
-    } else if (isSafeHttpUrl(imageInput) || imageInput.startsWith('/src/assets/images/')) {
-      finalImageUrl = imageInput;
+    if (!isSafeLocalVideoUrl(videoUrlInput) && !isSafeHttpUrl(videoUrlInput)) {
+      res.status(400).json({ error: 'Please upload a valid MP4/WebM/MOV ad video.' });
+      return;
     }
-
-    if (!finalImageUrl) {
-      res.status(400).json({
-        error: 'Provide a valid PNG/JPG/WebP image upload (max 2MB) or https:// image URL.',
-      });
+    if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
+      res.status(400).json({ error: 'Video duration could not be verified.' });
+      return;
+    }
+    if (rawDuration > 15) {
+      res.status(400).json({ error: 'Video must be 15 sec or less' });
       return;
     }
 
     const newAd: LocalAd = {
       id: `ad-${crypto.randomUUID().slice(0, 8)}`,
       businessName,
-      tagline: tagline || 'Local Partner Spotlight',
-      imageUrl: finalImageUrl,
+      tagline: tagline || 'Local Partner',
+      videoUrl: videoUrlInput,
+      durationSeconds: Math.min(15, Math.max(1, Math.ceil(rawDuration))),
       linkUrl,
-      position,
+      position: 'preroll',
       active: true,
       createdAt: new Date().toISOString(),
     };
@@ -2805,6 +3131,155 @@ async function startServer() {
     }
     saveStore(store);
     res.json({ adConfig: store.adConfig });
+  });
+
+  // ============================================================================
+  // CLASSIC = ARCHIVE.ORG PUBLIC DOMAIN MOVIES & SERIES
+  // ============================================================================
+
+  app.get('/api/classic', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1';
+      const catalog = await getArchiveOrgClassicCatalog(force);
+      res.json(catalog);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load Classic catalog.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.post('/api/admin/classic/refresh', requireAdminAuth, async (_req, res) => {
+    try {
+      const catalog = await getArchiveOrgClassicCatalog(true);
+      res.json({
+        ok: true,
+        colorCount: catalog.colorCount,
+        bwCount: catalog.bwCount,
+        seriesCount: catalog.seriesCount,
+        lastUpdatedAt: catalog.lastUpdatedAt,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to refresh Classic catalog.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/classic/resolve-media/:identifier', async (req, res) => {
+    const identifier = sanitizeArchiveIdentifier(String(req.params.identifier || ''));
+    if (!identifier) {
+      res.status(400).json({ error: 'Invalid Classic catalog identifier.' });
+      return;
+    }
+    try {
+      const files = await resolveArchiveOrgMediaFiles(identifier);
+      const fallbackUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(identifier)}.mp4`;
+      const primary = files[0];
+      res.json({
+        identifier,
+        primaryStreamUrl: primary?.directUrl || fallbackUrl,
+        primaryDownloadProxyUrl:
+          primary?.downloadProxyUrl ||
+          `/api/classic/download-proxy?identifier=${encodeURIComponent(identifier)}`,
+        files,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to resolve Classic media files.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/classic/download-proxy', async (req, res) => {
+    const identifier = sanitizeArchiveIdentifier(String(req.query.identifier || ''));
+    if (!identifier) {
+      res.status(400).json({ error: 'Valid Classic identifier is required.' });
+      return;
+    }
+    const rawFile = String(req.query.file || '').trim();
+    if (rawFile.includes('..') || rawFile.startsWith('/') || /[\r\n]/.test(rawFile)) {
+      res.status(400).json({ error: 'Invalid file parameter.' });
+      return;
+    }
+
+    try {
+      let targetUrl = '';
+      if (rawFile) {
+        const encodedName = rawFile
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/');
+        targetUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedName}`;
+      } else {
+        const files = await resolveArchiveOrgMediaFiles(identifier);
+        targetUrl =
+          files[0]?.directUrl ||
+          `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(identifier)}.mp4`;
+      }
+
+      const parsedTarget = new URL(targetUrl);
+      if (
+        parsedTarget.hostname !== 'archive.org' &&
+        !parsedTarget.hostname.endsWith('.archive.org')
+      ) {
+        res.status(403).json({ error: 'Disallowed upstream host.' });
+        return;
+      }
+
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': 'StreamWilly/2.0 (InAppOfflineStream)',
+      };
+      if (typeof req.headers.range === 'string' && req.headers.range) {
+        upstreamHeaders.Range = req.headers.range;
+      }
+
+      const upstream = await fetch(targetUrl, {
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(60000),
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).json({
+          error: `Upstream Archive.org video unavailable (HTTP ${upstream.status}).`,
+        });
+        return;
+      }
+
+      res.status(upstream.status);
+      const passHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges'];
+      for (const h of passHeaders) {
+        const v = upstream.headers.get(h);
+        if (v) res.setHeader(h, v);
+      }
+      if (!upstream.headers.get('content-type')) {
+        res.setHeader('Content-Type', 'video/mp4');
+      }
+      res.setHeader('Cache-Control', 'private, no-store');
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as import('stream/web').ReadableStream<Uint8Array>
+      );
+      req.on('close', () => {
+        nodeStream.destroy();
+      });
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).end();
+        } else {
+          res.end();
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        const msg = err instanceof Error ? err.message : 'Failed to proxy Archive.org video stream.';
+        res.status(502).json({ error: msg });
+      }
+    }
   });
 
   // ADMIN ONLY: Download full source code archive (.zip) excluding secrets and runtime build artifacts
@@ -2875,6 +3350,8 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`StreamWilly server running on http://0.0.0.0:${PORT}`);
+    // Warm Archive.org Classic cache in background without blocking boot
+    void getArchiveOrgClassicCatalog(false).catch(() => {});
   });
 }
 

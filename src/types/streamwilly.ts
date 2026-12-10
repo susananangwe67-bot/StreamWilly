@@ -61,6 +61,7 @@ export interface MovieItem {
   trailerYoutubeId?: string;
   videoType?: VideoSourceType;
   videoUrl?: string;
+  downloadUrl?: string;
   tmdbId?: number;
   isTmdbTrending?: boolean;
   legalSource?: LegalFunZoneSource | string;
@@ -81,6 +82,9 @@ export interface MovieItem {
   approved: boolean;
   frontPage: boolean;
   trending: boolean;
+  isClassic?: boolean;
+  classicMovedAt?: string;
+  createdAt?: string;
   views: number;
   uploadedAt: string;
   cast: CastMember[];
@@ -93,6 +97,7 @@ export interface Episode {
   youtubeId: string;
   videoType?: VideoSourceType;
   videoUrl?: string;
+  downloadUrl?: string;
   durationSeconds: number;
   durationLabel: string;
   description: string;
@@ -122,6 +127,9 @@ export interface SeriesItem {
   backdropUrl: string;
   approved: boolean;
   frontPage: boolean;
+  isClassic?: boolean;
+  classicMovedAt?: string;
+  createdAt?: string;
   views: number;
   cast: CastMember[];
   seasons: Season[];
@@ -231,10 +239,12 @@ export interface ViewerProfile {
 export interface LocalAd {
   id: string;
   businessName: string;
-  tagline: string;
-  imageUrl: string;
+  tagline?: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  durationSeconds?: number;
   linkUrl: string;
-  position: 'top_home' | 'in_feed';
+  position: 'preroll' | 'top_home' | 'in_feed';
   active: boolean;
   createdAt: string;
 }
@@ -441,3 +451,47 @@ export interface AdminDashboardV2 {
   recentSignups: UserAccountPublic[];
   downloadsLast7Days: DailyDownloadCount[];
 }
+
+export interface ViewRecord {
+  id: string;
+  movie_id: string;
+  user_id?: string | null;
+  title?: string;
+  category?: string;
+  poster_url?: string;
+  item_type?: 'movie' | 'series' | 'trailer';
+  created_at: string;
+}
+
+export type AnalyticsPeriod = 'week' | 'month' | 'all';
+
+export interface AdminAnalyticsGuestItem {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: string;
+  dateJoined: string;
+  timeAgo: string;
+}
+
+export interface AdminAnalyticsTopTitleItem {
+  movieId: string;
+  title: string;
+  posterUrl: string;
+  category: string;
+  viewsCount: number;
+  itemType: 'movie' | 'series' | 'trailer';
+}
+
+export interface AdminAnalyticsPayload {
+  totalUsers: number;
+  newUsersToday: number;
+  newestGuests: AdminAnalyticsGuestItem[];
+  totalViews: number;
+  mostWatched: Record<AnalyticsPeriod, AdminAnalyticsTopTitleItem[]>;
+  supabaseTablesMissing?: {
+    profiles: boolean;
+    views: boolean;
+  };
+}
+

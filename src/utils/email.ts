@@ -37,8 +37,8 @@ async function sendViaResend(params: {
 
   if (!resp.ok) {
     const errText = await resp.text();
-    console.error(`[StreamWilly Email Error ${resp.status}]: ${errText}`);
-    throw new Error('Could not deliver email right now. Please try again shortly.');
+    console.warn(`[StreamWilly Email Notice ${resp.status}]: ${errText}`);
+    return { sent: false, provider: 'console' };
   }
 
   return { sent: true, provider: 'resend' };

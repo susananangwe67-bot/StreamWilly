@@ -107,6 +107,7 @@ export interface SupabaseMovieRow {
   rating?: number | string | null;
   year?: number | string | null;
   tmdb_id?: number | string | null;
+  is_classic?: boolean | null;
 }
 
 const VALID_CATEGORIES: ReadonlyArray<Exclude<CategoryKey, 'All'>> = [
@@ -281,10 +282,12 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     backdropUrl: posterUrl,
     channelTitle: 'StreamWilly',
     approved: true,
-    frontPage: true,
+    frontPage: typeof row.is_classic === 'boolean' ? !row.is_classic : true,
     trending: true,
+    isClassic: typeof row.is_classic === 'boolean' ? row.is_classic : undefined,
+    createdAt: row.created_at || undefined,
     views: 0,
-    uploadedAt: 'StreamWilly',
+    uploadedAt: row.created_at || 'StreamWilly',
     cast: [],
   };
 }
@@ -628,6 +631,48 @@ export async function deleteMovieFromSupabase(
   return { ok: true };
 }
 
+export async function updateMovieClassicInSupabase(
+  movie: { id?: string; title?: string; isClassic: boolean },
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{ ok: boolean }> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey) return { ok: false };
+
+  const cleanId = String(movie.id || '').replace(/^sb-/, '').trim();
+  const cleanTitle = String(movie.title || '').trim();
+  if (!cleanId && !cleanTitle) return { ok: false };
+
+  for (const table of TABLE_CANDIDATES) {
+    const filter =
+      cleanId && !cleanId.startsWith('mov-')
+        ? `id=eq.${encodeURIComponent(cleanId)}`
+        : `title=eq.${encodeURIComponent(cleanTitle)}`;
+    try {
+      const resp = await fetchFn(
+        `${cfg.url}/rest/v1/${encodeURIComponent(table)}?${filter}`,
+        {
+          method: 'PATCH',
+          headers: buildSupabaseHeaders(cfg.publishableKey, {
+            Prefer: 'return=minimal',
+          }),
+          body: JSON.stringify({ is_classic: movie.isClassic }),
+        }
+      );
+      if (resp.ok) return { ok: true };
+      const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+      if (errBody?.code === 'PGRST205') continue;
+      return { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: false };
+}
+
 export async function syncCuratedFunZoneToSupabase(
   trailers: AdminTrailer[],
   options?: {
@@ -692,4 +737,320 @@ export async function syncCuratedFunZoneToSupabase(
 
   return { synced, skipped };
 }
+
+export interface SupabaseProfileRecord {
+  id: string;
+  email: string;
+  name: string;
+  created_at: string;
+}
+
+export interface SupabaseViewRow {
+  id?: string | number;
+  movie_id: string;
+  user_id?: string | null;
+  created_at: string;
+}
+
+/**
+ * Supabase Auth SignUp helper without requiring SMTP/email confirmation.
+ *
+ * SETUP NOTE FOR SUPABASE DASHBOARD:
+ * Go to Supabase Dashboard > Authentication > Providers > Email > Turn OFF "Confirm email"
+ * so users receive an active session immediately upon signup without needing SMTP delivery.
+ */
+export async function signUpWithSupabaseAuth(params: {
+  name: string;
+  email: string;
+  password: string;
+  emailRedirectTo?: string;
+}): Promise<{
+  ok: boolean;
+  userId?: string;
+  email?: string;
+  name?: string;
+  createdAt?: string;
+  hasSession: boolean;
+  error?: string;
+}> {
+  const client = getSupabaseClient();
+  const homeRedirect =
+    params.emailRedirectTo ||
+    (typeof window !== 'undefined' ? `${window.location.origin}/` : '/');
+
+  try {
+    const { data, error } = await client.auth.signUp({
+      email: params.email.trim().toLowerCase(),
+      password: params.password,
+      options: {
+        emailRedirectTo: homeRedirect,
+        data: {
+          name: params.name.trim(),
+          full_name: params.name.trim(),
+        },
+      },
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        hasSession: false,
+        error: error.message,
+      };
+    }
+
+    let activeSession = data.session;
+    // If "Confirm email" is still ON in Supabase Dashboard, attempt immediate password sign-in fallback
+    if (!activeSession) {
+      const signInRes = await client.auth
+        .signInWithPassword({
+          email: params.email.trim().toLowerCase(),
+          password: params.password,
+        })
+        .catch(() => null);
+      if (signInRes?.data?.session) {
+        activeSession = signInRes.data.session;
+      }
+    }
+
+    return {
+      ok: Boolean(data.user),
+      userId: data.user?.id,
+      email: data.user?.email || params.email.trim().toLowerCase(),
+      name: params.name.trim(),
+      createdAt: data.user?.created_at || new Date().toISOString(),
+      hasSession: Boolean(activeSession),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      hasSession: false,
+      error: err instanceof Error ? err.message : 'Signup failed',
+    };
+  }
+}
+
+export async function upsertProfileToSupabase(
+  profile: SupabaseProfileRecord,
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{ ok: boolean; tableMissing?: boolean; error?: string }> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey) {
+    return { ok: false, error: 'Supabase configuration is missing.' };
+  }
+
+  try {
+    const resp = await fetchFn(`${cfg.url}/rest/v1/profiles`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(cfg.publishableKey, {
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      }),
+      body: JSON.stringify({
+        id: profile.id,
+        email: profile.email.trim().toLowerCase(),
+        name: profile.name.trim(),
+        created_at: profile.created_at || new Date().toISOString(),
+      }),
+    });
+    if (resp.ok) {
+      return { ok: true };
+    }
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, tableMissing: true, error: errBody.message };
+    }
+    // Retry plain insert without merge-duplicates if email constraint differs
+    const retryResp = await fetchFn(`${cfg.url}/rest/v1/profiles`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(cfg.publishableKey, {
+        Prefer: 'return=minimal',
+      }),
+      body: JSON.stringify({
+        id: profile.id,
+        email: profile.email.trim().toLowerCase(),
+        name: profile.name.trim(),
+        created_at: profile.created_at || new Date().toISOString(),
+      }),
+    });
+    if (retryResp.ok || retryResp.status === 409) {
+      return { ok: true };
+    }
+    return { ok: false, error: errBody?.message || `HTTP ${resp.status}` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function recordViewToSupabase(
+  params: {
+    movie_id: string;
+    user_id?: string | null;
+    created_at?: string;
+  },
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{ ok: boolean; tableMissing?: boolean }> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey || !params.movie_id) {
+    return { ok: false };
+  }
+
+  try {
+    const resp = await fetchFn(`${cfg.url}/rest/v1/views`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(cfg.publishableKey, {
+        Prefer: 'return=minimal',
+      }),
+      body: JSON.stringify({
+        movie_id: String(params.movie_id).trim(),
+        user_id: params.user_id ? String(params.user_id).trim() : null,
+        created_at: params.created_at || new Date().toISOString(),
+      }),
+    });
+
+    const numericId = String(params.movie_id).replace(/^sb-/, '').trim();
+    if (/^\d+$/.test(numericId)) {
+      // Best-effort increment of view_count on Supabase Movies/movies table if column exists
+      for (const tbl of TABLE_CANDIDATES) {
+        const getResp = await fetchFn(
+          `${cfg.url}/rest/v1/${encodeURIComponent(tbl)}?id=eq.${encodeURIComponent(numericId)}&select=id,view_count&limit=1`,
+          { method: 'GET', headers: buildSupabaseHeaders(cfg.publishableKey) }
+        ).catch(() => null);
+        if (getResp && getResp.ok) {
+          const rows = (await getResp.json().catch(() => [])) as Array<{
+            id: number;
+            view_count?: number | null;
+          }>;
+          const current = Number(rows?.[0]?.view_count || 0);
+          await fetchFn(
+            `${cfg.url}/rest/v1/${encodeURIComponent(tbl)}?id=eq.${encodeURIComponent(numericId)}`,
+            {
+              method: 'PATCH',
+              headers: buildSupabaseHeaders(cfg.publishableKey, {
+                Prefer: 'return=minimal',
+              }),
+              body: JSON.stringify({ view_count: current + 1 }),
+            }
+          ).catch(() => {});
+          break;
+        }
+      }
+    }
+
+    if (resp.ok) return { ok: true };
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, tableMissing: true };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchAdminAnalyticsFromSupabase(options?: {
+  config?: Partial<SupabaseRuntimeConfig>;
+  fetchImpl?: FetchLike;
+}): Promise<{
+  profiles: SupabaseProfileRecord[];
+  profilesCount: number | null;
+  views: SupabaseViewRow[];
+  viewsCount: number | null;
+  profilesTableMissing: boolean;
+  viewsTableMissing: boolean;
+}> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey) {
+    return {
+      profiles: [],
+      profilesCount: null,
+      views: [],
+      viewsCount: null,
+      profilesTableMissing: true,
+      viewsTableMissing: true,
+    };
+  }
+
+  let profiles: SupabaseProfileRecord[] = [];
+  let profilesCount: number | null = null;
+  let profilesTableMissing = false;
+
+  try {
+    const profResp = await fetchFn(
+      `${cfg.url}/rest/v1/profiles?select=id,email,name,created_at&order=created_at.desc&limit=500`,
+      {
+        method: 'GET',
+        headers: buildSupabaseHeaders(cfg.publishableKey, {
+          Prefer: 'count=exact',
+        }),
+      }
+    );
+    if (profResp.ok) {
+      const contentRange = profResp.headers.get('content-range');
+      if (contentRange && contentRange.includes('/')) {
+        const totalStr = contentRange.split('/')[1];
+        const parsed = Number(totalStr);
+        if (Number.isFinite(parsed)) profilesCount = parsed;
+      }
+      const rows = (await profResp.json().catch(() => [])) as SupabaseProfileRecord[];
+      profiles = Array.isArray(rows) ? rows : [];
+      if (profilesCount === null) profilesCount = profiles.length;
+    } else {
+      const errBody = (await profResp.json().catch(() => null)) as PostgrestErrorPayload | null;
+      if (errBody?.code === 'PGRST205') profilesTableMissing = true;
+    }
+  } catch {
+    // ignore
+  }
+
+  let views: SupabaseViewRow[] = [];
+  let viewsCount: number | null = null;
+  let viewsTableMissing = false;
+
+  try {
+    const viewResp = await fetchFn(
+      `${cfg.url}/rest/v1/views?select=id,movie_id,user_id,created_at&order=created_at.desc&limit=2000`,
+      {
+        method: 'GET',
+        headers: buildSupabaseHeaders(cfg.publishableKey, {
+          Prefer: 'count=exact',
+        }),
+      }
+    );
+    if (viewResp.ok) {
+      const contentRange = viewResp.headers.get('content-range');
+      if (contentRange && contentRange.includes('/')) {
+        const totalStr = contentRange.split('/')[1];
+        const parsed = Number(totalStr);
+        if (Number.isFinite(parsed)) viewsCount = parsed;
+      }
+      const rows = (await viewResp.json().catch(() => [])) as SupabaseViewRow[];
+      views = Array.isArray(rows) ? rows : [];
+      if (viewsCount === null) viewsCount = views.length;
+    } else {
+      const errBody = (await viewResp.json().catch(() => null)) as PostgrestErrorPayload | null;
+      if (errBody?.code === 'PGRST205') viewsTableMissing = true;
+    }
+  } catch {
+    // ignore
+  }
+
+  return {
+    profiles,
+    profilesCount,
+    views,
+    viewsCount,
+    profilesTableMissing,
+    viewsTableMissing,
+  };
+}
+
 

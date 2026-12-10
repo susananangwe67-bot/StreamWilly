@@ -22,7 +22,6 @@ import type {
   UserAccountPublic,
 } from '../types/streamwilly';
 import { formatTimecode } from '../utils/youtubeFilter';
-import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
 import { YouTubePlayerFrame } from './YouTubePlayerFrame';
@@ -57,6 +56,8 @@ interface SeriesViewProps {
   onSelectGenre?: (genre: string) => void;
   onSelectSimilarSeries?: (series: SeriesItem) => void;
   onLandscapeChange?: (isLandscape: boolean) => void;
+  onTrackEpisodePlay?: (series: SeriesItem) => void;
+  onPlayWithAdGate?: (proceed: () => void) => void;
   onRequireLogin?: () => void;
   onShowToast?: (msg: string) => void;
 }
@@ -87,6 +88,8 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   onSelectGenre,
   onSelectSimilarSeries,
   onLandscapeChange,
+  onTrackEpisodePlay,
+  onPlayWithAdGate,
   onRequireLogin,
   onShowToast,
 }) => {
@@ -199,24 +202,37 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     series.seasons.find((s) => s.seasonNumber === selectedSeason) || series.seasons[0];
   const episodes = currentSeasonObj?.episodes || [];
 
-  const handlePlayEpisode = (seasonNum: number, ep: Episode) => {
-    const resumeSec =
-      continueWatching &&
-      continueWatching.seriesId === series.id &&
-      continueWatching.episodeId === ep.id
-        ? continueWatching.positionSeconds
-        : 0;
-    const epWithFallback =
-      !ep.youtubeId && !ep.videoUrl && resolvedTrailerId
-        ? { ...ep, youtubeId: resolvedTrailerId }
-        : ep;
-    setPlayingTrailer(false);
-    setSelectedSeason(seasonNum);
-    setActiveEpisode({
-      seasonNumber: seasonNum,
-      episode: epWithFallback,
-      startSeconds: resumeSec,
-    });
+  const handlePlayEpisode = (
+    seasonNum: number,
+    ep: Episode,
+    options?: { skipAdGate?: boolean }
+  ) => {
+    const startEpisode = () => {
+      const resumeSec =
+        continueWatching &&
+        continueWatching.seriesId === series.id &&
+        continueWatching.episodeId === ep.id
+          ? continueWatching.positionSeconds
+          : 0;
+      const epWithFallback =
+        !ep.youtubeId && !ep.videoUrl && resolvedTrailerId
+          ? { ...ep, youtubeId: resolvedTrailerId }
+          : ep;
+      onTrackEpisodePlay?.(series);
+      setPlayingTrailer(false);
+      setSelectedSeason(seasonNum);
+      setActiveEpisode({
+        seasonNumber: seasonNum,
+        episode: epWithFallback,
+        startSeconds: resumeSec,
+      });
+    };
+
+    if (!options?.skipAdGate && onPlayWithAdGate) {
+      onPlayWithAdGate(startEpisode);
+    } else {
+      startEpisode();
+    }
   };
 
   const handleMainPlay = () => {
@@ -249,12 +265,14 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
     );
     if (epIdx !== -1 && epIdx + 1 < currentS.episodes.length) {
       const nextEp = currentS.episodes[epIdx + 1];
-      handlePlayEpisode(currentS.seasonNumber, nextEp);
+      handlePlayEpisode(currentS.seasonNumber, nextEp, { skipAdGate: true });
       return;
     }
     const nextSeason = series.seasons[seasonIdx + 1];
     if (nextSeason && nextSeason.episodes.length > 0) {
-      handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0]);
+      handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0], {
+        skipAdGate: true,
+      });
     }
   };
 
@@ -358,9 +376,6 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   <span>Play Full Series</span>
                 </button>
               </div>
-              {!settings.blockAds && (
-                <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
-              )}
             </div>
           )}
         </div>
@@ -391,12 +406,16 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   (e) => e.id === activeEpisode.episode.id
                 );
                 if (epIdx !== -1 && epIdx + 1 < currentS.episodes.length) {
-                  handlePlayEpisode(currentS.seasonNumber, currentS.episodes[epIdx + 1]);
+                  handlePlayEpisode(currentS.seasonNumber, currentS.episodes[epIdx + 1], {
+                    skipAdGate: true,
+                  });
                   return;
                 }
                 const nextSeason = series.seasons[seasonIdx + 1];
                 if (nextSeason && nextSeason.episodes.length > 0) {
-                  handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0]);
+                  handlePlayEpisode(nextSeason.seasonNumber, nextSeason.episodes[0], {
+                    skipAdGate: true,
+                  });
                   return;
                 }
               }
@@ -506,10 +525,6 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   <span>Report</span>
                 </button>
               </div>
-
-              {!settings.blockAds && (
-                <AdMobBannerSlot adConfig={adConfig} placement="below_player" />
-              )}
             </div>
           )}
         </div>
@@ -569,7 +584,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             <div className="p-4 sm:p-6 pt-3 space-y-4">
               {series.genres.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {series.genres.map((g) => (
+                  {Array.from(new Set(series.genres)).map((g) => (
                     <button
                       key={g}
                       type="button"
@@ -616,6 +631,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                         );
                         return;
                       }
+                      onTrackEpisodePlay?.(series);
                       setActiveEpisode(null);
                       setPlayingTrailer(true);
                       window.scrollTo({ top: 0, behavior: 'smooth' });

@@ -127,7 +127,7 @@ export const MyDownloadsView: React.FC<MyDownloadsViewProps> = ({
               My Downloads
             </h1>
             <p className="text-xs text-neutral-400">
-              Saved inside StreamWilly for offline viewing
+              Saved inside StreamWilly private storage · In-app offline playback only
             </p>
           </div>
         </div>
@@ -287,13 +287,14 @@ export const MyDownloadsView: React.FC<MyDownloadsViewProps> = ({
         </div>
       )}
 
-      {/* Offline Video Player Modal */}
+      {/* Offline Video Player Modal (In-App Only — Zero Export/Share/Copy) */}
       {playingItem && (
         <div
           role="dialog"
           aria-modal="true"
           data-testid="offline-player-modal"
-          className="fixed inset-0 z-[95] bg-black flex flex-col"
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed inset-0 z-[95] bg-black flex flex-col select-none"
         >
           <div className="p-3 bg-black/90 border-b border-white/10 flex items-center justify-between gap-3">
             <button
@@ -368,6 +369,11 @@ interface MovieDownloadModalProps {
   movie: MovieItem | null;
   settings: StreamWillySettings;
   authToken?: string | null;
+  inAppOnly?: boolean;
+  onDownloadStateChange?: (
+    movieId: string,
+    state: { progress: number; status: 'downloading' | 'done' | 'error' }
+  ) => void;
   onClose: () => void;
   onOpenMyDownloads: () => void;
   onToast: (msg: string) => void;
@@ -377,6 +383,8 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
   movie,
   settings,
   authToken,
+  inAppOnly = false,
+  onDownloadStateChange,
   onClose,
   onOpenMyDownloads,
   onToast,
@@ -412,16 +420,18 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
     setWifiConfirmOpen(false);
     setErrorMsg(null);
 
-    if (!movie.videoUrl || !isDownloadableMediaUrl(movie.videoUrl)) {
+    const mediaSourceUrl = (movie.downloadUrl || movie.videoUrl || '').trim();
+    if (!mediaSourceUrl || !isDownloadableMediaUrl(mediaSourceUrl)) {
       setStatus('error');
       setErrorMsg(
         'This title streams via external video link. Upload an MP4/Cloudinary source in Admin to download offline.'
       );
+      onDownloadStateChange?.(movie.id, { progress: 0, status: 'error' });
       return;
     }
 
-    if (settings.saveToDeviceFiles) {
-      downloadFile(movie.videoUrl, movie.title);
+    if (settings.saveToDeviceFiles && !inAppOnly) {
+      downloadFile(mediaSourceUrl, movie.title);
       void logDownloadHistory({
         contentId: movie.id,
         contentType: 'movie',
@@ -431,6 +441,7 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
       });
       setStatus('done');
       setProgress(100);
+      onDownloadStateChange?.(movie.id, { progress: 100, status: 'done' });
       if (settings.tellMeWhenFinishes) {
         onToast(`Download started for ${movie.title}`);
       }
@@ -439,6 +450,7 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
 
     setStatus('downloading');
     setProgress(0);
+    onDownloadStateChange?.(movie.id, { progress: 0, status: 'downloading' });
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -449,10 +461,13 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
         contentType: 'movie',
         title: movie.title,
         posterUrl: movie.posterUrl,
-        videoUrl: getDownloadUrl(movie.videoUrl, movie.title),
+        videoUrl: getDownloadUrl(mediaSourceUrl, movie.title),
         filename: movie.title,
         signal: controller.signal,
-        onProgress: (pct) => setProgress(pct),
+        onProgress: (pct) => {
+          setProgress(pct);
+          onDownloadStateChange?.(movie.id, { progress: pct, status: 'downloading' });
+        },
       });
       await logDownloadHistory({
         contentId: movie.id,
@@ -463,12 +478,14 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
       });
       setStatus('done');
       setProgress(100);
+      onDownloadStateChange?.(movie.id, { progress: 100, status: 'done' });
       if (settings.tellMeWhenFinishes) {
-        onToast(`${movie.title} saved for offline viewing!`);
+        onToast(`${movie.title} saved inside StreamWilly for offline viewing!`);
       }
     } catch (err) {
       setStatus('error');
       setErrorMsg(err instanceof Error ? err.message : 'Download failed.');
+      onDownloadStateChange?.(movie.id, { progress: 0, status: 'error' });
     }
   };
 
@@ -538,13 +555,15 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
                 </p>
                 <p className="text-xs text-neutral-400">
                   Quality: {settings.bestQuality} ·{' '}
-                  {settings.saveToDeviceFiles ? 'Device Files' : 'In-App Storage'}
+                  {!inAppOnly && settings.saveToDeviceFiles
+                    ? 'Device Files'
+                    : 'StreamWilly Private App Storage'}
                 </p>
                 <p className="text-xs font-bold text-[#E50914] tabular-nums">
                   {status === 'downloading'
                     ? `Downloading ${progress}%`
                     : status === 'done'
-                      ? 'Downloaded (100%)'
+                      ? 'Downloaded ✓ (100%)'
                       : status === 'error'
                         ? 'Download Failed'
                         : 'Preparing...'}
@@ -567,7 +586,7 @@ export const MovieDownloadModal: React.FC<MovieDownloadModalProps> = ({
             )}
 
             <div className="flex items-center gap-2">
-              {status === 'done' && !settings.saveToDeviceFiles && (
+              {status === 'done' && (inAppOnly || !settings.saveToDeviceFiles) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -602,6 +621,8 @@ interface SeriesDownloadModalProps {
   series: SeriesItem | null;
   settings: StreamWillySettings;
   authToken?: string | null;
+  inAppOnly?: boolean;
+  onDownloadCompleted?: () => void;
   onClose: () => void;
   onOpenMyDownloads: () => void;
   onToast: (msg: string) => void;
@@ -611,6 +632,8 @@ export const SeriesDownloadModal: React.FC<SeriesDownloadModalProps> = ({
   series,
   settings,
   authToken,
+  inAppOnly = false,
+  onDownloadCompleted,
   onClose,
   onOpenMyDownloads,
   onToast,
@@ -710,9 +733,10 @@ export const SeriesDownloadModal: React.FC<SeriesDownloadModalProps> = ({
         pct: 0,
       });
 
-      const hasFile = episode.videoUrl && isDownloadableMediaUrl(episode.videoUrl);
-      if (settings.saveToDeviceFiles && hasFile && episode.videoUrl) {
-        downloadFile(episode.videoUrl, `${fileLabel}.mp4`);
+      const epMediaUrl = (episode.downloadUrl || episode.videoUrl || '').trim();
+      const hasFile = Boolean(epMediaUrl && isDownloadableMediaUrl(epMediaUrl));
+      if (settings.saveToDeviceFiles && !inAppOnly && hasFile && epMediaUrl) {
+        downloadFile(epMediaUrl, `${fileLabel}.mp4`);
         await logDownloadHistory({
           contentId: episode.id,
           contentType: 'episode',
@@ -722,7 +746,7 @@ export const SeriesDownloadModal: React.FC<SeriesDownloadModalProps> = ({
           posterUrl: episode.thumbnailUrl || series.posterUrl,
           authToken,
         });
-      } else if (hasFile && episode.videoUrl) {
+      } else if (hasFile && epMediaUrl) {
         try {
           await startInAppDownload({
             id: `ep:${episode.id}`,
@@ -734,7 +758,7 @@ export const SeriesDownloadModal: React.FC<SeriesDownloadModalProps> = ({
             title: fileLabel,
             subtitle: episode.title,
             posterUrl: episode.thumbnailUrl || series.posterUrl,
-            videoUrl: getDownloadUrl(episode.videoUrl, fileLabel),
+            videoUrl: getDownloadUrl(epMediaUrl, fileLabel),
             filename: `${fileLabel}.mp4`,
             onProgress: (pct) =>
               setQueueProgress((prev) => (prev ? { ...prev, pct } : prev)),
@@ -769,7 +793,8 @@ export const SeriesDownloadModal: React.FC<SeriesDownloadModalProps> = ({
     }
 
     setIsDownloading(false);
-    onToast('All downloads started!');
+    onDownloadCompleted?.();
+    onToast('Downloaded ✓ inside StreamWilly!');
   };
 
   return (
@@ -951,7 +976,7 @@ export const SeriesDownloadModal: React.FC<SeriesDownloadModalProps> = ({
               </span>
             </button>
 
-            {!isDownloading && queueProgress && !settings.saveToDeviceFiles && (
+            {!isDownloading && queueProgress && (inAppOnly || !settings.saveToDeviceFiles) && (
               <button
                 type="button"
                 onClick={() => {

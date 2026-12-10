@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  Check,
   CheckCircle2,
   Clapperboard,
+  Copy,
+  Database,
   Download,
   Eye,
   FileArchive,
   Film,
   Flag,
+  Flame,
   Image as ImageIcon,
   Inbox,
   Layers,
@@ -17,23 +21,36 @@ import {
   Megaphone,
   MessageSquare,
   Plus,
+  RefreshCw,
   Send,
   ShieldAlert,
   Sparkles,
   Star,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   Video,
   Youtube,
 } from 'lucide-react';
+import {
+  SUPABASE_ANALYTICS_SQL,
+  buildAdminAnalyticsPayload,
+} from '../utils/adminAnalytics';
+import {
+  MAX_LOCAL_AD_DURATION_SECONDS,
+  formatAdCountdown,
+  validateLocalAdDuration,
+} from '../utils/adsEngine';
 import { uploadToCloudinary } from '../utils/cloudinary';
+import { isClassicItem } from '../utils/classicArchive';
 import {
   getFallbackPosterForCategory,
   resolvePosterUrl,
 } from '../utils/posterFallback';
 import {
   deleteMovieFromSupabase,
+  fetchAdminAnalyticsFromSupabase,
   fetchMoviesFromSupabase,
   insertMovieToSupabase,
 } from '../utils/supabaseClient';
@@ -41,11 +58,12 @@ import { buildYouTubeWatchUrl, extractYouTubeVideoId } from '../utils/youtubeFil
 import {
   LEGAL_FUNZONE_SOURCES,
   STREAMWILLY_GENRES,
-  type AdConfig,
+  type AdminAnalyticsPayload,
   type AdminDashboardV2,
   type AdminStats,
   type AdminTrailer,
   type AgeRating,
+  type AnalyticsPeriod,
   type CategoryKey,
   type ChannelRecord,
   type ContactMessageItem,
@@ -95,6 +113,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [dashboardV2, setDashboardV2] = useState<AdminDashboardV2 | null>(null);
+  const [analytics, setAnalytics] = useState<AdminAnalyticsPayload | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(true);
+  const [mostWatchedPeriod, setMostWatchedPeriod] = useState<AnalyticsPeriod>('week');
+  const [setupSql, setSetupSql] = useState(SUPABASE_ANALYTICS_SQL);
+  const [showSqlHelper, setShowSqlHelper] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [trailers, setTrailers] = useState<AdminTrailer[]>([]);
@@ -104,10 +128,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [messages, setMessages] = useState<ContactMessageItem[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
   const [localAds, setLocalAds] = useState<LocalAd[]>([]);
-  const [adConfig, setAdConfig] = useState<AdConfig | null>(null);
   const [ytConfigured, setYtConfigured] = useState(false);
   const [tmdbConfigured, setTmdbConfigured] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [refreshingClassic, setRefreshingClassic] = useState(false);
+  const [classicSyncSummary, setClassicSyncSummary] = useState<string | null>(null);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -186,15 +211,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [trailerYear, setTrailerYear] = useState('2025');
   const [trailerDesc, setTrailerDesc] = useState('');
 
-  // Local Ad state
+  // Local Pre-Roll Video Ad state (15 sec MAX)
   const [adBusiness, setAdBusiness] = useState('');
-  const [adTagline, setAdTagline] = useState('');
   const [adLink, setAdLink] = useState('https://');
-  const [adPosition, setAdPosition] = useState<'top_home' | 'in_feed'>('top_home');
-  const [adImageData, setAdImageData] = useState('');
-  const [adImageLabel, setAdImageLabel] = useState('');
-  const [bannerIdInput, setBannerIdInput] = useState('');
-  const [interstitialIdInput, setInterstitialIdInput] = useState('');
+  const [adVideoUrl, setAdVideoUrl] = useState('');
+  const [adVideoLabel, setAdVideoLabel] = useState('');
+  const [adVideoDuration, setAdVideoDuration] = useState<number | null>(null);
+  const [adUploadProgress, setAdUploadProgress] = useState<number | null>(null);
+  const [adFormError, setAdFormError] = useState<string | null>(null);
+  const [publishingAd, setPublishingAd] = useState(false);
 
   const buildAuthHeaders = useCallback((json = false): HeadersInit => {
     const headers: Record<string, string> = {};
@@ -236,44 +261,105 @@ export const AdminView: React.FC<AdminViewProps> = ({
   );
 
   const loadOverview = useCallback(async () => {
+    setAnalyticsLoading(true);
+    let overviewMovies: MovieItem[] = [];
+    let overviewSeries: SeriesItem[] = [];
+    let overviewTrailers: AdminTrailer[] = [];
+    let loadedAnalyticsFromBackend = false;
+
     try {
-      const resp = await fetch('/api/admin/overview', {
-        credentials: 'include',
-        headers: buildAuthHeaders(false),
-      });
+      const [resp, analyticsResp] = await Promise.all([
+        fetch('/api/admin/overview', {
+          credentials: 'include',
+          headers: buildAuthHeaders(false),
+        }),
+        fetch('/api/admin/analytics', {
+          credentials: 'include',
+          headers: buildAuthHeaders(false),
+        }).catch(() => null),
+      ]);
+
+      if (analyticsResp && analyticsResp.ok) {
+        const aData = await analyticsResp.json().catch(() => null);
+        if (aData && typeof aData.totalUsers === 'number') {
+          loadedAnalyticsFromBackend = true;
+          setAnalytics(aData as AdminAnalyticsPayload);
+          if (typeof aData.setupSql === 'string' && aData.setupSql.trim()) {
+            setSetupSql(aData.setupSql);
+          }
+        }
+      }
+
       if (resp.ok) {
         const data = await resp.json();
+        overviewMovies = data.movies || [];
+        overviewSeries = data.series || [];
+        overviewTrailers = data.trailers || [];
         setStats(data.stats);
         setDashboardV2(data.dashboardV2 || null);
-        setMovies(data.movies || []);
-        setSeries(data.series || []);
-        setTrailers(data.trailers || []);
+        setMovies(overviewMovies);
+        setSeries(overviewSeries);
+        setTrailers(overviewTrailers);
         setRequests(data.requests || []);
         setFeedback(data.feedback || []);
         setReports(data.reports || []);
         setMessages(data.messages || []);
         setChannels(data.channels || []);
         setLocalAds(data.localAds || []);
-        setAdConfig(data.adConfig || null);
         setYtConfigured(Boolean(data.youtubeApiConfigured));
         setTmdbConfigured(Boolean(data.tmdbApiConfigured));
-        if (data.adConfig) {
-          setBannerIdInput(data.adConfig.bannerUnitId || '');
-          setInterstitialIdInput(data.adConfig.interstitialUnitId || '');
-        }
         if (data.series?.length > 0 && !epSeriesId) {
           setEpSeriesId(data.series[0].id);
         }
-        return;
+        if (loadedAnalyticsFromBackend) {
+          setAnalyticsLoading(false);
+          return;
+        }
       }
     } catch {
       // Fall back to direct Supabase query on static deployments
     }
 
-    const sbRes = await fetchMoviesFromSupabase();
+    const [sbRes, sbAnalytics] = await Promise.all([
+      fetchMoviesFromSupabase(),
+      fetchAdminAnalyticsFromSupabase(),
+    ]);
     if (sbRes.ok) {
-      setMovies(sbRes.movies);
+      if (overviewMovies.length === 0) {
+        setMovies(sbRes.movies);
+      }
+      if (overviewTrailers.length === 0 && sbRes.funZoneTrailers) {
+        setTrailers(sbRes.funZoneTrailers);
+      }
     }
+    if (!loadedAnalyticsFromBackend) {
+      const payload = buildAdminAnalyticsPayload({
+        profiles: sbAnalytics.profiles.map((p) => ({
+          id: String(p.id),
+          email: String(p.email || ''),
+          name: String(p.name || 'Viewer'),
+          created_at: String(p.created_at || new Date().toISOString()),
+        })),
+        views: sbAnalytics.views.map((v) => ({
+          id: v.id !== undefined ? `sb-${v.id}` : `${v.movie_id}-${v.created_at}`,
+          movie_id: String(v.movie_id),
+          user_id: v.user_id || null,
+          created_at: String(v.created_at || new Date().toISOString()),
+        })),
+        movies: overviewMovies.length > 0 ? overviewMovies : sbRes.movies,
+        series: overviewSeries,
+        trailers:
+          overviewTrailers.length > 0
+            ? overviewTrailers
+            : sbRes.funZoneTrailers || [],
+        supabaseTablesMissing: {
+          profiles: sbAnalytics.profilesTableMissing,
+          views: sbAnalytics.viewsTableMissing,
+        },
+      });
+      setAnalytics(payload);
+    }
+    setAnalyticsLoading(false);
   }, [buildAuthHeaders, epSeriesId]);
 
   useEffect(() => {
@@ -316,7 +402,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleMovieToggle = async (
     movie: MovieItem,
-    patch: Partial<Pick<MovieItem, 'approved' | 'frontPage'>>
+    patch: Partial<Pick<MovieItem, 'approved' | 'frontPage' | 'isClassic'>>
   ) => {
     const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
       method: 'PATCH',
@@ -327,7 +413,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const data = await resp.json();
     if (resp.ok) {
       setMovies((prev) => prev.map((m) => (m.id === movie.id ? data.movie : m)));
-      setStats(data.stats);
+      if (data.stats) setStats(data.stats);
+      if (typeof patch.isClassic === 'boolean') {
+        flashSuccess(
+          patch.isClassic
+            ? `Moved "${movie.title}" to Classic.`
+            : `Restored "${movie.title}" to Home.`
+        );
+      }
       onCatalogMutated();
     } else {
       flashError(data.error || 'Update failed.');
@@ -847,6 +940,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleSeriesToggle = async (
+    ser: SeriesItem,
+    patch: Partial<Pick<SeriesItem, 'approved' | 'frontPage' | 'isClassic'>>
+  ) => {
+    const resp = await fetch(`/api/admin/series/${encodeURIComponent(ser.id)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify(patch),
+    });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data?.series) {
+      setSeries((prev) => prev.map((s) => (s.id === ser.id ? data.series : s)));
+      if (data.stats) setStats(data.stats);
+      if (typeof patch.isClassic === 'boolean') {
+        flashSuccess(
+          patch.isClassic
+            ? `Moved "${ser.title}" to Classic.`
+            : `Restored "${ser.title}" to Home.`
+        );
+      }
+      onCatalogMutated();
+    } else {
+      flashError(data?.error || 'Could not update series.');
+    }
+  };
+
   const handleDeleteSeries = async (ser: SeriesItem) => {
     const resp = await fetch(`/api/admin/series/${encodeURIComponent(ser.id)}`, {
       method: 'DELETE',
@@ -1074,50 +1194,153 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleLocalAdFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const uploadLocalAdVideoFile = useCallback(
+    async (file: File, onProgress: (pct: number) => void): Promise<string> => {
+      try {
+        return await uploadToCloudinary(file, {
+          resourceType: 'video',
+          onProgress,
+        });
+      } catch {
+        return await new Promise<string>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/admin/upload-video?bucket=ads', true);
+          xhr.setRequestHeader('x-file-name', file.name || 'ad.mp4');
+          xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              onProgress(
+                Math.min(99, Math.max(1, Math.round((ev.loaded / ev.total) * 100)))
+              );
+            }
+          };
+          xhr.onload = () => {
+            try {
+              const parsed = JSON.parse(xhr.responseText || '{}') as {
+                videoUrl?: string;
+                error?: string;
+              };
+              if (xhr.status >= 200 && xhr.status < 300 && parsed.videoUrl) {
+                onProgress(100);
+                resolve(String(parsed.videoUrl));
+              } else {
+                reject(new Error(parsed.error || `Upload failed (${xhr.status})`));
+              }
+            } catch {
+              reject(new Error('Invalid server response uploading ad video.'));
+            }
+          };
+          xhr.onerror = () => reject(new Error('Network error uploading ad video.'));
+          xhr.send(file);
+        });
+      }
+    },
+    []
+  );
+
+  const readVideoDurationSeconds = (file: File): Promise<number> => {
+    return new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      const cleanup = () => {
+        URL.revokeObjectURL(objectUrl);
+      };
+      vid.onloadedmetadata = () => {
+        const dur = vid.duration;
+        cleanup();
+        resolve(dur);
+      };
+      vid.onerror = () => {
+        cleanup();
+        reject(new Error('Could not read video duration.'));
+      };
+      vid.src = objectUrl;
+    });
+  };
+
+  const handleLocalAdFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      flashError('Banner image must be under 2 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAdImageData(reader.result);
-        setAdImageLabel(file.name);
+    setAdFormError(null);
+    setAdVideoUrl('');
+    setAdVideoDuration(null);
+    setAdVideoLabel(file.name);
+
+    try {
+      const rawDuration = await readVideoDurationSeconds(file);
+      const check = validateLocalAdDuration(rawDuration);
+      if (!check.valid) {
+        const msg = check.error || 'Video must be 15 sec or less';
+        setAdFormError(msg);
+        setAdVideoLabel('');
+        setAdUploadProgress(null);
+        flashError(msg);
+        e.target.value = '';
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+
+      setAdVideoDuration(check.durationSeconds);
+      setAdUploadProgress(1);
+      const uploadedUrl = await uploadLocalAdVideoFile(file, setAdUploadProgress);
+      setAdVideoUrl(uploadedUrl);
+      flashSuccess(`Ad video "${file.name}" (${check.durationSeconds}s) ready!`);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not upload local ad video.';
+      setAdFormError(msg);
+      setAdUploadProgress(null);
+      flashError(msg);
+    }
   };
 
   const handleCreateLocalAd = async (e: React.FormEvent) => {
     e.preventDefault();
-    const resp = await fetch('/api/admin/local-ads', {
-      method: 'POST',
-      credentials: 'include',
-      headers: buildAuthHeaders(true),
-      body: JSON.stringify({
-        businessName: adBusiness,
-        tagline: adTagline,
-        linkUrl: adLink,
-        position: adPosition,
-        imageData: adImageData,
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      flashError(data.error || 'Could not publish local ad.');
+    setAdFormError(null);
+
+    const durCheck = validateLocalAdDuration(adVideoDuration);
+    if (!adVideoUrl || !durCheck.valid) {
+      const msg =
+        adVideoDuration && adVideoDuration > MAX_LOCAL_AD_DURATION_SECONDS
+          ? 'Video must be 15 sec or less'
+          : durCheck.error || 'Please upload a valid ad video (15 sec or less).';
+      setAdFormError(msg);
+      flashError(msg);
       return;
     }
-    setLocalAds(data.localAds);
-    setAdBusiness('');
-    setAdTagline('');
-    setAdLink('https://');
-    setAdImageData('');
-    setAdImageLabel('');
-    flashSuccess('Local business ad published.');
-    onCatalogMutated();
+
+    setPublishingAd(true);
+    try {
+      const resp = await fetch('/api/admin/local-ads', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({
+          businessName: adBusiness.trim(),
+          linkUrl: adLink.trim(),
+          videoUrl: adVideoUrl,
+          durationSeconds: durCheck.durationSeconds,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        const errMsg = data.error || 'Could not publish local ad.';
+        setAdFormError(errMsg);
+        flashError(errMsg);
+        return;
+      }
+      setLocalAds(data.localAds);
+      setAdBusiness('');
+      setAdLink('https://');
+      setAdVideoUrl('');
+      setAdVideoLabel('');
+      setAdVideoDuration(null);
+      setAdUploadProgress(null);
+      flashSuccess('Local video ad published.');
+      onCatalogMutated();
+    } finally {
+      setPublishingAd(false);
+    }
   };
 
   const handleToggleLocalAd = async (ad: LocalAd) => {
@@ -1148,25 +1371,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleUpdateAdConfig = async (patch: Partial<AdConfig>) => {
-    const resp = await fetch('/api/admin/ad-config', {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: buildAuthHeaders(true),
-      body: JSON.stringify(patch),
-    });
-    const data = await resp.json();
-    if (resp.ok) {
-      setAdConfig(data.adConfig);
-      flashSuccess(
-        typeof patch.adsEnabled === 'boolean'
-          ? `Ads turned ${patch.adsEnabled ? 'ON' : 'OFF'}.`
-          : 'AdMob unit IDs updated.'
-      );
-      onCatalogMutated();
-    }
-  };
-
   const handleDownloadAdminZip = async () => {
     setDownloadingZip(true);
     try {
@@ -1192,6 +1396,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
       flashError('Network error downloading ZIP archive.');
     } finally {
       setDownloadingZip(false);
+    }
+  };
+
+  const handleRefreshClassicCatalog = async () => {
+    setRefreshingClassic(true);
+    setErrorMessage(null);
+    try {
+      const resp = await fetch('/api/admin/classic/refresh', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) {
+        flashError(data?.error || 'Could not refresh Classic catalog.');
+        return;
+      }
+      const summary = `${Number(data.colorCount || 0).toLocaleString()} Color · ${Number(data.bwCount || 0).toLocaleString()} Black & White · ${Number(data.seriesCount || 0).toLocaleString()} Series`;
+      setClassicSyncSummary(summary);
+      flashSuccess(`Refreshed Classic (${summary})`);
+      onCatalogMutated();
+    } catch {
+      flashError('Network error refreshing Classic catalog.');
+    } finally {
+      setRefreshingClassic(false);
     }
   };
 
@@ -1237,19 +1466,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <p className="text-xs sm:text-sm font-medium text-neutral-300 truncate">
             Admin Dashboard <span className="text-[#ff6b72]">· V2 Analytics, Catalog &amp; Moderation</span>
           </p>
-          {adConfig && (
-            <button
-              type="button"
-              onClick={() => handleUpdateAdConfig({ adsEnabled: !adConfig.adsEnabled })}
-              className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
-                adConfig.adsEnabled
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                  : 'bg-neutral-800 border-white/15 text-neutral-300'
-              }`}
-            >
-              Ads: {adConfig.adsEnabled ? 'ON' : 'OFF'}
-            </button>
-          )}
         </div>
 
         {statusMessage && (
@@ -1265,6 +1481,297 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'dashboard' && (
           <div className="space-y-5">
+            {/* Classic Sync Control */}
+            <section
+              data-testid="admin-classic-sync-card"
+              className="rounded-2xl bg-[#141414] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Film className="w-4 h-4 text-[#E50914]" />
+                  <h2 className="font-display text-sm sm:text-base font-bold text-white">
+                    Classic · Cinema Collection
+                  </h2>
+                </div>
+                <p className="text-xs text-neutral-400">
+                  {classicSyncSummary
+                    ? `Synced: ${classicSyncSummary}`
+                    : 'Classic includes 1,000+ Color Movies, 100+ Black & White Legends, and Classic Series.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={refreshingClassic}
+                onClick={() => void handleRefreshClassicCatalog()}
+                data-testid="admin-refresh-classic-btn"
+                className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${refreshingClassic ? 'animate-spin' : ''}`}
+                />
+                <span>{refreshingClassic ? 'Refreshing Classic...' : 'Refresh Classic'}</span>
+              </button>
+            </section>
+
+            {/* TOP 4 ANALYTICS CARDS (Above Add YouTube Channel ID & Manage Movies) */}
+            <section
+              data-testid="admin-top-analytics"
+              className="space-y-3.5"
+            >
+              {/* Cards 1 & 3: Total Users + Total Views */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div
+                  data-testid="analytics-total-users-card"
+                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">
+                      Total Users
+                    </span>
+                    <span className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914]">
+                      <Users className="w-4 h-4" />
+                    </span>
+                  </div>
+                  <p className="font-display text-3xl font-extrabold text-white tabular-nums">
+                    {analyticsLoading && !analytics
+                      ? '...'
+                      : (analytics?.totalUsers ?? dashboardV2?.totalUsers ?? 0).toLocaleString()}
+                  </p>
+                  <p className="text-xs font-semibold text-[#E50914] tabular-nums">
+                    + {analytics?.newUsersToday ?? 0} New Users Today
+                  </p>
+                </div>
+
+                <div
+                  data-testid="analytics-total-views-card"
+                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">
+                      Total Views
+                    </span>
+                    <span className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914]">
+                      <Eye className="w-4 h-4" />
+                    </span>
+                  </div>
+                  <p className="font-display text-3xl font-extrabold text-white tabular-nums">
+                    {analyticsLoading && !analytics
+                      ? '...'
+                      : (analytics?.totalViews ?? 0).toLocaleString()}
+                  </p>
+                  <p className="text-xs text-neutral-400">
+                    Across Movies, Series &amp; Trailers
+                  </p>
+                </div>
+              </div>
+
+              {/* Cards 2 & 4: New Guests This Week (10 newest) & Most Watched This Week (Top 5 + Period Tabs) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                {/* Card 2: New Guests This Week */}
+                <div
+                  data-testid="analytics-new-guests-card"
+                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <UserPlus className="w-4 h-4 text-[#E50914]" />
+                      <h2 className="font-display text-sm sm:text-base font-bold text-white">
+                        New Guests This Week
+                      </h2>
+                    </div>
+                    <span className="text-[11px] font-semibold text-neutral-400">
+                      Latest 10
+                    </span>
+                  </div>
+
+                  {!analytics || analytics.newestGuests.length === 0 ? (
+                    <div className="rounded-xl bg-[#0A0A0A] border border-white/10 p-4 text-center text-xs text-neutral-400">
+                      No signed-up users yet. New signups appear here automatically.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {analytics.newestGuests.map((guest) => (
+                        <div
+                          key={`${guest.id}-${guest.email}`}
+                          className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-white truncate">
+                              {guest.name}
+                            </p>
+                            <p className="text-[11px] text-neutral-400 truncate">
+                              {guest.email}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-[11px] font-semibold text-white">
+                              {guest.dateJoined}
+                            </p>
+                            <p className="text-[10px] font-semibold text-[#E50914]">
+                              {guest.timeAgo}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Card 4: Most Watched This Week (Top 5 + Filter Tabs) */}
+                <div
+                  data-testid="analytics-most-watched-card"
+                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Flame className="w-4 h-4 text-[#E50914]" />
+                      <h2 className="font-display text-sm sm:text-base font-bold text-white">
+                        Most Watched This Week
+                      </h2>
+                    </div>
+
+                    <div
+                      role="tablist"
+                      aria-label="Most watched time period"
+                      className="flex items-center gap-1 bg-[#0A0A0A] border border-white/10 rounded-xl p-0.5"
+                    >
+                      {(
+                        [
+                          { id: 'week', label: 'This Week' },
+                          { id: 'month', label: 'This Month' },
+                          { id: 'all', label: 'All Time' },
+                        ] as const
+                      ).map((tab) => {
+                        const active = mostWatchedPeriod === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            data-testid={`most-watched-tab-${tab.id}`}
+                            onClick={() => setMostWatchedPeriod(tab.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-[#E50914] text-white'
+                                : 'text-neutral-400 hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const list = analytics?.mostWatched?.[mostWatchedPeriod] || [];
+                    if (list.length === 0) {
+                      return (
+                        <div className="rounded-xl bg-[#0A0A0A] border border-white/10 p-4 text-center text-xs text-neutral-400">
+                          No tracked views in this period yet. Play a movie, series, or trailer to track views.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="space-y-2">
+                        {list.map((item, idx) => (
+                          <div
+                            key={`${mostWatchedPeriod}-${item.movieId}`}
+                            className="rounded-xl bg-[#0A0A0A] border border-white/10 p-2.5 flex items-center gap-3"
+                          >
+                            <span className="w-6 text-center font-display text-sm font-extrabold text-[#E50914] tabular-nums shrink-0">
+                              #{idx + 1}
+                            </span>
+                            <img
+                              src={resolvePosterUrl(item.posterUrl, item.category)}
+                              alt={item.title}
+                              referrerPolicy="no-referrer"
+                              onError={(ev) => {
+                                const fb = getFallbackPosterForCategory(item.category);
+                                if (ev.currentTarget.getAttribute('src') !== fb) {
+                                  ev.currentTarget.src = fb;
+                                }
+                              }}
+                              className="w-10 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs sm:text-sm font-bold text-white truncate">
+                                {item.title}
+                              </p>
+                              <p className="text-[11px] text-neutral-400 truncate">
+                                {item.category}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="text-xs sm:text-sm font-extrabold text-white tabular-nums">
+                                {item.viewsCount.toLocaleString()}
+                              </p>
+                              <p className="text-[10px] text-neutral-400">
+                                {item.viewsCount === 1 ? 'view' : 'views'}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+
+              {/* Optional Supabase SQL setup helper shown only if profiles/views tables are missing */}
+              {(analytics?.supabaseTablesMissing?.profiles ||
+                analytics?.supabaseTablesMissing?.views) && (
+                <div className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs text-neutral-200">
+                      <Database className="w-4 h-4 text-[#E50914] shrink-0" />
+                      <span>
+                        Run the SQL in Supabase SQL Editor to sync live{' '}
+                        <strong className="text-white">profiles</strong> &amp;{' '}
+                        <strong className="text-white">views</strong> tables across deploys.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowSqlHelper((prev) => !prev)}
+                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                      >
+                        {showSqlHelper ? 'Hide SQL' : 'View SQL'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(setupSql).catch(() => {});
+                          setCopiedSql(true);
+                          window.setTimeout(() => setCopiedSql(false), 2000);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-xs font-bold text-white inline-flex items-center gap-1.5"
+                      >
+                        {copiedSql ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy SQL</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  {showSqlHelper && (
+                    <pre className="p-3 rounded-xl bg-[#0A0A0A] border border-white/10 text-[11px] text-neutral-300 overflow-x-auto leading-relaxed">
+                      {setupSql}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </section>
+
             {stats && (
               <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
                 <div className="rounded-2xl bg-[#141414] border border-white/10 p-3 sm:p-4 space-y-1.5">
@@ -1557,79 +2064,102 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
 
               <div className="space-y-2.5">
-                {movies.slice(0, 6).map((movie) => (
-                  <div
-                    key={movie.id}
-                    className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center gap-3"
-                  >
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <img
-                        src={movie.posterUrl}
-                        alt={movie.title}
-                        referrerPolicy="no-referrer"
-                        className="w-20 h-14 rounded-xl object-cover shrink-0 bg-neutral-900"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="font-display text-sm font-bold text-white truncate">
-                            {movie.title}
-                          </h3>
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              movie.approved
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-amber-500/20 text-amber-300'
-                            }`}
-                          >
-                            {movie.approved ? 'Approved' : 'Pending'}
-                          </span>
+                {movies.slice(0, 6).map((movie) => {
+                  const inClassic = isClassicItem(movie);
+                  return (
+                    <div
+                      key={movie.id}
+                      className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+                    >
+                      <div className="flex items-center gap-3 flex-1 min-w-0">
+                        <img
+                          src={movie.posterUrl}
+                          alt={movie.title}
+                          referrerPolicy="no-referrer"
+                          className="w-20 h-14 rounded-xl object-cover shrink-0 bg-neutral-900"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-display text-sm font-bold text-white truncate">
+                              {movie.title}
+                            </h3>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                movie.approved
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {movie.approved ? 'Approved' : 'Pending'}
+                            </span>
+                            {inClassic && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#E50914]/20 text-[#ff6b72]">
+                                In Classic
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-neutral-400 mt-0.5 truncate">
+                            {movie.category} · {movie.durationLabel} · Cast:{' '}
+                            {movie.cast?.length || 0}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-neutral-400 mt-0.5 truncate">
-                          {movie.category} · {movie.durationLabel} · Cast:{' '}
-                          {movie.cast?.length || 0}
-                        </p>
+                      </div>
+
+                      <div className="flex items-center flex-wrap justify-between sm:justify-end gap-2">
+                        <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
+                          <span>Front Page</span>
+                          <input
+                            type="checkbox"
+                            checked={movie.frontPage}
+                            onChange={() =>
+                              handleMovieToggle(movie, { frontPage: !movie.frontPage })
+                            }
+                            className="accent-[#E50914] w-4 h-4"
+                          />
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleMovieToggle(movie, { isClassic: !inClassic })
+                          }
+                          data-testid={`admin-movie-classic-toggle-${movie.id}`}
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border ${
+                            inClassic
+                              ? 'border-white/20 bg-white/10 text-white'
+                              : 'border-[#E50914]/40 bg-[#E50914]/15 text-[#ff6b72]'
+                          }`}
+                        >
+                          <span>{inClassic ? 'Restore from Classic' : 'Move to Classic'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleMovieToggle(movie, { approved: !movie.approved })
+                          }
+                          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                            movie.approved
+                              ? 'bg-neutral-700 text-neutral-200'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{movie.approved ? 'Approved' : 'Approve'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMovie(movie)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
                       </div>
                     </div>
-
-                    <div className="flex items-center justify-between sm:justify-end gap-2">
-                      <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
-                        <span>Front Page</span>
-                        <input
-                          type="checkbox"
-                          checked={movie.frontPage}
-                          onChange={() =>
-                            handleMovieToggle(movie, { frontPage: !movie.frontPage })
-                          }
-                          className="accent-[#E50914] w-4 h-4"
-                        />
-                      </label>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleMovieToggle(movie, { approved: !movie.approved })
-                        }
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
-                          movie.approved
-                            ? 'bg-neutral-700 text-neutral-200'
-                            : 'bg-emerald-600 text-white'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{movie.approved ? 'Approved' : 'Approve'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteMovie(movie)}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           </div>
@@ -1995,55 +2525,77 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <h2 className="font-display text-base font-bold text-white">
                 All Movies ({movies.length})
               </h2>
-              {movies.map((movie) => (
-                <div
-                  key={movie.id}
-                  className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-display text-sm font-bold text-white truncate">
-                        {movie.title}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
-                        {movie.videoType === 'upload' ? 'UPLOAD' : 'YOUTUBE/TMDB'}
-                      </span>
-                      <span className="text-[11px] text-neutral-400 tabular-nums">
-                        {movie.category} · {movie.durationLabel}
-                      </span>
+              {movies.map((movie) => {
+                const inClassic = isClassicItem(movie);
+                return (
+                  <div
+                    key={movie.id}
+                    className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-display text-sm font-bold text-white truncate">
+                          {movie.title}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
+                          {movie.videoType === 'upload' ? 'UPLOAD' : 'YOUTUBE/TMDB'}
+                        </span>
+                        {inClassic && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#E50914]/20 text-[10px] font-bold text-[#ff6b72]">
+                            In Classic
+                          </span>
+                        )}
+                        <span className="text-[11px] text-neutral-400 tabular-nums">
+                          {movie.category} · {movie.durationLabel}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center flex-wrap gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-neutral-300">
+                        <span>Front Page</span>
+                        <input
+                          type="checkbox"
+                          checked={movie.frontPage}
+                          onChange={() =>
+                            handleMovieToggle(movie, { frontPage: !movie.frontPage })
+                          }
+                          className="accent-[#E50914] w-4 h-4"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleMovieToggle(movie, { isClassic: !inClassic })
+                        }
+                        data-testid={`admin-allmovies-classic-toggle-${movie.id}`}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border ${
+                          inClassic
+                            ? 'border-white/20 bg-white/10 text-white'
+                            : 'border-[#E50914]/40 bg-[#E50914]/15 text-[#ff6b72]'
+                        }`}
+                      >
+                        {inClassic ? 'Restore from Classic' : 'Move to Classic'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleMovieToggle(movie, { approved: !movie.approved })
+                        }
+                        className="min-h-[34px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+                      >
+                        {movie.approved ? 'Approved' : 'Approve'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMovie(movie)}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                      >
+                        Delete
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-xs text-neutral-300">
-                      <span>Front Page</span>
-                      <input
-                        type="checkbox"
-                        checked={movie.frontPage}
-                        onChange={() =>
-                          handleMovieToggle(movie, { frontPage: !movie.frontPage })
-                        }
-                        className="accent-[#E50914] w-4 h-4"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleMovieToggle(movie, { approved: !movie.approved })
-                      }
-                      className="min-h-[34px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                    >
-                      {movie.approved ? 'Approved' : 'Approve'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteMovie(movie)}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </section>
           </div>
         )}
@@ -2346,30 +2898,56 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <h2 className="font-display text-base font-bold text-white">
                 Series Catalog ({series.length})
               </h2>
-              {series.map((ser) => (
-                <div
-                  key={ser.id}
-                  className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <h3 className="font-display text-sm font-bold text-white">
-                      {ser.title} ({ser.year})
-                    </h3>
-                    <p className="text-xs text-neutral-400 tabular-nums">
-                      {ser.seasons.length} Seasons ·{' '}
-                      {ser.seasons.reduce((sum, sn) => sum + sn.episodes.length, 0)} Episodes ·
-                      Cast: {ser.cast?.length || 0}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSeries(ser)}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+              {series.map((ser) => {
+                const inClassic = isClassicItem(ser);
+                return (
+                  <div
+                    key={ser.id}
+                    className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    Delete
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-display text-sm font-bold text-white">
+                          {ser.title} ({ser.year})
+                        </h3>
+                        {inClassic && (
+                          <span className="px-2 py-0.5 rounded bg-[#E50914]/20 text-[10px] font-bold text-[#ff6b72]">
+                            In Classic
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-neutral-400 tabular-nums">
+                        {ser.seasons.length} Seasons ·{' '}
+                        {ser.seasons.reduce((sum, sn) => sum + sn.episodes.length, 0)} Episodes ·
+                        Cast: {ser.cast?.length || 0}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSeriesToggle(ser, { isClassic: !inClassic })
+                        }
+                        data-testid={`admin-series-classic-toggle-${ser.id}`}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border ${
+                          inClassic
+                            ? 'border-white/20 bg-white/10 text-white'
+                            : 'border-[#E50914]/40 bg-[#E50914]/15 text-[#ff6b72]'
+                        }`}
+                      >
+                        {inClassic ? 'Restore from Classic' : 'Move to Classic'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSeries(ser)}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </section>
           </div>
         )}
@@ -2831,75 +3409,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {activeTab === 'ads' && (
           <div className="space-y-5">
-            {adConfig && (
-              <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-base font-bold text-white">
-                      Google AdMob Monetization
-                    </h2>
-                    <p className="text-xs text-neutral-400">
-                      Banner, Interstitial, and Native ads (never overlaid on video).
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleUpdateAdConfig({ adsEnabled: !adConfig.adsEnabled })
-                    }
-                    className={`min-h-[40px] px-4 rounded-xl text-xs font-bold ${
-                      adConfig.adsEnabled
-                        ? 'bg-[#E50914] text-white'
-                        : 'bg-neutral-800 text-neutral-300'
-                    }`}
-                  >
-                    {adConfig.adsEnabled ? 'Ads ON' : 'Ads OFF'}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-neutral-400 mb-1">
-                      AdMob Banner Unit ID
-                    </label>
-                    <input
-                      type="text"
-                      value={bannerIdInput}
-                      onChange={(e) => setBannerIdInput(e.target.value)}
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs font-mono-tabular text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-neutral-400 mb-1">
-                      AdMob Interstitial Unit ID
-                    </label>
-                    <input
-                      type="text"
-                      value={interstitialIdInput}
-                      onChange={(e) => setInterstitialIdInput(e.target.value)}
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs font-mono-tabular text-white"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUpdateAdConfig({
-                      bannerUnitId: bannerIdInput,
-                      interstitialUnitId: interstitialIdInput,
-                    })
-                  }
-                  className="min-h-[40px] px-4 rounded-xl bg-white text-black text-xs font-semibold"
-                >
-                  Save AdMob Unit IDs
-                </button>
-              </section>
-            )}
-
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
-              <h2 className="font-display text-base font-bold text-white">
-                Manage Local Business Ads
-              </h2>
+              <div>
+                <h2 className="font-display text-base font-bold text-white">
+                  Local Pre-Roll Video Ads (15 sec MAX)
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  Plays automatically before Movie, Series, or Classic playback (max 1 ad per 30 minutes, skip unlocks after 10 sec).
+                </p>
+              </div>
+
               <form onSubmit={handleCreateLocalAd} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
@@ -2907,13 +3426,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   value={adBusiness}
                   onChange={(e) => setAdBusiness(e.target.value)}
                   placeholder="Business Name"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                />
-                <input
-                  type="text"
-                  value={adTagline}
-                  onChange={(e) => setAdTagline(e.target.value)}
-                  placeholder="Short tagline or offer"
+                  data-testid="local-ad-business-input"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <input
@@ -2921,43 +3434,60 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   required
                   value={adLink}
                   onChange={(e) => setAdLink(e.target.value)}
-                  placeholder="Destination Link (https://...)"
+                  placeholder="Business Link (https://...)"
+                  data-testid="local-ad-link-input"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
-                <select
-                  value={adPosition}
-                  onChange={(e) =>
-                    setAdPosition(e.target.value as 'top_home' | 'in_feed')
-                  }
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                >
-                  <option value="top_home">Top of Home Banner Slot</option>
-                  <option value="in_feed">In-Feed Between Rows</option>
-                </select>
-                <div className="sm:col-span-2 flex flex-col sm:flex-row gap-2.5">
-                  <label className="min-h-[44px] px-4 rounded-xl bg-[#0A0A0A] border border-dashed border-white/25 hover:border-[#E50914] flex items-center justify-center gap-2 text-xs text-neutral-300 cursor-pointer">
+                <div className="sm:col-span-2 space-y-2">
+                  <label className="min-h-[48px] px-4 rounded-xl bg-[#0A0A0A] border border-dashed border-white/25 hover:border-[#E50914] flex items-center justify-center gap-2 text-xs font-semibold text-neutral-200 cursor-pointer">
                     <Upload className="w-4 h-4 text-[#E50914]" />
-                    <span>{adImageLabel || 'Upload Banner Image (PNG/JPG)'}</span>
+                    <span>
+                      {adVideoLabel
+                        ? adVideoDuration
+                          ? `${adVideoLabel} (${formatAdCountdown(adVideoDuration)})`
+                          : adVideoLabel
+                        : 'Upload Ad Video (15 sec MAX · MP4/WebM)'}
+                    </span>
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept="video/mp4,video/webm,video/quicktime,video/x-m4v"
                       onChange={handleLocalAdFile}
+                      data-testid="local-ad-video-input"
                       className="sr-only"
                     />
                   </label>
-                  <input
-                    type="text"
-                    value={adImageData.startsWith('data:') ? '' : adImageData}
-                    onChange={(e) => setAdImageData(e.target.value)}
-                    placeholder="Or paste https:// image URL..."
-                    className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                  />
+
+                  {adUploadProgress !== null && adUploadProgress < 100 && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-[#E50914] transition-all"
+                          style={{ width: `${adUploadProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-neutral-400 tabular-nums">
+                        Uploading video ad... {adUploadProgress}%
+                      </p>
+                    </div>
+                  )}
+
+                  {adFormError && (
+                    <p
+                      data-testid="local-ad-error"
+                      className="text-xs font-semibold text-red-400"
+                    >
+                      {adFormError}
+                    </p>
+                  )}
                 </div>
+
                 <button
                   type="submit"
-                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-semibold"
+                  disabled={publishingAd || !adVideoUrl}
+                  data-testid="local-ad-publish-btn"
+                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  Publish Local Ad
+                  {publishingAd ? 'Publishing...' : 'Publish Local Ad'}
                 </button>
               </form>
 
@@ -2966,14 +3496,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   {localAds.map((ad) => (
                     <div
                       key={ad.id}
+                      data-testid={`local-ad-item-${ad.id}`}
                       className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-white truncate">
                           {ad.businessName}
                         </p>
-                        <p className="text-[11px] text-neutral-400">
-                          Slot: {ad.position === 'top_home' ? 'Top of Home' : 'In-Feed'}
+                        <p className="text-[11px] text-neutral-400 truncate">
+                          Pre-Roll · {formatAdCountdown(ad.durationSeconds || 15)} · {ad.linkUrl}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">

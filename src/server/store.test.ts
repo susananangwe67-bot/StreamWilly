@@ -26,6 +26,7 @@ function makeEmptyStore(): PersistentStore {
     userSettings: {},
     reports: [],
     contactMessages: [],
+    views: [],
     stats: { baseSubscribers: 0, baseViews: 0 },
   };
 }

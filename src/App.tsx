@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Film, Flame, Home, Send, Tv, User, X } from 'lucide-react';
+import { ArrowLeft, Film, Flame, Home, Send, Tv, User, X } from 'lucide-react';
 import {
   ReportModal,
   ShareSheetModal,
   type ReportTarget,
   type ShareTarget,
 } from './components/ActionModals';
-import { InterstitialAdModal } from './components/AdMobWidgets';
 import { AdminView } from './components/AdminView';
+import { PreRollAdPlayer } from './components/PreRollAdPlayer';
 import { AuthPages, type AuthModeView } from './components/AuthPages';
+import { BongoMoviesView } from './components/BongoMoviesView';
+import {
+  ClassicView,
+  type LiveMovieDownloadProgress,
+} from './components/ClassicView';
 import {
   MovieDownloadModal,
   MyDownloadsView,
@@ -20,7 +25,6 @@ import { MovieDetailsView } from './components/MovieDetailsView';
 import { MoviePlayerView } from './components/MoviePlayerView';
 import { MoviesHubView } from './components/MoviesHubView';
 import { CatalogSkeleton } from './components/NetflixUiParts';
-import { OfflineIndicator } from './components/PWAInstallControls';
 import { ProfileView } from './components/ProfileView';
 import { SearchView } from './components/SearchView';
 import { SeriesHubView } from './components/SeriesHubView';
@@ -35,6 +39,7 @@ import {
   MyListPageView,
 } from './components/SupportPages';
 import { WelcomeOverlay } from './components/WelcomeOverlay';
+import { YouTubePlayerFrame } from './components/YouTubePlayerFrame';
 import type {
   AdConfig,
   AdminTrailer,
@@ -46,6 +51,7 @@ import type {
   MovieItem,
   MyListItem,
   NotificationItem,
+  OfflineDownloadItem,
   SeriesFollowItem,
   SeriesItem,
   StreamWillySettings,
@@ -53,19 +59,42 @@ import type {
   ViewerProfile,
   WatchProgressItem,
 } from './types/streamwilly';
-import { DEFAULT_AD_CONFIG, shouldShowInterstitial } from './utils/adsEngine';
-import { listOfflineDownloads } from './utils/download';
+import {
+  DEFAULT_AD_CONFIG,
+  LOCAL_PREROLL_STORAGE_KEY,
+  selectEligiblePreRollAd,
+} from './utils/adsEngine';
+import {
+  toClassicMovieItem,
+  toClassicSeriesItem,
+  type ArchivePlayableFile,
+  type ClassicArchiveCatalogPayload,
+  type ClassicArchiveItem,
+} from './utils/archiveOrgClassic';
+import {
+  deleteOfflineDownload,
+  getOfflineVideoBlobUrl,
+  listOfflineDownloads,
+} from './utils/download';
 import {
   WELCOME_STORAGE_KEY,
   loadLocalSettings,
   saveLocalSettings,
 } from './utils/settings';
-import { recordSecretAdminTap } from './utils/secretAdminTrigger';
-import { fetchMoviesFromSupabase } from './utils/supabaseClient';
+import {
+  recordSecretAdminTap,
+  verifyAdminPassword,
+} from './utils/secretAdminTrigger';
+import {
+  fetchMoviesFromSupabase,
+  recordViewToSupabase,
+} from './utils/supabaseClient';
 
 type PrimaryTab = 'home' | 'movies' | 'series' | 'funzone' | 'profile';
 type ScreenMode =
   | { kind: 'tab'; tab: PrimaryTab }
+  | { kind: 'classic' }
+  | { kind: 'bongoMovies' }
   | { kind: 'movieDetails'; movieId: string }
   | {
       kind: 'movie';
@@ -103,6 +132,8 @@ const STORAGE_VIEWER_NAME = 'streamwilly_viewer_name_v1';
 const STORAGE_VIEWER_PROFILE = 'streamwilly_viewer_profile_v1';
 const STORAGE_REQUESTED_TRAILERS = 'streamwilly_requested_trailers_v1';
 const STORAGE_GUEST_BANNER_DISMISSED = 'streamwilly_guest_banner_dismissed_v1';
+const STORAGE_CACHED_CATALOG = 'streamwilly_cached_catalog_v1';
+const STORAGE_CACHED_CLASSIC = 'streamwilly_cached_classic_v1';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -128,6 +159,8 @@ function getOrCreateBrowserViewerId(): string {
 function parseUrlToScreen(pathname: string): ScreenMode {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/admin' || clean === '/admin-secret-2026') return { kind: 'admin' };
+  if (clean === '/classic') return { kind: 'classic' };
+  if (clean === '/bongo-movies') return { kind: 'bongoMovies' };
   if (clean === '/my-downloads') return { kind: 'myDownloads' };
   if (clean === '/downloads-history') return { kind: 'downloadHistory' };
   if (clean === '/my-list') return { kind: 'myList' };
@@ -152,6 +185,10 @@ function screenToUrl(next: ScreenMode): string {
   switch (next.kind) {
     case 'admin':
       return '/admin';
+    case 'classic':
+      return '/classic';
+    case 'bongoMovies':
+      return '/bongo-movies';
     case 'myDownloads':
       return '/my-downloads';
     case 'downloadHistory':
@@ -238,6 +275,9 @@ export default function App() {
   const [downloadHistory, setDownloadHistory] = useState<DownloadHistoryItem[]>(
     []
   );
+  const [offlineDownloads, setOfflineDownloads] = useState<OfflineDownloadItem[]>(
+    []
+  );
   const [offlineDownloadsCount, setOfflineDownloadsCount] = useState(0);
   const [guestBannerDismissed, setGuestBannerDismissed] = useState<boolean>(() => {
     try {
@@ -290,6 +330,15 @@ export default function App() {
     useState<MovieItem | null>(null);
   const [downloadSeriesTarget, setDownloadSeriesTarget] =
     useState<SeriesItem | null>(null);
+  const [downloadInAppOnly, setDownloadInAppOnly] = useState(false);
+  const [liveMovieDownloads, setLiveMovieDownloads] = useState<
+    Record<string, LiveMovieDownloadProgress>
+  >({});
+  const [offlinePlayingItem, setOfflinePlayingItem] = useState<{
+    item: OfflineDownloadItem;
+    blobUrl: string;
+  } | null>(null);
+  const [detailsOrigin, setDetailsOrigin] = useState<'home' | 'classic'>('home');
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
 
@@ -304,37 +353,102 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [isLandscapePlayer, setIsLandscapePlayer] = useState(false);
 
-  // AdMob Interstitial tracking (never overlaid on video)
-  const [moviesWatchedCount, setMoviesWatchedCount] = useState(0);
-  const [lastInterstitialAt, setLastInterstitialAt] = useState<number | null>(null);
-  const [pendingInterstitialAction, setPendingInterstitialAction] = useState<
-    (() => void) | null
-  >(null);
+  // Pre-Roll Local Video Ad state (Max 1 Ad per 30 minutes per user)
+  const [lastPreRollAdAt, setLastPreRollAdAt] = useState<number | null>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_PREROLL_STORAGE_KEY);
+      const parsed = raw ? Number(raw) : NaN;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const [pendingPreRoll, setPendingPreRoll] = useState<{
+    ad: LocalAd;
+    onComplete: () => void;
+  } | null>(null);
+
+  // Admin Password Lock state (in-memory for current app session only)
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [showAdminPinModal, setShowAdminPinModal] = useState(false);
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [adminPinError, setAdminPinError] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  const allMovies = useMemo(
-    () => [
-      ...movies,
-      ...tmdbTrendingMovies.filter(
-        (tm) => !movies.some((m) => m.id === tm.id)
-      ),
-    ],
-    [movies, tmdbTrendingMovies]
-  );
+  const [classicCatalog, setClassicCatalog] =
+    useState<ClassicArchiveCatalogPayload | null>(() =>
+      readJsonStorage<ClassicArchiveCatalogPayload | null>(STORAGE_CACHED_CLASSIC, null)
+    );
+  const [classicLoading, setClassicLoading] = useState(false);
+  const [classicError, setClassicError] = useState<string | null>(null);
+  const [resolvingClassicId, setResolvingClassicId] = useState<string | null>(null);
+  const [resolvedClassicMovies, setResolvedClassicMovies] = useState<
+    Record<string, MovieItem>
+  >({});
+  const [resolvedClassicSeries, setResolvedClassicSeries] = useState<
+    Record<string, SeriesItem>
+  >({});
 
-  const allSeries = useMemo(
-    () => [
-      ...series,
-      ...tmdbTrendingSeries.filter(
-        (ts) => !series.some((s) => s.id === ts.id)
-      ),
-    ],
-    [series, tmdbTrendingSeries]
-  );
+  const allMovies = useMemo(() => {
+    const extras = Object.values(resolvedClassicMovies);
+    const seen = new Set<string>();
+    const combined: MovieItem[] = [];
+    for (const m of [...movies, ...tmdbTrendingMovies, ...extras]) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      combined.push(m);
+    }
+    return combined;
+  }, [movies, tmdbTrendingMovies, resolvedClassicMovies]);
+
+  const allSeries = useMemo(() => {
+    const extras = Object.values(resolvedClassicSeries);
+    const seen = new Set<string>();
+    const combined: SeriesItem[] = [];
+    for (const s of [...series, ...tmdbTrendingSeries, ...extras]) {
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+      combined.push(s);
+    }
+    return combined;
+  }, [series, tmdbTrendingSeries, resolvedClassicSeries]);
+
+  const fetchClassicCatalog = useCallback(async (force = false) => {
+    setClassicLoading(true);
+    setClassicError(null);
+    try {
+      const resp = await fetch(`/api/classic${force ? '?refresh=1' : ''}`);
+      if (!resp.ok) {
+        const d = await resp.json().catch(() => ({}));
+        throw new Error(d.error || 'Could not load Classic catalog.');
+      }
+      const data = (await resp.json()) as ClassicArchiveCatalogPayload;
+      setClassicCatalog(data);
+      try {
+        localStorage.setItem(STORAGE_CACHED_CLASSIC, JSON.stringify(data));
+      } catch {
+        // ignore storage quota errors on large catalogs
+      }
+    } catch (err) {
+      setClassicError(
+        err instanceof Error
+          ? err.message
+          : 'Could not load Classic catalog.'
+      );
+    } finally {
+      setClassicLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (screen.kind === 'classic' && !classicCatalog && !classicLoading) {
+      void fetchClassicCatalog(false);
+    }
+  }, [screen.kind, classicCatalog, classicLoading, fetchClassicCatalog]);
 
   const myListIds = useMemo(() => {
     if (!user) return [];
@@ -386,6 +500,7 @@ export default function App() {
 
   const refreshOfflineCount = useCallback(async () => {
     const rows = await listOfflineDownloads();
+    setOfflineDownloads(rows);
     setOfflineDownloadsCount(rows.length);
   }, []);
 
@@ -665,6 +780,8 @@ export default function App() {
 
   const fetchCatalog = useCallback(async () => {
     let loadedFromBackend = false;
+    let resolvedMovies: MovieItem[] = [];
+    let resolvedSeries: SeriesItem[] = [];
     try {
       const [catResp, progResp] = await Promise.all([
         fetch(`/api/catalog?viewerId=${encodeURIComponent(viewerId)}`),
@@ -679,17 +796,19 @@ export default function App() {
             const sbRes = await fetchMoviesFromSupabase();
             if (sbRes.ok && sbRes.movies.length > 0) {
               const seen = new Set(backendMovies.map((m) => m.title.toLowerCase()));
-              setMovies([
+              resolvedMovies = [
                 ...backendMovies,
                 ...sbRes.movies.filter((sm) => !seen.has(sm.title.toLowerCase())),
-              ]);
+              ];
             } else {
-              setMovies(backendMovies);
+              resolvedMovies = backendMovies;
             }
           } else {
-            setMovies(backendMovies);
+            resolvedMovies = backendMovies;
           }
-          setSeries(data.series || []);
+          resolvedSeries = data.series || [];
+          setMovies(resolvedMovies);
+          setSeries(resolvedSeries);
           setTmdbTrendingMovies(data.tmdbTrending?.movies || []);
           setTmdbTrendingSeries(data.tmdbTrending?.series || []);
           setTrailers(data.trailers || []);
@@ -715,18 +834,45 @@ export default function App() {
         }
       }
     } catch {
-      // Fall back to direct Supabase query below
+      // Fall back to direct Supabase query or offline cache below
     }
 
     if (!loadedFromBackend) {
-      const sbRes = await fetchMoviesFromSupabase();
-      if (sbRes.ok) {
-        setMovies(sbRes.movies);
-        if (sbRes.funZoneTrailers && sbRes.funZoneTrailers.length > 0) {
-          setTrailers(sbRes.funZoneTrailers);
+      try {
+        const sbRes = await fetchMoviesFromSupabase();
+        if (sbRes.ok) {
+          loadedFromBackend = true;
+          resolvedMovies = sbRes.movies;
+          setMovies(resolvedMovies);
+          if (sbRes.funZoneTrailers && sbRes.funZoneTrailers.length > 0) {
+            setTrailers(sbRes.funZoneTrailers);
+          }
         }
+      } catch {
+        // Offline fallback below
       }
     }
+
+    if (loadedFromBackend) {
+      try {
+        localStorage.setItem(
+          STORAGE_CACHED_CATALOG,
+          JSON.stringify({ movies: resolvedMovies, series: resolvedSeries })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    } else {
+      const cached = readJsonStorage<{
+        movies?: MovieItem[];
+        series?: SeriesItem[];
+      } | null>(STORAGE_CACHED_CATALOG, null);
+      if (cached) {
+        if (Array.isArray(cached.movies)) setMovies(cached.movies);
+        if (Array.isArray(cached.series)) setSeries(cached.series);
+      }
+    }
+
     setLoading(false);
   }, [viewerId]);
 
@@ -777,53 +923,142 @@ export default function App() {
     const res = recordSecretAdminTap(secretLogoTapsRef.current, Date.now());
     secretLogoTapsRef.current = res.nextTimestamps;
     if (res.triggered) {
-      navigateTo({ kind: 'admin' });
+      if (adminUnlocked) {
+        navigateTo({ kind: 'admin' });
+      } else {
+        setAdminPinInput('');
+        setAdminPinError(null);
+        setShowAdminPinModal(true);
+      }
     }
-  }, [navigateTo]);
+  }, [adminUnlocked, navigateTo]);
 
-  const openMovieWithAdGate = (
-    movie: MovieItem,
-    fromHome: boolean,
-    startSeconds = 0
-  ) => {
-    if (!movie.isTmdbTrending) {
-      fetch(`/api/movies/${encodeURIComponent(movie.id)}/view`, {
+  useEffect(() => {
+    if (screen.kind === 'admin' && !adminUnlocked && !showAdminPinModal) {
+      setAdminPinInput('');
+      setAdminPinError(null);
+      setShowAdminPinModal(true);
+    }
+  }, [screen.kind, adminUnlocked, showAdminPinModal]);
+
+  const lastTrackedViewRef = useRef<{ key: string; at: number }>({
+    key: '',
+    at: 0,
+  });
+
+  const trackPlayView = useCallback(
+    (target: {
+      movieId: string;
+      title: string;
+      category: string;
+      posterUrl?: string;
+      itemType: 'movie' | 'series' | 'trailer';
+    }) => {
+      const cleanId = String(target.movieId || '').trim();
+      if (!cleanId) return;
+      const now = Date.now();
+      const dedupeKey = `${cleanId}|${user?.id || viewerId}`;
+      if (
+        lastTrackedViewRef.current.key === dedupeKey &&
+        now - lastTrackedViewRef.current.at < 1500
+      ) {
+        return;
+      }
+      lastTrackedViewRef.current = { key: dedupeKey, at: now };
+
+      const payload = {
+        movie_id: cleanId,
+        user_id: user?.id || viewerId || null,
+        title: target.title,
+        category: target.category,
+        poster_url: target.posterUrl,
+        item_type: target.itemType,
+      };
+
+      fetch('/api/views', {
         method: 'POST',
-      }).catch(() => {});
-    }
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then((r) => {
+          if (!r.ok) {
+            void recordViewToSupabase({
+              movie_id: cleanId,
+              user_id: payload.user_id,
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {
+          void recordViewToSupabase({
+            movie_id: cleanId,
+            user_id: payload.user_id,
+          }).catch(() => {});
+        });
+    },
+    [user?.id, viewerId]
+  );
 
-    const now = Date.now();
-    const shouldFire =
-      !settings.blockAds &&
-      shouldShowInterstitial({
-        adsEnabled: adConfig.adsEnabled,
-        trigger: fromHome ? 'home_to_player' : 'after_movie',
-        moviesWatchedCount,
-        lastInterstitialAt,
+  const runWithPreRollAd = useCallback(
+    (proceed: () => void) => {
+      const now = Date.now();
+      const eligibleAd = selectEligiblePreRollAd({
+        localAds,
+        lastPreRollAdAt,
         now,
       });
 
-    const proceed = () => {
+      if (!eligibleAd) {
+        proceed();
+        return;
+      }
+
+      setLastPreRollAdAt(now);
+      try {
+        localStorage.setItem(LOCAL_PREROLL_STORAGE_KEY, String(now));
+      } catch {
+        // ignore storage quota errors
+      }
+      setPendingPreRoll({ ad: eligibleAd, onComplete: proceed });
+    },
+    [localAds, lastPreRollAdAt]
+  );
+
+  const openMovieWithAdGate = (
+    movie: MovieItem,
+    _fromHome: boolean,
+    startSeconds = 0
+  ) => {
+    trackPlayView({
+      movieId: movie.id,
+      title: movie.title,
+      category: movie.category,
+      posterUrl: movie.posterUrl,
+      itemType: 'movie',
+    });
+
+    runWithPreRollAd(() => {
       navigateTo({
         kind: 'movie',
         movieId: movie.id,
         startSeconds: startSeconds > 0 ? startSeconds : undefined,
       });
-    };
-
-    if (shouldFire) {
-      setLastInterstitialAt(now);
-      setPendingInterstitialAction(() => proceed);
-    } else {
-      proceed();
-    }
+    });
   };
 
-  const openMovieDetails = (movie: MovieItem) => {
+  const openMovieDetails = (movie: MovieItem, origin: 'home' | 'classic' = 'home') => {
+    setDetailsOrigin(origin);
     navigateTo({ kind: 'movieDetails', movieId: movie.id });
   };
 
   const openMovieTrailer = (movie: MovieItem, trailerYoutubeId: string) => {
+    trackPlayView({
+      movieId: movie.id,
+      title: movie.title,
+      category: movie.category,
+      posterUrl: movie.posterUrl,
+      itemType: 'movie',
+    });
     navigateTo({
       kind: 'movie',
       movieId: movie.id,
@@ -832,33 +1067,51 @@ export default function App() {
     });
   };
 
-  const openSeriesPage = (ser: SeriesItem, episodeId?: string) => {
-    if (!ser.isTmdbTrending) {
-      fetch(`/api/series/${encodeURIComponent(ser.id)}/view`, {
-        method: 'POST',
-      }).catch(() => {});
+  const openSeriesPage = (
+    ser: SeriesItem,
+    episodeId?: string,
+    origin: 'home' | 'classic' = 'home'
+  ) => {
+    setDetailsOrigin(origin);
+    if (episodeId) {
+      trackPlayView({
+        movieId: ser.id,
+        title: ser.title,
+        category: ser.category,
+        posterUrl: ser.posterUrl,
+        itemType: 'series',
+      });
+      runWithPreRollAd(() => {
+        navigateTo({ kind: 'series', seriesId: ser.id, episodeId });
+      });
+      return;
     }
     navigateTo({ kind: 'series', seriesId: ser.id, episodeId });
   };
 
-  const handleMovieEnded = () => {
-    if (settings.blockAds) return;
-    const nextCount = moviesWatchedCount + 1;
-    setMoviesWatchedCount(nextCount);
-    const now = Date.now();
-    if (
-      shouldShowInterstitial({
-        adsEnabled: adConfig.adsEnabled,
-        trigger: 'after_movie',
-        moviesWatchedCount: nextCount,
-        lastInterstitialAt,
-        now,
-      })
-    ) {
-      setLastInterstitialAt(now);
-      setMoviesWatchedCount(0);
-      setPendingInterstitialAction(() => () => {});
+  const handlePlayOfflineItem = async (download: OfflineDownloadItem) => {
+    const blobUrl = await getOfflineVideoBlobUrl(download.id);
+    if (!blobUrl) {
+      showToast('Offline video missing. Re-download while connected.');
+      return;
     }
+    setOfflinePlayingItem({ item: download, blobUrl });
+  };
+
+  const handleCloseOfflinePlayer = async (endedNormally = false) => {
+    const current = offlinePlayingItem;
+    if (!current) return;
+    URL.revokeObjectURL(current.blobUrl);
+    setOfflinePlayingItem(null);
+    if (endedNormally && settings.deleteAfterWatching) {
+      await deleteOfflineDownload(current.item.id);
+      void refreshOfflineCount();
+      showToast('Removed after watching to save space.');
+    }
+  };
+
+  const handleMovieEnded = () => {
+    // No post-movie AdMob interstitials
   };
 
   const handleToggleWatchLater = (itemId: string) => {
@@ -1106,12 +1359,82 @@ export default function App() {
     navigateTo({ kind: 'tab', tab: 'home' });
   };
 
-  if (screen.kind === 'admin') {
+  const handleSelectFilterChip = (nextFilter: HomeFilterKey) => {
+    setSelectedFilter(nextFilter);
+    if (screen.kind === 'classic' || screen.kind === 'bongoMovies') {
+      navigateTo({ kind: 'tab', tab: 'home' });
+    }
+  };
+
+  const resolveClassicMovie = useCallback(
+    async (item: ClassicArchiveItem): Promise<MovieItem> => {
+      const existing = resolvedClassicMovies[item.id];
+      if (existing) return existing;
+
+      setResolvingClassicId(item.id);
+      try {
+        const resp = await fetch(
+          `/api/classic/resolve-media/${encodeURIComponent(item.identifier)}`
+        );
+        const data = resp.ok ? await resp.json().catch(() => null) : null;
+        const movie = toClassicMovieItem(item, {
+          directUrl: data?.primaryStreamUrl,
+          downloadProxyUrl: data?.primaryDownloadProxyUrl,
+        });
+        setResolvedClassicMovies((prev) => ({ ...prev, [item.id]: movie }));
+        return movie;
+      } catch {
+        const fallbackMovie = toClassicMovieItem(item);
+        setResolvedClassicMovies((prev) => ({
+          ...prev,
+          [item.id]: fallbackMovie,
+        }));
+        return fallbackMovie;
+      } finally {
+        setResolvingClassicId(null);
+      }
+    },
+    [resolvedClassicMovies]
+  );
+
+  const resolveClassicSeries = useCallback(
+    async (item: ClassicArchiveItem): Promise<SeriesItem> => {
+      const existing = resolvedClassicSeries[item.id];
+      if (existing) return existing;
+
+      setResolvingClassicId(item.id);
+      try {
+        const resp = await fetch(
+          `/api/classic/resolve-media/${encodeURIComponent(item.identifier)}`
+        );
+        const data = resp.ok ? await resp.json().catch(() => null) : null;
+        const files = Array.isArray(data?.files)
+          ? (data.files as ArchivePlayableFile[])
+          : undefined;
+        const ser = toClassicSeriesItem(item, files);
+        setResolvedClassicSeries((prev) => ({ ...prev, [item.id]: ser }));
+        return ser;
+      } catch {
+        const fallbackSeries = toClassicSeriesItem(item);
+        setResolvedClassicSeries((prev) => ({
+          ...prev,
+          [item.id]: fallbackSeries,
+        }));
+        return fallbackSeries;
+      } finally {
+        setResolvingClassicId(null);
+      }
+    },
+    [resolvedClassicSeries]
+  );
+
+  if (screen.kind === 'admin' && adminUnlocked) {
     return (
       <AdminView
         onExitAdmin={() => navigateTo({ kind: 'tab', tab: 'home' })}
         onCatalogMutated={() => {
           void fetchCatalog();
+          void fetchClassicCatalog(false);
         }}
       />
     );
@@ -1163,13 +1486,15 @@ export default function App() {
         .slice(0, 10)
     : [];
 
+  const showHomeUnderAdminLock = screen.kind === 'admin' && !adminUnlocked;
+
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-white">
       {loading ? (
         <CatalogSkeleton />
       ) : (
         <main>
-          {screen.kind === 'tab' && screen.tab === 'home' && (
+          {((screen.kind === 'tab' && screen.tab === 'home') || showHomeUnderAdminLock) && (
             <HomeView
               movies={movies}
               series={series}
@@ -1192,8 +1517,10 @@ export default function App() {
                   // ignore
                 }
               }}
-              onSelectFilter={setSelectedFilter}
+              onSelectFilter={handleSelectFilterChip}
               onOpenSearch={() => navigateTo({ kind: 'search' })}
+              onOpenClassic={() => navigateTo({ kind: 'classic' })}
+              onOpenBongoMovies={() => navigateTo({ kind: 'bongoMovies' })}
               onOpenSoon={() => navigateTo({ kind: 'soon' })}
               onOpenMyList={() => navigateTo({ kind: 'myList' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
@@ -1204,13 +1531,18 @@ export default function App() {
               onLogoutUser={() => void handleLogoutUser()}
               onMarkNotificationRead={handleMarkNotificationRead}
               onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-              onSelectMovieDetails={openMovieDetails}
+              onSelectMovieDetails={(m) => openMovieDetails(m, 'home')}
               onPlayMovie={(m, startSec) =>
                 openMovieWithAdGate(m, true, startSec || 0)
               }
-              onSelectSeries={(s, episodeId) => openSeriesPage(s, episodeId)}
+              onSelectSeries={(s, episodeId) =>
+                openSeriesPage(s, episodeId, 'home')
+              }
               onToggleMyList={(id, type) => void handleToggleMyList(id, type)}
-              onDownloadMovie={(m) => setDownloadMovieTarget(m)}
+              onDownloadMovie={(m) => {
+                setDownloadInAppOnly(true);
+                setDownloadMovieTarget(m);
+              }}
               onShareTitle={(target) => setShareTarget(target)}
               onResumeProgress={handleResumeProgress}
               onRemoveProgress={handleRemoveProgress}
@@ -1223,6 +1555,69 @@ export default function App() {
                 navigateTo({ kind: 'legal', mode: 'privacy' })
               }
               onOpenAboutWelcome={() => setShowWelcome(true)}
+              onOpenMyDownloads={() => navigateTo({ kind: 'myDownloads' })}
+              onShowToast={showToast}
+              onSecretLogoTap={handleSecretLogoTap}
+            />
+          )}
+
+          {screen.kind === 'classic' && (
+            <ClassicView
+              classicCatalog={classicCatalog}
+              classicLoading={classicLoading}
+              classicError={classicError}
+              offlineDownloads={offlineDownloads}
+              liveMovieDownloads={liveMovieDownloads}
+              resolvingItemId={resolvingClassicId}
+              user={user}
+              onRetryLoad={() => void fetchClassicCatalog(false)}
+              onBackHome={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onOpenBongoMovies={() => navigateTo({ kind: 'bongoMovies' })}
+              onSelectFilter={handleSelectFilterChip}
+              onOpenSearch={() => navigateTo({ kind: 'search' })}
+              onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
+              onOpenMyDownloads={() => navigateTo({ kind: 'myDownloads' })}
+              onPlayClassicMovie={(item) => {
+                void resolveClassicMovie(item).then((mov) => {
+                  setDetailsOrigin('classic');
+                  openMovieWithAdGate(mov, false);
+                });
+              }}
+              onPlayClassicSeries={(item) => {
+                void resolveClassicSeries(item).then((ser) => {
+                  const firstEpId = ser.seasons[0]?.episodes[0]?.id;
+                  openSeriesPage(ser, firstEpId, 'classic');
+                });
+              }}
+              onPlayOfflineItem={(dl) => void handlePlayOfflineItem(dl)}
+              onOpenClassicMovieDetails={(item) => {
+                void resolveClassicMovie(item).then((mov) => {
+                  openMovieDetails(mov, 'classic');
+                });
+              }}
+              onDownloadClassicMovie={(item) => {
+                void resolveClassicMovie(item).then((mov) => {
+                  setDownloadInAppOnly(true);
+                  setDownloadMovieTarget(mov);
+                });
+              }}
+              onDownloadClassicSeries={(item) => {
+                void resolveClassicSeries(item).then((ser) => {
+                  setDownloadInAppOnly(true);
+                  setDownloadSeriesTarget(ser);
+                });
+              }}
+              onSecretLogoTap={handleSecretLogoTap}
+            />
+          )}
+
+          {screen.kind === 'bongoMovies' && (
+            <BongoMoviesView
+              user={user}
+              onBackHome={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onOpenClassic={() => navigateTo({ kind: 'classic' })}
+              onOpenSearch={() => navigateTo({ kind: 'search' })}
+              onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onSecretLogoTap={handleSecretLogoTap}
             />
           )}
@@ -1238,7 +1633,7 @@ export default function App() {
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onOpenFunZone={() => navigateTo({ kind: 'tab', tab: 'funzone' })}
-              onSelectMovieDetails={openMovieDetails}
+              onSelectMovieDetails={(m) => openMovieDetails(m, 'home')}
               onPlayMovie={(m, startSec) =>
                 openMovieWithAdGate(m, true, startSec || 0)
               }
@@ -1263,7 +1658,9 @@ export default function App() {
               onOpenSoon={() => navigateTo({ kind: 'soon' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onOpenFunZone={() => navigateTo({ kind: 'tab', tab: 'funzone' })}
-              onSelectSeries={(s, episodeId) => openSeriesPage(s, episodeId)}
+              onSelectSeries={(s, episodeId) =>
+                openSeriesPage(s, episodeId, 'home')
+              }
               onToggleMyList={(id) => void handleToggleMyList(id, 'series')}
               onResumeProgress={handleResumeProgress}
               onRemoveProgress={handleRemoveProgress}
@@ -1286,6 +1683,18 @@ export default function App() {
               onWatchFullMovie={(movie) => openMovieWithAdGate(movie, false)}
               onWatchFullSeries={(ser) => openSeriesPage(ser)}
               onTrailerEngagementUpdate={handleTrailerEngagementUpdate}
+              onTrackTrailerPlay={(trl) =>
+                trackPlayView({
+                  movieId: trl.id,
+                  title: trl.title,
+                  category: trl.funZoneCategory || trl.category,
+                  posterUrl: trl.posterUrl,
+                  itemType:
+                    trl.typeLabel === 'Series' || trl.mediaType === 'tv'
+                      ? 'series'
+                      : 'trailer',
+                })
+              }
               onShowToast={showToast}
             />
           )}
@@ -1457,14 +1866,23 @@ export default function App() {
               viewerName={viewerName}
               user={user}
               authToken={authToken}
-              onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onBack={() =>
+                navigateTo(
+                  detailsOrigin === 'classic'
+                    ? { kind: 'classic' }
+                    : { kind: 'tab', tab: 'home' }
+                )
+              }
               onPlayMovie={(m) => openMovieWithAdGate(m, false)}
               onWatchTrailer={openMovieTrailer}
-              onDownloadMovie={(m) => setDownloadMovieTarget(m)}
+              onDownloadMovie={(m) => {
+                setDownloadInAppOnly(true);
+                setDownloadMovieTarget(m);
+              }}
               onShareTitle={(target) => setShareTarget(target)}
               onReportTitle={(target) => setReportTarget(target)}
               onToggleMyList={(id) => void handleToggleMyList(id, 'movie')}
-              onSelectMovieDetails={openMovieDetails}
+              onSelectMovieDetails={(m) => openMovieDetails(m, detailsOrigin)}
               onSelectGenre={handleSelectGenreAndGoHome}
               onRequireLogin={() =>
                 navigateTo({ kind: 'auth', mode: 'login' })
@@ -1492,7 +1910,10 @@ export default function App() {
                 navigateTo({ kind: 'movieDetails', movieId: activeMovie.id })
               }
               onToggleWatchLater={(id) => void handleToggleMyList(id, 'movie')}
-              onDownloadMovie={(m) => setDownloadMovieTarget(m)}
+              onDownloadMovie={(m) => {
+                setDownloadInAppOnly(true);
+                setDownloadMovieTarget(m);
+              }}
               onShareTitle={(target) => setShareTarget(target)}
               onReportTitle={(target) => setReportTarget(target)}
               onSelectRelated={(rel) => openMovieWithAdGate(rel, false)}
@@ -1523,18 +1944,39 @@ export default function App() {
               viewerName={viewerName}
               user={user}
               authToken={authToken}
-              onBack={() => navigateTo({ kind: 'tab', tab: 'series' })}
+              onBack={() =>
+                navigateTo(
+                  detailsOrigin === 'classic'
+                    ? { kind: 'classic' }
+                    : { kind: 'tab', tab: 'series' }
+                )
+              }
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
               onSaveProgress={handleSaveSeriesProgress}
               onToggleMyList={(id) => void handleToggleMyList(id, 'series')}
               onToggleFollow={(id) => void handleToggleFollowSeries(id)}
-              onOpenSeriesDownload={(s) => setDownloadSeriesTarget(s)}
+              onOpenSeriesDownload={(s) => {
+                setDownloadInAppOnly(true);
+                setDownloadSeriesTarget(s);
+              }}
               onShareTitle={(target) => setShareTarget(target)}
               onReportTitle={(target) => setReportTarget(target)}
               onSelectGenre={handleSelectGenreAndGoHome}
-              onSelectSimilarSeries={(s) => openSeriesPage(s)}
+              onSelectSimilarSeries={(s) =>
+                openSeriesPage(s, undefined, detailsOrigin)
+              }
               onLandscapeChange={setIsLandscapePlayer}
+              onTrackEpisodePlay={(s) =>
+                trackPlayView({
+                  movieId: s.id,
+                  title: s.title,
+                  category: s.category,
+                  posterUrl: s.posterUrl,
+                  itemType: 'series',
+                })
+              }
+              onPlayWithAdGate={runWithPreRollAd}
               onRequireLogin={() =>
                 navigateTo({ kind: 'auth', mode: 'login' })
               }
@@ -1543,9 +1985,6 @@ export default function App() {
           )}
         </main>
       )}
-
-      {/* Offline Status Indicator */}
-      <OfflineIndicator />
 
       {/* First-Time Welcome Overlay */}
       {showWelcome && (
@@ -1562,39 +2001,105 @@ export default function App() {
         />
       )}
 
-      {/* Single Movie In-App / Device Download Modal */}
+      {/* Single Movie In-App Storage Download Modal */}
       <MovieDownloadModal
         movie={downloadMovieTarget}
         settings={settings}
         authToken={authToken}
+        inAppOnly={downloadInAppOnly}
+        onDownloadStateChange={(movieId, state) => {
+          setLiveMovieDownloads((prev) => ({ ...prev, [movieId]: state }));
+          if (state.status === 'done') {
+            void refreshOfflineCount();
+            if (authToken) void refreshAccountCollections(authToken);
+          }
+        }}
         onClose={() => {
           setDownloadMovieTarget(null);
+          setDownloadInAppOnly(false);
           void refreshOfflineCount();
           if (authToken) void refreshAccountCollections(authToken);
         }}
         onOpenMyDownloads={() => {
           setDownloadMovieTarget(null);
+          setDownloadInAppOnly(false);
           navigateTo({ kind: 'myDownloads' });
         }}
         onToast={showToast}
       />
 
-      {/* Series Per-Season Batch Download Modal */}
+      {/* Series Per-Season Batch In-App Download Modal */}
       <SeriesDownloadModal
         series={downloadSeriesTarget}
         settings={settings}
         authToken={authToken}
+        inAppOnly={downloadInAppOnly}
+        onDownloadCompleted={() => {
+          void refreshOfflineCount();
+          if (authToken) void refreshAccountCollections(authToken);
+        }}
         onClose={() => {
           setDownloadSeriesTarget(null);
+          setDownloadInAppOnly(false);
           void refreshOfflineCount();
           if (authToken) void refreshAccountCollections(authToken);
         }}
         onOpenMyDownloads={() => {
           setDownloadSeriesTarget(null);
+          setDownloadInAppOnly(false);
           navigateTo({ kind: 'myDownloads' });
         }}
         onToast={showToast}
       />
+
+      {/* In-App Offline Player Modal (Triggered from Classic Offline Mode — Zero Export/Share/Copy) */}
+      {offlinePlayingItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="classic-offline-player-modal"
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed inset-0 z-[95] bg-black flex flex-col select-none"
+        >
+          <div className="p-3 bg-black/90 border-b border-white/10 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => void handleCloseOfflinePlayer(false)}
+              className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Classic</span>
+            </button>
+            <span className="text-xs font-bold text-emerald-400 truncate">
+              Playing Offline · {offlinePlayingItem.item.title}
+            </span>
+          </div>
+
+          <div className="flex-1 flex items-center justify-center bg-black p-2 sm:p-4">
+            <div className="w-full max-w-4xl">
+              <YouTubePlayerFrame
+                youtubeId=""
+                videoType="upload"
+                videoUrl={offlinePlayingItem.blobUrl}
+                title={offlinePlayingItem.item.title}
+                posterUrl={offlinePlayingItem.item.posterUrl}
+                subtitleKey={`offline:${offlinePlayingItem.item.id}`}
+                skipSeconds={settings.skipJumpsSeconds}
+                initialPlaybackRate={settings.startingSpeed}
+                autoSubtitles={settings.subtitlesOnAuto}
+                replayLabel="Replay"
+                nextLabel="Close Player"
+                onEnded={() => {
+                  if (settings.deleteAfterWatching) {
+                    void handleCloseOfflinePlayer(true);
+                  }
+                }}
+                onNextItem={() => void handleCloseOfflinePlayer(false)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Social Share Sheet Modal */}
       <ShareSheetModal
@@ -1699,16 +2204,105 @@ export default function App() {
         </div>
       )}
 
-      {/* Interstitial Ad Modal (never overlaid over an active video) */}
-      <InterstitialAdModal
-        open={Boolean(pendingInterstitialAction) && !settings.blockAds}
-        unitId={adConfig.interstitialUnitId}
-        onClose={() => {
-          const action = pendingInterstitialAction;
-          setPendingInterstitialAction(null);
-          action?.();
-        }}
-      />
+      {/* YouTube-Style Local Video Pre-Roll Ad (Autoplay, 15s max, Skip after 10s) */}
+      {pendingPreRoll && (
+        <PreRollAdPlayer
+          ad={pendingPreRoll.ad}
+          onComplete={() => {
+            const finish = pendingPreRoll.onComplete;
+            setPendingPreRoll(null);
+            finish();
+          }}
+        />
+      )}
+
+      {/* Admin Password Lock Popup (after 5 taps on StreamWilly logo) */}
+      {showAdminPinModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Enter Admin Password"
+          data-testid="admin-password-modal"
+          onClick={() => {
+            setShowAdminPinModal(false);
+            setAdminPinInput('');
+            setAdminPinError(null);
+            navigateTo({ kind: 'tab', tab: 'home' });
+          }}
+          className="fixed inset-0 z-[110] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-[#141416] border border-white/15 p-5 space-y-4 shadow-2xl"
+          >
+            <h2 className="font-display text-lg font-bold text-white text-center">
+              Enter Admin Password
+            </h2>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (verifyAdminPassword(adminPinInput)) {
+                  setAdminUnlocked(true);
+                  setShowAdminPinModal(false);
+                  setAdminPinInput('');
+                  setAdminPinError(null);
+                  navigateTo({ kind: 'admin' });
+                } else {
+                  setAdminPinError('Wrong Password');
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                value={adminPinInput}
+                onChange={(e) => {
+                  setAdminPinInput(e.target.value);
+                  if (adminPinError) setAdminPinError(null);
+                }}
+                placeholder="Password"
+                data-testid="admin-password-input"
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white text-center tracking-widest"
+              />
+
+              {adminPinError && (
+                <p
+                  data-testid="admin-password-error"
+                  className="text-xs font-semibold text-[#ff5a5f] text-center"
+                >
+                  {adminPinError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="admin-password-cancel"
+                  onClick={() => {
+                    setShowAdminPinModal(false);
+                    setAdminPinInput('');
+                    setAdminPinError(null);
+                    navigateTo({ kind: 'tab', tab: 'home' });
+                  }}
+                  className="min-h-[42px] rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  data-testid="admin-password-unlock"
+                  className="min-h-[42px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold transition-colors"
+                >
+                  Unlock
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Navigation: Strictly 5 tabs: Home, Movies, Series, FunZone, Profile */}
       {!hideBottomNav && (

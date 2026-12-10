@@ -1,5 +1,10 @@
 export const SECRET_ADMIN_TAP_COUNT = 5;
 export const SECRET_ADMIN_TAP_WINDOW_MS = 3000;
+export const ADMIN_LOCK_PASSWORD = '1234';
+
+export function verifyAdminPassword(input: string): boolean {
+  return String(input ?? '') === ADMIN_LOCK_PASSWORD;
+}
 
 export function recordSecretAdminTap(
   previousTimestamps: number[],

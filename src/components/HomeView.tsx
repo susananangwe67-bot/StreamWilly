@@ -3,10 +3,13 @@ import {
   Bell,
   Bookmark,
   ChevronRight,
+  Clapperboard,
+  Film,
   LogOut,
   Search,
   Settings,
   User,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -21,8 +24,6 @@ import {
   type UserAccountPublic,
   type WatchProgressItem,
 } from '../types/streamwilly';
-import { resolveInFeedAdSlot, resolveTopHomeAdSlot } from '../utils/adsEngine';
-import { AdMobBannerSlot, NativeOrLocalAdSlot } from './AdMobWidgets';
 import {
   ContinueWatchingRow,
   HeroBannerCarousel,
@@ -31,7 +32,7 @@ import {
   type HeroSlideItem,
 } from './NetflixUiParts';
 import { PosterCard } from './PosterCard';
-import { PWAInstallHeaderButton } from './PWAInstallControls';
+import { PWAInstallHeaderButton, useOnlineStatus } from './PWAInstallControls';
 
 interface HomeViewProps {
   movies: MovieItem[];
@@ -50,6 +51,8 @@ interface HomeViewProps {
   onDismissGuestBanner: () => void;
   onSelectFilter: (filter: HomeFilterKey) => void;
   onOpenSearch: () => void;
+  onOpenClassic: () => void;
+  onOpenBongoMovies: () => void;
   onOpenSoon: () => void;
   onOpenMyList: () => void;
   onOpenProfile: () => void;
@@ -75,6 +78,8 @@ interface HomeViewProps {
   onOpenTerms: () => void;
   onOpenPrivacy: () => void;
   onOpenAboutWelcome: () => void;
+  onOpenMyDownloads: () => void;
+  onShowToast?: (msg: string) => void;
   onSecretLogoTap?: () => void;
 }
 
@@ -115,8 +120,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   series,
   tmdbTrendingMovies = [],
   tmdbTrendingSeries = [],
-  localAds,
-  adConfig,
   settings,
   user,
   notifications,
@@ -127,6 +130,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDismissGuestBanner,
   onSelectFilter,
   onOpenSearch,
+  onOpenClassic,
+  onOpenBongoMovies,
   onOpenSoon,
   onOpenMyList,
   onOpenProfile,
@@ -152,9 +157,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenTerms,
   onOpenPrivacy,
   onOpenAboutWelcome,
+  onOpenMyDownloads,
+  onShowToast,
   onSecretLogoTap,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
+  const [retryingConnection, setRetryingConnection] = useState(false);
+  const isOnline = useOnlineStatus();
 
   // Auto-fill with TMDB Trending movies when catalog has zero items
   const effectiveMovies = movies.length > 0 ? movies : tmdbTrendingMovies;
@@ -280,13 +289,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
     m.genres.some((g) => /drama|crime|mystery/i.test(g))
   );
 
-  const adsAllowed = !settings.blockAds;
-  const topAdSlot = adsAllowed
-    ? resolveTopHomeAdSlot(adConfig.adsEnabled, localAds)
-    : { type: 'none' as const };
-  const inFeedAdSlot = adsAllowed
-    ? resolveInFeedAdSlot(adConfig.adsEnabled, localAds)
-    : { type: 'none' as const };
+  const handleTryAgainConnection = async () => {
+    setRetryingConnection(true);
+    try {
+      const resp = await fetch(`/api/catalog?ping=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (resp.ok) {
+        window.location.reload();
+        return;
+      }
+      onShowToast?.('Still offline. Please check your internet connection.');
+    } catch {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        window.location.reload();
+        return;
+      }
+      onShowToast?.('Still offline. Please check your internet connection.');
+    } finally {
+      setRetryingConnection(false);
+    }
+  };
 
   const unreadNotifsCount = notifications.filter((n) => !n.read).length;
 
@@ -384,7 +407,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             type="button"
             onClick={onOpenSearch}
             aria-label="Open search"
-            className="min-h-[40px] min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+            className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
           >
             <Search className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -411,7 +434,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               }}
               aria-label="Notifications"
               data-testid="home-bell-btn"
-              className="relative min-h-[40px] min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
+              className="relative min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
             >
               <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
               {user && unreadNotifsCount > 0 && (
@@ -495,7 +518,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 type="button"
                 onClick={onOpenProfile}
                 aria-label="Open profile"
-                className="min-h-[36px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 max-w-[110px]"
+                className="min-h-[36px] px-2 sm:px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 max-w-[80px] sm:max-w-[120px]"
               >
                 <User className="w-3.5 h-3.5 text-[#E50914] shrink-0" />
                 <span className="truncate">{user.name}</span>
@@ -562,7 +585,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       )}
 
-      {/* Category / Genre Filter Chips */}
+      {/* Row 1 - Special Collections (Always visible on its own row above Row 2 filters) */}
+      <nav
+        aria-label="Special Collections"
+        data-testid="home-special-collections"
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+      >
+        <button
+          type="button"
+          onClick={onOpenClassic}
+          data-testid="special-collection-classic-btn"
+          className="min-h-[40px] px-4 rounded-xl bg-[#141414] border border-white/15 hover:border-[#E50914] text-white text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors"
+        >
+          <Film className="w-3.5 h-3.5 text-[#E50914]" />
+          <span>Classic</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenBongoMovies}
+          data-testid="special-collection-bongo-btn"
+          className="min-h-[40px] px-4 rounded-xl bg-[#141414] border border-white/15 hover:border-[#E50914] text-white text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors"
+        >
+          <Clapperboard className="w-3.5 h-3.5 text-[#E50914]" />
+          <span>Bongo Movies</span>
+        </button>
+      </nav>
+
+      {/* Row 2 - Normal Filters: All / Movies / Series / Action / Comedy ... */}
       <nav
         aria-label="Categories and Genres"
         data-testid="home-filter-chips"
@@ -588,16 +638,45 @@ export const HomeView: React.FC<HomeViewProps> = ({
         })}
       </nav>
 
-      {/* Top Local Ads Slot */}
-      {topAdSlot.type !== 'none' && (
-        <NativeOrLocalAdSlot
-          adConfig={adConfig}
-          localAd={topAdSlot.type === 'local' ? topAdSlot.ad : null}
-          variant="top_home"
-        />
-      )}
+      {!isOnline ? (
+        <section
+          data-testid="home-offline-box"
+          className="rounded-3xl bg-[#141414] border border-white/10 p-6 sm:p-10 text-center space-y-5 my-4"
+        >
+          <div className="mx-auto w-16 h-16 rounded-2xl bg-[#E50914]/15 border border-[#E50914]/35 flex items-center justify-center text-[#E50914]">
+            <WifiOff className="w-8 h-8" />
+          </div>
 
-      {trulyEmpty ? (
+          <div className="space-y-2 max-w-md mx-auto">
+            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+              You&apos;re Offline
+            </h2>
+            <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed">
+              Connect to the internet to experience or view your downloads
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={onOpenMyDownloads}
+              data-testid="offline-view-downloads-btn"
+              className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center transition-colors"
+            >
+              View Downloads
+            </button>
+            <button
+              type="button"
+              disabled={retryingConnection}
+              onClick={() => void handleTryAgainConnection()}
+              data-testid="offline-try-again-btn"
+              className="min-h-[44px] px-5 rounded-xl bg-white hover:bg-neutral-200 disabled:opacity-60 text-black text-sm font-bold inline-flex items-center justify-center transition-colors"
+            >
+              {retryingConnection ? 'Checking...' : 'Try Again'}
+            </button>
+          </div>
+        </section>
+      ) : trulyEmpty ? (
         <LegendaryEmptyState
           onRequestMovie={onRequestMovie}
           onExploreFunZone={onOpenFunZone}
@@ -723,14 +802,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 'Action'
               )}
 
-              {inFeedAdSlot.type !== 'none' && (
-                <NativeOrLocalAdSlot
-                  adConfig={adConfig}
-                  localAd={inFeedAdSlot.type === 'local' ? inFeedAdSlot.ad : null}
-                  variant="in_feed"
-                />
-              )}
-
               {renderMovieRow('Nollywood', nollywoodMovies, 'Nollywood')}
               {renderMovieRow('Bollywood', bollywoodMovies)}
               {renderMovieRow('Kenyan Movies', kenyanMovies)}
@@ -790,22 +861,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   }}
                 />
               )}
-
-              {inFeedAdSlot.type !== 'none' && (
-                <NativeOrLocalAdSlot
-                  adConfig={adConfig}
-                  localAd={inFeedAdSlot.type === 'local' ? inFeedAdSlot.ad : null}
-                  variant="in_feed"
-                />
-              )}
             </div>
           )}
         </>
-      )}
-
-      {/* Banner Ad at bottom of Home page (never on video) */}
-      {adsAllowed && (
-        <AdMobBannerSlot adConfig={adConfig} placement="home_bottom" />
       )}
 
       {/* Home Footer Links */}

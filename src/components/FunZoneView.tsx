@@ -398,6 +398,7 @@ interface FunZoneViewProps {
     trailerId: string,
     patch: Partial<TrailerEngagementSummary>
   ) => void;
+  onTrackTrailerPlay?: (trailer: AdminTrailer) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -423,6 +424,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   onWatchFullMovie,
   onWatchFullSeries,
   onTrailerEngagementUpdate,
+  onTrackTrailerPlay,
   onShowToast,
 }) => {
   const feedRef = useRef<HTMLDivElement>(null);
@@ -467,10 +469,15 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
       loadSubtitlePreference(`trailer:${activeTrailer.id}`)
     : 'Off';
 
+  const lastTrackedTrailerIdRef = useRef<string | null>(null);
   useEffect(() => {
     setShowCcMenu(false);
     setPlaybackTime(0);
-  }, [activeIndex, activeTrailer?.id]);
+    if (activeTrailer && activeTrailer.id !== lastTrackedTrailerIdRef.current) {
+      lastTrackedTrailerIdRef.current = activeTrailer.id;
+      onTrackTrailerPlay?.(activeTrailer);
+    }
+  }, [activeIndex, activeTrailer, onTrackTrailerPlay]);
 
   const handleSelectFunZoneSubtitle = (lang: SubtitleLanguage) => {
     if (!activeTrailer) return;

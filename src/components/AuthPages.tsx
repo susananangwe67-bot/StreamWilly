@@ -11,6 +11,10 @@ import {
   User,
 } from 'lucide-react';
 import type { StreamWillySettings, UserAccountPublic } from '../types/streamwilly';
+import {
+  signUpWithSupabaseAuth,
+  upsertProfileToSupabase,
+} from '../utils/supabaseClient';
 
 export type AuthModeView = 'signup' | 'login' | 'verify' | 'forgot' | 'reset';
 
@@ -107,25 +111,99 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
     return () => window.clearInterval(interval);
   }, [mode]);
 
+  // Go to Supabase Dashboard > Authentication > Providers > Email > Turn OFF "Confirm email"
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setBusy(true);
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const homeRedirect =
+      typeof window !== 'undefined' ? `${window.location.origin}/` : '/';
+
     try {
-      const resp = await fetch('/api/auth/signup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), email: email.trim(), password }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setError(data.error || 'Could not create account.');
+      const sbSignup = await signUpWithSupabaseAuth({
+        name: cleanName,
+        email: cleanEmail,
+        password,
+        emailRedirectTo: homeRedirect,
+      }).catch(() => ({
+        ok: false,
+        hasSession: false,
+        userId: undefined as string | undefined,
+        createdAt: undefined as string | undefined,
+        error: 'Signup failed',
+      }));
+
+      let backendHandled = false;
+      try {
+        const resp = await fetch('/api/auth/signup', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: sbSignup.userId,
+            name: cleanName,
+            email: cleanEmail,
+            password,
+          }),
+        });
+        const data = await resp.json().catch(() => null);
+        if (data) {
+          backendHandled = true;
+          if (!resp.ok || !data.user) {
+            if (resp.status === 409 && data.error) {
+              setError(data.error);
+            } else {
+              setError('Signup failed, try again');
+            }
+            return;
+          }
+          void upsertProfileToSupabase({
+            id: data.user.id,
+            email: data.user.email,
+            name: data.user.name,
+            created_at: data.user.createdAt || new Date().toISOString(),
+          }).catch(() => {});
+          onAuthSuccess({
+            user: data.user,
+            token: data.token,
+            settings: data.settings || null,
+          });
+          onToast(`Welcome to StreamWilly, ${data.user.name}!`);
+          return;
+        }
+      } catch {
+        // Fall through to Supabase-only signup below when backend is unreachable
+      }
+
+      if (!backendHandled && sbSignup.ok && sbSignup.userId) {
+        const createdAt = sbSignup.createdAt || new Date().toISOString();
+        await upsertProfileToSupabase({
+          id: sbSignup.userId,
+          email: cleanEmail,
+          name: cleanName,
+          created_at: createdAt,
+        }).catch(() => {});
+        const sbUser: UserAccountPublic = {
+          id: sbSignup.userId,
+          name: cleanName,
+          email: cleanEmail,
+          isVerified: true,
+          createdAt,
+        };
+        onAuthSuccess({
+          user: sbUser,
+          token: `sb-session-${sbSignup.userId}`,
+          settings: null,
+        });
+        onToast(`Welcome to StreamWilly, ${sbUser.name}!`);
         return;
       }
-      onToast('Verification code sent to your email.');
-      onNavigateMode('verify', data.email || email.trim());
+
+      setError('Signup failed, try again');
     } catch {
-      setError('Network error. Please try again.');
+      setError('Signup failed, try again');
     } finally {
       setBusy(false);
     }
@@ -138,16 +216,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
     try {
       const resp = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password }),
       });
       const data = await resp.json();
-      if (!resp.ok) {
-        if (data.needVerification) {
-          onToast('Please verify your email first. We sent a new code.');
-          onNavigateMode('verify', data.email || email.trim());
-          return;
-        }
+      if (!resp.ok || !data.user) {
         setError(data.error || 'Invalid email or password.');
         return;
       }

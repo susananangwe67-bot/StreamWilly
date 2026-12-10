@@ -14,7 +14,6 @@ import {
   getFallbackPosterForCategory,
   resolvePosterUrl,
 } from '../utils/posterFallback';
-import { AdMobBannerSlot } from './AdMobWidgets';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
 
@@ -82,7 +81,8 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
     setResolvedOverview(movie.description);
 
     const needsTmdbLookup =
-      !movie.trailerYoutubeId || !movie.cast?.length || !movie.description;
+      !movie.id.startsWith('arc-') &&
+      (!movie.trailerYoutubeId || !movie.cast?.length || !movie.description);
     if (!needsTmdbLookup || (!movie.title && !movie.tmdbId)) {
       setTrailerLoading(false);
       return;
@@ -258,7 +258,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             {/* Clickable Genre Filter Tags */}
             {movie.genres.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {movie.genres.map((g) => (
+                {Array.from(new Set(movie.genres)).map((g) => (
                   <button
                     key={g}
                     type="button"
@@ -371,8 +371,6 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             {resolvedOverview || 'Full-length feature presentation.'}
           </p>
         </section>
-
-        {!blockAds && <AdMobBannerSlot adConfig={adConfig} placement="below_player" />}
 
         {/* Cast, Likes, Subscribe, Reviews */}
         <PlayerEngagementBar
