@@ -86,8 +86,13 @@ import {
   TMDB_MISSING_KEY_MESSAGE,
   TMDB_NETWORK_ERROR_MESSAGE,
   TMDB_NOT_FOUND_404_MESSAGE,
+  extractTmdbIdClient,
+  fetchTmdbDirectById,
+  formatTmdbDiagnosticError,
   mapTmdbGenresToCategory,
+  searchTmdbDirectByName,
   stripYouTubeTrackingParams,
+  testTmdbDirectConnection,
   type TmdbSearchResultItem,
 } from '../utils/tmdbLookup';
 import { buildYouTubeWatchUrl, extractYouTubeVideoId } from '../utils/youtubeFilter';
@@ -932,6 +937,46 @@ export const AdminView: React.FC<AdminViewProps> = ({
     if (!field.testService) return;
     setVaultTestingKey(field.key);
     try {
+      if (field.testService === 'tmdb') {
+        const key = String(vaultDraft.tmdbApiKey ?? '').trim() || resolveTmdbKeyWithSource().key;
+        const directRes = await testTmdbDirectConnection(key);
+        if (!directRes.networkOrCorsError) {
+          setVaultTestStatus((prev) => ({
+            ...prev,
+            [field.key]: {
+              ok: directRes.ok,
+              message: directRes.message,
+              testMovie: directRes.testMovie || null,
+            },
+          }));
+          return;
+        }
+        // Fallback to server proxy when direct browser call hits CORS/network block
+        const resp = await fetch('/api/admin/vault/test', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({ service: 'tmdb', value: key }),
+        }).catch(() => null);
+        const data = resp ? await resp.json().catch(() => null) : null;
+        if (data) {
+          setVaultTestStatus((prev) => ({
+            ...prev,
+            [field.key]: {
+              ok: Boolean(data.ok),
+              message: String(data.message || directRes.message),
+              testMovie: data.testMovie || null,
+            },
+          }));
+        } else {
+          setVaultTestStatus((prev) => ({
+            ...prev,
+            [field.key]: { ok: false, message: directRes.message },
+          }));
+        }
+        return;
+      }
+
       const body: Record<string, string> = {
         service: field.testService,
         value: String(vaultDraft[field.key] ?? '').trim(),
@@ -1158,49 +1203,120 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMovieUploadError(null);
     setTmdbSearchError(null);
     try {
-      const params = new URLSearchParams({ kind: 'movie' });
-      if (cleanId) params.set('tmdbId', cleanId);
-      if (cleanTitle) params.set('title', cleanTitle);
+      const parsedId = extractTmdbIdClient(cleanId);
+      let resolvedData: {
+        tmdbId?: number | null;
+        title?: string | null;
+        overview?: string | null;
+        suggestedCategory?: Exclude<CategoryKey, 'All'>;
+        genres?: string[];
+        posterUrl?: string | null;
+        backdropUrl?: string | null;
+        rating?: number | null;
+        year?: number | null;
+        runtimeMinutes?: number | null;
+        trailerYoutubeId?: string | null;
+      } | null = null;
+      let shouldFallbackToProxy = false;
 
-      const headers: HeadersInit = {};
+      // Try 1: Direct HTTPS fetch from browser (supports CORS on TMDB v3 API)
       if (vaultKey) {
-        headers['x-tmdb-key'] = vaultKey;
+        if (parsedId) {
+          const direct = await fetchTmdbDirectById(parsedId, vaultKey, 'movie');
+          if (direct.ok && direct.data) {
+            resolvedData = direct.data;
+          } else if (direct.networkOrCorsError) {
+            shouldFallbackToProxy = true;
+          } else {
+            if (!opts?.silent) {
+              flashError(direct.error || 'Movie Not Found - 404');
+            }
+            return;
+          }
+        } else if (cleanTitle) {
+          const searchRes = await searchTmdbDirectByName(cleanTitle, vaultKey, 1);
+          if (searchRes.ok && searchRes.results[0]) {
+            const top = searchRes.results[0];
+            const direct = await fetchTmdbDirectById(top.tmdbId, vaultKey, top.kind);
+            resolvedData = direct.ok && direct.data ? direct.data : {
+              tmdbId: top.tmdbId,
+              title: top.title,
+              overview: top.overview,
+              genres: top.genres,
+              posterUrl: top.posterUrl,
+              backdropUrl: top.backdropUrl,
+              rating: top.rating,
+              year: top.year,
+            };
+          } else if (searchRes.networkOrCorsError) {
+            shouldFallbackToProxy = true;
+          } else {
+            if (!opts?.silent) {
+              flashError(searchRes.error || 'Movie Not Found - 404');
+            }
+            return;
+          }
+        }
+      } else {
+        console.error(
+          'Key is undefined in fetch, but Vault shows Ready - Vault state not passed to Movies page',
+          { keyLength: 0 }
+        );
+        shouldFallbackToProxy = true;
       }
 
-      let resp = await fetch(`/api/tmdb?${params.toString()}`, {
-        credentials: 'include',
-        headers,
-      });
-      if (resp.status === 404) {
-        resp = await fetch(`/api/tmdb/lookup?${params.toString()}`, {
-          credentials: 'include',
-          headers,
-        });
+      // Try 2: Server proxy fallback (when direct browser fetch blocked by CORS or key lives only on server env)
+      if (!resolvedData && shouldFallbackToProxy) {
+        const params = new URLSearchParams({ kind: 'movie' });
+        if (cleanId) params.set('tmdbId', cleanId);
+        if (cleanTitle) params.set('title', cleanTitle);
+
+        const headers: HeadersInit = {};
+        if (vaultKey) {
+          headers['x-tmdb-key'] = vaultKey;
+        }
+
+        const proxyUrl = `/api/tmdb?${params.toString()}`;
+        let resp = await fetch(proxyUrl, { credentials: 'include', headers });
+        if (resp.status === 404) {
+          resp = await fetch(`/api/tmdb/lookup?${params.toString()}`, {
+            credentials: 'include',
+            headers,
+          });
+        }
+
+        const proxyData = await resp.json().catch(() => null);
+        if (!proxyData) {
+          const diag = formatTmdbDiagnosticError(
+            resp.status || 'ERR',
+            resp.statusText || 'Non-JSON response from proxy',
+            proxyUrl,
+            vaultKey.length
+          );
+          console.error(diag);
+          if (!opts?.silent) flashError(diag);
+          return;
+        }
+        if (!proxyData.configured) {
+          if (!opts?.silent) flashError(proxyData.error || TMDB_MISSING_KEY_MESSAGE);
+          return;
+        }
+        if (resp.status === 401 || /invalid api key|401/i.test(String(proxyData.error || ''))) {
+          if (!opts?.silent) flashError(TMDB_INVALID_KEY_MESSAGE);
+          return;
+        }
+        if (!resp.ok || !proxyData.found) {
+          if (!opts?.silent) flashError(proxyData.error || 'Movie Not Found - 404');
+          return;
+        }
+        resolvedData = proxyData;
       }
 
-      const data = await resp.json().catch(() => null);
-      if (!data) {
-        if (!opts?.silent) flashError('Could not reach TMDB lookup.');
+      if (!resolvedData) {
+        if (!opts?.silent) flashError('Movie Not Found - 404');
         return;
       }
-      if (!data.configured) {
-        if (!opts?.silent) {
-          flashError(data.error || TMDB_MISSING_KEY_MESSAGE);
-        }
-        return;
-      }
-      if (resp.status === 401 || /invalid api key|401/i.test(String(data.error || ''))) {
-        if (!opts?.silent) {
-          flashError(TMDB_INVALID_KEY_MESSAGE);
-        }
-        return;
-      }
-      if (!resp.ok || !data.found) {
-        if (!opts?.silent) {
-          flashError(data.error || TMDB_NOT_FOUND_404_MESSAGE);
-        }
-        return;
-      }
+      const data = resolvedData;
 
       if (data.title && (!movieTitle.trim() || Boolean(cleanId))) {
         setMovieTitle(data.title);
@@ -3320,33 +3436,99 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           setTmdbSearchError(null);
                           setTmdbSearchResults([]);
                           try {
-                            const params = new URLSearchParams({ mode: 'search', title: q });
-                            const headers: HeadersInit = {};
-                            if (vaultKey) headers['x-tmdb-key'] = vaultKey;
-                            const resp = await fetch(`/api/tmdb?${params.toString()}`, {
-                              credentials: 'include',
-                              headers,
-                            });
-                            const data = await resp.json().catch(() => null);
-                            if (!data || !resp.ok) {
-                              const errMsg = data?.error || (resp.status === 401 ? TMDB_INVALID_KEY_MESSAGE : TMDB_MISSING_KEY_MESSAGE);
-                              if (errMsg === TMDB_MISSING_KEY_MESSAGE) {
-                                // Show Missing message ONCE at the top only (no duplicate below)
-                                setTmdbSearchError(null);
+                            let usedDirect = false;
+                            if (vaultKey) {
+                              const parsedSearchId = extractTmdbIdClient(q);
+                              if (parsedSearchId) {
+                                const byId = await fetchTmdbDirectById(parsedSearchId, vaultKey, 'movie');
+                                if (byId.ok && byId.data) {
+                                  usedDirect = true;
+                                  setTmdbSearchResults([
+                                    {
+                                      tmdbId: byId.data.tmdbId,
+                                      kind: byId.data.kind,
+                                      title: byId.data.title || `TMDB #${byId.data.tmdbId}`,
+                                      year: byId.data.year,
+                                      rating: byId.data.rating,
+                                      overview: byId.data.overview || '',
+                                      posterUrl: byId.data.posterUrl,
+                                      backdropUrl: byId.data.backdropUrl,
+                                      genres: byId.data.genres,
+                                    },
+                                  ]);
+                                } else if (!byId.networkOrCorsError) {
+                                  usedDirect = true;
+                                  const errMsg = byId.error || 'Movie Not Found - 404';
+                                  setTmdbSearchError(errMsg);
+                                  flashError(errMsg);
+                                }
                               } else {
-                                setTmdbSearchError(errMsg);
+                                const directSearch = await searchTmdbDirectByName(q, vaultKey, 5);
+                                if (directSearch.ok) {
+                                  usedDirect = true;
+                                  setTmdbSearchResults(directSearch.results.slice(0, 5));
+                                  if (directSearch.results.length === 0) {
+                                    setTmdbSearchError('Movie Not Found - 404');
+                                  }
+                                } else if (!directSearch.networkOrCorsError) {
+                                  usedDirect = true;
+                                  const errMsg = directSearch.error || TMDB_INVALID_KEY_MESSAGE;
+                                  setTmdbSearchError(errMsg);
+                                  flashError(errMsg);
+                                }
                               }
-                              flashError(errMsg);
-                              return;
+                            } else {
+                              console.error(
+                                'Key is undefined in fetch, but Vault shows Ready - Vault state not passed to Movies page',
+                                { keyLength: 0 }
+                              );
                             }
-                            const list = Array.isArray(data.results) ? (data.results as TmdbSearchResultItem[]) : [];
-                            setTmdbSearchResults(list.slice(0, 5));
-                            if (list.length === 0) {
-                              setTmdbSearchError(TMDB_NOT_FOUND_404_MESSAGE);
+
+                            if (!usedDirect) {
+                              const params = new URLSearchParams({ mode: 'search', title: q });
+                              const headers: HeadersInit = {};
+                              if (vaultKey) headers['x-tmdb-key'] = vaultKey;
+                              const proxyUrl = `/api/tmdb?${params.toString()}`;
+                              const resp = await fetch(proxyUrl, {
+                                credentials: 'include',
+                                headers,
+                              });
+                              const data = await resp.json().catch(() => null);
+                              if (!data || !resp.ok) {
+                                const errMsg =
+                                  data?.error ||
+                                  (resp.status === 401
+                                    ? TMDB_INVALID_KEY_MESSAGE
+                                    : formatTmdbDiagnosticError(
+                                        resp.status || 'ERR',
+                                        resp.statusText || 'Search Failed',
+                                        proxyUrl,
+                                        vaultKey.length
+                                      ));
+                                if (errMsg === TMDB_MISSING_KEY_MESSAGE) {
+                                  setTmdbSearchError(null);
+                                } else {
+                                  setTmdbSearchError(errMsg);
+                                }
+                                flashError(errMsg);
+                                return;
+                              }
+                              const list = Array.isArray(data.results) ? (data.results as TmdbSearchResultItem[]) : [];
+                              setTmdbSearchResults(list.slice(0, 5));
+                              if (list.length === 0) {
+                                setTmdbSearchError(TMDB_NOT_FOUND_404_MESSAGE);
+                              }
                             }
-                          } catch {
-                            setTmdbSearchError(TMDB_NETWORK_ERROR_MESSAGE);
-                            flashError(TMDB_NETWORK_ERROR_MESSAGE);
+                          } catch (err) {
+                            const diag = formatTmdbDiagnosticError(
+                              'NETWORK',
+                              err instanceof Error ? err.message : TMDB_NETWORK_ERROR_MESSAGE,
+                              'https://api.themoviedb.org/3/search/movie?api_key=***',
+                              vaultKey.length
+                            );
+                            console.error(diag);
+                            setTmdbSearchError(diag);
+                            flashError(diag);
                           } finally {
                             setSearchingTmdb(false);
                           }
@@ -3447,8 +3629,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 }
                                 setTmdbSearchResults([]);
                                 setTmdbSearchError(null);
-                                // Fetch full details (cast, runtime, trailer YouTube key)
-                                const vaultKey = (vaultDraft.tmdbApiKey || loadAdminVault().tmdbApiKey || '').trim();
+                                // Fetch full details directly first (runtime, trailer YouTube key, backdrop)
+                                const vaultKey = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key;
+                                if (vaultKey) {
+                                  const directDetail = await fetchTmdbDirectById(item.tmdbId, vaultKey, item.kind);
+                                  if (directDetail.ok && directDetail.data) {
+                                    if (directDetail.data.runtimeMinutes) {
+                                      setMovieRuntimeMinutes(String(directDetail.data.runtimeMinutes));
+                                    }
+                                    if (directDetail.data.trailerYoutubeId && !movieYtUrl.trim()) {
+                                      setMovieYtUrl(buildYouTubeWatchUrl(String(directDetail.data.trailerYoutubeId)));
+                                    }
+                                    if (directDetail.data.suggestedCategory) {
+                                      setMovieCategory(directDetail.data.suggestedCategory);
+                                    }
+                                    if (directDetail.data.backdropUrl) {
+                                      setMovieTmdbBackdropUrl(directDetail.data.backdropUrl);
+                                    }
+                                    if (directDetail.data.overview) {
+                                      setMovieDescription(directDetail.data.overview);
+                                    }
+                                    flashSuccess(`Auto-filled "${item.title}" (${item.year || 'N/A'}) from TMDB.`);
+                                    return;
+                                  }
+                                }
                                 const headers: HeadersInit = vaultKey ? { 'x-tmdb-key': vaultKey } : {};
                                 const detailResp = await fetch(
                                   `/api/tmdb?tmdbId=${item.tmdbId}&kind=${item.kind}`,
