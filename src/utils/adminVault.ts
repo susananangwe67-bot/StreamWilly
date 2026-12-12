@@ -66,10 +66,19 @@ export function deleteVaultKey(
   return saveAdminVault(next);
 }
 
-export function resolveTmdbKeyWithSource(): {
+export function maskTmdbKey(key?: string | null): string {
+  const clean = String(key || '').trim();
+  if (!clean) return 'None';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}...${clean.slice(-2)}`;
+  return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+}
+
+export function resolveTmdbKeyWithSource(vaultOverride?: string | null): {
   key: string;
   source: 'Vault' | 'Env' | 'Missing';
 } {
+  const fromOverride = String(vaultOverride ?? '').trim();
+  if (fromOverride) return { key: fromOverride, source: 'Vault' };
   const fromVault = loadAdminVault().tmdbApiKey;
   if (fromVault) return { key: fromVault, source: 'Vault' };
   const env =
@@ -84,3 +93,4 @@ export function resolveTmdbKeyWithSource(): {
 export function getVaultTmdbApiKey(): string {
   return resolveTmdbKeyWithSource().key;
 }
+

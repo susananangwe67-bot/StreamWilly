@@ -4,6 +4,7 @@ import {
   lookupTmdbWithDiagnostics,
   searchTmdbTitles,
 } from '../src/server/tmdb';
+import { fetchVaultKeyFromSupabase } from '../src/utils/supabaseClient';
 import {
   TMDB_MISSING_KEY_MESSAGE,
   mapTmdbGenresToCategory,
@@ -22,7 +23,19 @@ export default async function handler(
     const title = (reqUrl.searchParams.get('title') || reqUrl.searchParams.get('q') || '').trim();
     const headerKey = String(req.headers['x-tmdb-key'] || '').trim();
     const queryKey = String(reqUrl.searchParams.get('key') || '').trim();
-    const apiKey = (headerKey || queryKey || process.env.TMDB_API_KEY || '').trim();
+    let apiKey = (headerKey || queryKey).trim();
+    if (!apiKey) {
+      const sbVault = await fetchVaultKeyFromSupabase('tmdb_api_key').catch(() => null);
+      if (sbVault?.ok && sbVault.value) {
+        apiKey = sbVault.value;
+      } else {
+        apiKey = (
+          process.env.TMDB_API_KEY ||
+          process.env.VITE_TMDB_API_KEY ||
+          ''
+        ).trim();
+      }
+    }
 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
 

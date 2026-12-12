@@ -49,6 +49,8 @@ import {
 import {
   deleteVaultKey,
   loadAdminVault,
+  maskTmdbKey,
+  resolveTmdbKeyWithSource,
   saveAdminVault,
 } from '../utils/adminVault';
 import {
@@ -74,6 +76,7 @@ import {
   deleteMovieFromSupabase,
   fetchAdminAnalyticsFromSupabase,
   fetchMoviesFromSupabase,
+  fetchVaultKeyFromSupabase,
   insertMovieToSupabase,
   upsertVaultKeyToSupabase,
 } from '../utils/supabaseClient';
@@ -496,11 +499,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
         if (data.heroBanner) {
           setHeroBanner(sanitizeHeroBannerConfig(data.heroBanner));
         }
+        const sbTmdbRes = await fetchVaultKeyFromSupabase('tmdb_api_key').catch(() => null);
+        const sbTmdbKey = sbTmdbRes?.ok ? sbTmdbRes.value.trim() : '';
         if (data.vault && typeof data.vault === 'object') {
           const localVault = loadAdminVault();
+          const resolvedTmdbKey =
+            sbTmdbKey || data.vault.tmdbApiKey || localVault.tmdbApiKey || '';
           const mergedVault: AdminVaultConfig = {
             youtubeApiKey: data.vault.youtubeApiKey || localVault.youtubeApiKey || '',
-            tmdbApiKey: data.vault.tmdbApiKey || localVault.tmdbApiKey || '',
+            tmdbApiKey: resolvedTmdbKey,
             supabaseUrl: data.vault.supabaseUrl || localVault.supabaseUrl || '',
             supabaseAnonKey:
               data.vault.supabaseAnonKey || localVault.supabaseAnonKey || '',
@@ -520,6 +527,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
           };
           setVaultDraft(mergedVault);
           saveAdminVault(mergedVault);
+          setTmdbConfigured(
+            Boolean(resolvedTmdbKey || import.meta.env.VITE_TMDB_API_KEY || data.tmdbApiConfigured)
+          );
+        } else if (sbTmdbKey) {
+          const localVault = loadAdminVault();
+          const mergedVault: AdminVaultConfig = { ...localVault, tmdbApiKey: sbTmdbKey };
+          setVaultDraft(mergedVault);
+          saveAdminVault(mergedVault);
+          setTmdbConfigured(true);
         }
 
         if (data.series?.length > 0 && !epSeriesId) {
@@ -837,7 +853,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleSaveVaultField = (field: VaultFieldDescriptor) => {
+  const handleSaveVaultField = async (field: VaultFieldDescriptor) => {
     const val = String(vaultDraft[field.key] ?? '').trim();
     if (field.key === 'adminPassword' && val.length < 4) {
       flashError('Admin Password must be at least 4 characters.');
@@ -845,9 +861,47 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
     const nextVault = { ...vaultDraft, [field.key]: val };
     setVaultDraft(nextVault);
+    saveAdminVault(nextVault);
+
     if (field.key === 'tmdbApiKey') {
-      void upsertVaultKeyToSupabase('tmdb_api_key', val).catch(() => {});
+      const hasAnyKey = Boolean(val || String(import.meta.env.VITE_TMDB_API_KEY || '').trim());
+      setTmdbConfigured(hasAnyKey);
+      // Clear any stale Missing error immediately so Movies tab updates with zero refresh
+      setErrorMessage((prev) => (prev === TMDB_MISSING_KEY_MESSAGE ? null : prev));
+      setTmdbSearchError(null);
+
+      setSavingVault(true);
+      try {
+        const [sbRes] = await Promise.all([
+          upsertVaultKeyToSupabase('tmdb_api_key', val).catch(() => ({
+            ok: false,
+            tableMissing: false,
+            error: 'Could not reach Supabase vault_settings.',
+          })),
+          persistVaultToServer(nextVault),
+        ]);
+        if (sbRes.ok) {
+          flashSuccess(
+            val
+              ? `TMDB API Key saved to Supabase Vault (${maskTmdbKey(val)}).`
+              : 'TMDB API Key cleared from Supabase Vault.'
+          );
+        } else if (sbRes.tableMissing) {
+          setShowVaultSql(true);
+          flashSuccess(
+            `TMDB API Key saved locally & server (${maskTmdbKey(val)}). Run the Supabase SQL below to persist in cloud.`
+          );
+        } else {
+          flashSuccess(
+            `TMDB API Key saved (${maskTmdbKey(val)}).`
+          );
+        }
+      } finally {
+        setSavingVault(false);
+      }
+      return;
     }
+
     void persistVaultToServer(nextVault, `${field.label} saved securely.`);
   };
 
@@ -859,6 +913,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const updated = deleteVaultKey(field.key);
     setVaultDraft(updated);
     setVaultTestStatus((prev) => ({ ...prev, [field.key]: undefined }));
+    if (field.key === 'tmdbApiKey') {
+      setTmdbConfigured(Boolean(String(import.meta.env.VITE_TMDB_API_KEY || '').trim()));
+      void upsertVaultKeyToSupabase('tmdb_api_key', '').catch(() => {});
+    }
     void persistVaultToServer(updated, `${field.label} cleared from Vault.`);
   };
 
@@ -1087,9 +1145,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
       return;
     }
 
-    const vaultKey = (vaultDraft.tmdbApiKey || loadAdminVault().tmdbApiKey || '').trim();
+    const resolvedKeyInfo = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey);
+    const vaultKey = resolvedKeyInfo.key;
+    if (!vaultKey && !tmdbConfigured) {
+      if (!opts?.silent) {
+        setTmdbSearchError(null);
+        flashError(TMDB_MISSING_KEY_MESSAGE);
+      }
+      return;
+    }
     setFetchingTmdb(true);
     setMovieUploadError(null);
+    setTmdbSearchError(null);
     try {
       const params = new URLSearchParams({ kind: 'movie' });
       if (cleanId) params.set('tmdbId', cleanId);
@@ -2107,7 +2174,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
             {statusMessage}
           </div>
         )}
-        {errorMessage && (
+        {errorMessage &&
+          !(
+            activeTab === 'movies' &&
+            errorMessage === TMDB_MISSING_KEY_MESSAGE &&
+            !resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key &&
+            !tmdbConfigured
+          ) && (
           <div
             role="alert"
             data-testid="admin-error-banner"
@@ -3008,25 +3081,51 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {/* ================================================================ */}
         {activeTab === 'movies' && (
           <div className="space-y-5">
+            {(() => {
+              const keyInfo = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey);
+              const hasActiveTmdbKey = Boolean(keyInfo.key || tmdbConfigured);
+              if (hasActiveTmdbKey) return null;
+              return (
+                <div
+                  data-testid="movies-tmdb-missing-banner"
+                  className="rounded-xl bg-red-500/15 border border-red-500/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span className="text-sm font-semibold text-red-200">
+                    {TMDB_MISSING_KEY_MESSAGE}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('vault')}
+                    className="text-xs font-bold text-white bg-[#E50914] hover:bg-[#c80812] px-3 py-1.5 rounded-lg"
+                  >
+                    Open Vault →
+                  </button>
+                </div>
+              );
+            })()}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-base font-bold text-white">
                   Add Movie (Upload Video OR YouTube / TMDB)
                 </h2>
                 <div className="flex items-center gap-2 text-xs">
-                  {tmdbConfigured || Boolean(vaultDraft.tmdbApiKey) ? (
-                    <span className="text-emerald-400 font-semibold">
-                      TMDB Vault Active
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('vault')}
-                      className="text-[#ff6b72] font-semibold hover:underline"
-                    >
-                      Configure TMDB in Vault →
-                    </button>
-                  )}
+                  {(() => {
+                    const keyInfo = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey);
+                    const hasActiveTmdbKey = Boolean(keyInfo.key || tmdbConfigured);
+                    return hasActiveTmdbKey ? (
+                      <span className="text-emerald-400 font-semibold">
+                        TMDB Ready ({keyInfo.key ? keyInfo.source : 'Server'})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('vault')}
+                        className="text-[#ff6b72] font-semibold hover:underline"
+                      >
+                        Configure TMDB in Vault →
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -3215,7 +3314,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             flashError('Enter a Movie Name in Title first to search TMDB.');
                             return;
                           }
-                          const vaultKey = (vaultDraft.tmdbApiKey || loadAdminVault().tmdbApiKey || '').trim();
+                          const keyInfo = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey);
+                          const vaultKey = keyInfo.key;
                           setSearchingTmdb(true);
                           setTmdbSearchError(null);
                           setTmdbSearchResults([]);
@@ -3230,7 +3330,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             const data = await resp.json().catch(() => null);
                             if (!data || !resp.ok) {
                               const errMsg = data?.error || (resp.status === 401 ? TMDB_INVALID_KEY_MESSAGE : TMDB_MISSING_KEY_MESSAGE);
-                              setTmdbSearchError(errMsg);
+                              if (errMsg === TMDB_MISSING_KEY_MESSAGE) {
+                                // Show Missing message ONCE at the top only (no duplicate below)
+                                setTmdbSearchError(null);
+                              } else {
+                                setTmdbSearchError(errMsg);
+                              }
                               flashError(errMsg);
                               return;
                             }
@@ -3257,20 +3362,35 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         )}
                         <span>{searchingTmdb ? 'Searching...' : 'Search TMDB'}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleFetchMovieTmdb()}
-                        disabled={fetchingTmdb}
-                        data-testid="admin-fetch-tmdb-btn"
-                        className="min-h-[46px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 border border-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
-                      >
-                        {fetchingTmdb ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5 text-[#E50914]" />
-                        )}
-                        <span>{fetchingTmdb ? 'Fetching...' : 'Auto-Fill TMDB'}</span>
-                      </button>
+                      {(() => {
+                        const keyInfo = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey);
+                        const hasActiveTmdbKey = Boolean(keyInfo.key || tmdbConfigured);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => void handleFetchMovieTmdb()}
+                            disabled={fetchingTmdb || !hasActiveTmdbKey}
+                            title={
+                              hasActiveTmdbKey
+                                ? 'Auto-fill movie details from TMDB'
+                                : 'Add TMDB Key in Vault first'
+                            }
+                            data-testid="admin-fetch-tmdb-btn"
+                            className={`min-h-[46px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                              hasActiveTmdbKey
+                                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/50 text-white disabled:opacity-60'
+                                : 'bg-neutral-700/80 border-white/10 text-neutral-400 cursor-not-allowed'
+                            }`}
+                          >
+                            {fetchingTmdb ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3.5 h-3.5" />
+                            )}
+                            <span>{fetchingTmdb ? 'Fetching...' : 'Auto-Fill TMDB'}</span>
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => setShowManualMovieFields((p) => !p)}
@@ -3281,7 +3401,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       </button>
                     </div>
 
-                    {tmdbSearchError && (
+                    {tmdbSearchError && tmdbSearchError !== TMDB_MISSING_KEY_MESSAGE && (
                       <p
                         data-testid="admin-tmdb-search-error"
                         className="text-xs font-semibold text-red-400"
@@ -4955,30 +5075,35 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         )}
                       </div>
 
-                      {field.key === 'tmdbApiKey' && (
+                      {field.key === 'tmdbApiKey' && (() => {
+                        const keyInfo = resolveTmdbKeyWithSource(val);
+                        return (
                         <div className="pt-2 space-y-2 border-t border-white/10">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span
-                              data-testid="vault-tmdb-source-badge"
-                              className="text-[11px] font-semibold text-neutral-300"
-                            >
-                              Source:{' '}
-                              <span
-                                className={
-                                  val
-                                    ? 'text-emerald-400 font-bold'
-                                    : import.meta.env.VITE_TMDB_API_KEY
-                                      ? 'text-amber-300 font-bold'
-                                      : 'text-red-400 font-bold'
-                                }
-                              >
-                                {val
-                                  ? 'Vault'
-                                  : import.meta.env.VITE_TMDB_API_KEY
-                                    ? 'Env'
-                                    : 'Missing — Add in Settings'}
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-neutral-300">
+                              <span data-testid="vault-tmdb-saved-preview">
+                                Current Saved Key:{' '}
+                                <span className="font-mono text-white">
+                                  {maskTmdbKey(keyInfo.key)}
+                                </span>
                               </span>
-                            </span>
+                              <span data-testid="vault-tmdb-source-badge">
+                                Source:{' '}
+                                <span
+                                  className={
+                                    keyInfo.source === 'Vault'
+                                      ? 'text-emerald-400 font-bold'
+                                      : keyInfo.source === 'Env'
+                                        ? 'text-amber-300 font-bold'
+                                        : 'text-red-400 font-bold'
+                                  }
+                                >
+                                  {keyInfo.source === 'Missing'
+                                    ? 'Missing'
+                                    : keyInfo.source}
+                                </span>
+                              </span>
+                            </div>
                             <button
                               type="button"
                               onClick={() => setShowVaultSql((p) => !p)}
@@ -5020,7 +5145,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             </pre>
                           )}
                         </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
