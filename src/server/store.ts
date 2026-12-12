@@ -6,11 +6,14 @@ import type {
   AdminDashboardV2,
   AdminStats,
   AdminTrailer,
+  AdminVaultConfig,
   ChannelRecord,
   ContactMessageItem,
   DailyDownloadCount,
+  DailyStatsRow,
   DownloadHistoryItem,
   FeedbackEntry,
+  HeroBannerConfig,
   LocalAd,
   MovieItem,
   MovieRequestEntry,
@@ -25,9 +28,16 @@ import type {
   TitleLikeRecord,
   ViewRecord,
   ViewerProfile,
+  VisitorRecord,
+  VisitorRetentionDays,
   WatchProgressItem,
 } from '../types/streamwilly';
 import { DEFAULT_AD_CONFIG } from '../utils/adsEngine';
+import { EMPTY_ADMIN_VAULT, normalizeAdminVault } from '../utils/adminVault';
+import {
+  DEFAULT_HERO_BANNER_CONFIG,
+  sanitizeHeroBannerConfig,
+} from '../utils/frontPageSelection';
 import {
   inferLegalSourceFromMetadata,
   isLegalFunZoneCandidate,
@@ -58,7 +68,19 @@ export interface PersistentStore {
   reports: ReportItem[];
   contactMessages: ContactMessageItem[];
   views: ViewRecord[];
-  classicOverrides?: Record<string, boolean>;
+  visitors?: VisitorRecord[];
+  dailyStats?: DailyStatsRow[];
+  knownVisitorIds?: string[];
+  visitorAutoCleanEnabled?: boolean;
+  visitorRetentionDays?: VisitorRetentionDays;
+  visitorLastCleanedAt?: string | null;
+  visitorLastDeletedCount?: number;
+  heroBanner?: HeroBannerConfig;
+  frontPageBannerText?: string;
+  frontPagePinnedIds?: string[];
+  frontPageIds?: string[];
+  frontPageOverrides?: Record<string, boolean>;
+  vault?: AdminVaultConfig;
   stats: {
     baseSubscribers: number;
     baseViews: number;
@@ -329,13 +351,30 @@ function createSeedStore(): PersistentStore {
     reports: [],
     contactMessages: [],
     views: [],
-    classicOverrides: {},
+    heroBanner: { ...DEFAULT_HERO_BANNER_CONFIG },
+    frontPageBannerText: '',
+    frontPagePinnedIds: [],
+    frontPageIds: [],
+    frontPageOverrides: {},
+    vault: { ...EMPTY_ADMIN_VAULT },
     adminSessionSecret: crypto.randomBytes(32).toString('hex'),
     stats: {
       baseSubscribers: 1240,
       baseViews: 4200000,
     },
   };
+}
+
+export function syncVaultToRuntimeEnv(vault?: Partial<AdminVaultConfig> | null): void {
+  if (!vault || typeof process === 'undefined' || !process.env) return;
+  const v = normalizeAdminVault(vault);
+  if (v.tmdbApiKey) process.env.TMDB_API_KEY = v.tmdbApiKey;
+  if (v.youtubeApiKey) process.env.YOUTUBE_API_KEY = v.youtubeApiKey;
+  if (v.supabaseUrl) process.env.SUPABASE_URL = v.supabaseUrl;
+  if (v.supabaseAnonKey) {
+    process.env.SUPABASE_ANON_KEY = v.supabaseAnonKey;
+    process.env.SUPABASE_PUBLISHABLE_KEY = v.supabaseAnonKey;
+  }
 }
 
 export function loadStore(): PersistentStore {
@@ -355,6 +394,8 @@ export function loadStore(): PersistentStore {
       typeof parsed.adminSessionSecret === 'string' && parsed.adminSessionSecret.length >= 32
         ? parsed.adminSessionSecret
         : crypto.randomBytes(32).toString('hex');
+    const vault = normalizeAdminVault(parsed.vault);
+    const heroBanner = sanitizeHeroBannerConfig(parsed.heroBanner);
     const loaded: PersistentStore = {
       adminSessionSecret: resolvedSecret,
       movies: Array.isArray(parsed.movies) ? parsed.movies : [],
@@ -421,12 +462,42 @@ export function loadStore(): PersistentStore {
       reports: Array.isArray(parsed.reports) ? parsed.reports : [],
       contactMessages: Array.isArray(parsed.contactMessages) ? parsed.contactMessages : [],
       views: Array.isArray(parsed.views) ? parsed.views : [],
-      classicOverrides:
-        parsed.classicOverrides && typeof parsed.classicOverrides === 'object'
-          ? parsed.classicOverrides
+      visitors: Array.isArray(parsed.visitors) ? parsed.visitors : [],
+      dailyStats: Array.isArray(parsed.dailyStats) ? parsed.dailyStats : [],
+      knownVisitorIds: Array.isArray(parsed.knownVisitorIds)
+        ? parsed.knownVisitorIds.filter((v): v is string => typeof v === 'string').slice(-5000)
+        : [],
+      visitorAutoCleanEnabled:
+        typeof parsed.visitorAutoCleanEnabled === 'boolean'
+          ? parsed.visitorAutoCleanEnabled
+          : true,
+      visitorRetentionDays:
+        parsed.visitorRetentionDays === 14 || parsed.visitorRetentionDays === 30
+          ? parsed.visitorRetentionDays
+          : 7,
+      visitorLastCleanedAt:
+        typeof parsed.visitorLastCleanedAt === 'string' ? parsed.visitorLastCleanedAt : null,
+      visitorLastDeletedCount: Number(parsed.visitorLastDeletedCount) || 0,
+      heroBanner,
+      frontPageBannerText: String(
+        parsed.frontPageBannerText || heroBanner.bannerText || ''
+      ).trim(),
+      frontPagePinnedIds: Array.isArray(parsed.frontPagePinnedIds)
+        ? parsed.frontPagePinnedIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0
+          )
+        : [],
+      frontPageIds: Array.isArray(parsed.frontPageIds)
+        ? parsed.frontPageIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [],
+      frontPageOverrides:
+        parsed.frontPageOverrides && typeof parsed.frontPageOverrides === 'object'
+          ? parsed.frontPageOverrides
           : {},
+      vault,
       stats: parsed.stats || seeded.stats,
     };
+    syncVaultToRuntimeEnv(vault);
     const hadBlockedTrailer =
       Array.isArray(parsed.trailers) &&
       parsed.trailers.some((t) => t.id === 'trl-dune-two');

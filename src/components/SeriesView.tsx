@@ -278,7 +278,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 
   return (
     <div
-      className={isLandscape ? 'w-full' : 'w-full max-w-5xl mx-auto pb-24'}
+      className={isLandscape ? 'w-full' : 'w-full pb-24'}
       data-testid={
         playingTrailer
           ? 'series-trailer-player'
@@ -597,11 +597,11 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                 </div>
               )}
 
-              <p className="text-sm text-neutral-300 leading-relaxed max-w-3xl">
+              <p className="text-[15px] text-neutral-300 leading-relaxed">
                 {series.description}
               </p>
 
-              <div className="flex flex-col gap-2.5 max-w-md">
+              <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -609,7 +609,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
                   data-testid="series-play-btn"
-                  className="w-full min-h-[46px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-colors"
+                  className="w-full min-h-[50px] py-3.5 px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-colors"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>
@@ -637,7 +637,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     data-testid="series-trailer-btn"
-                    className="min-h-[44px] px-4 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/20 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    className="min-h-[48px] py-3.5 px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/20 text-white text-[16px] font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                   >
                     <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
                     <span>
@@ -652,7 +652,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                       type="button"
                       onClick={() => onOpenSeriesDownload(series)}
                       data-testid="download-series-btn"
-                      className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      className="min-h-[48px] py-3.5 px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                     >
                       <Download className="w-4 h-4" />
                       <span>Download Series</span>
@@ -666,7 +666,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                       type="button"
                       onClick={() => onToggleMyList(series.id)}
                       data-testid="series-mylist-btn"
-                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      className={`min-h-[48px] py-3.5 px-3 rounded-xl border text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                         isInMyList
                           ? 'bg-white text-black border-white'
                           : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
@@ -691,7 +691,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                       type="button"
                       onClick={() => onToggleFollow(series.id)}
                       data-testid="follow-series-btn"
-                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      className={`min-h-[48px] py-3.5 px-3 rounded-xl border text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                         isFollowing
                           ? 'bg-[#E50914] text-white border-[#E50914]'
                           : 'bg-[#1F1F22] hover:bg-[#2B2B30] text-white border-white/15'
@@ -715,7 +715,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                     type="button"
                     onClick={() => onShareTitle({ id: series.id, title: series.title })}
                     data-testid="series-share-btn"
-                    className="min-h-[44px] px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="min-h-[48px] py-3.5 px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-white text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Share2 className="w-4 h-4" />
                     <span>Share</span>
@@ -731,7 +731,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                       })
                     }
                     data-testid="report-series-btn"
-                    className="min-h-[44px] px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-neutral-300 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="min-h-[48px] py-3.5 px-3 rounded-xl bg-[#1F1F22] hover:bg-[#2B2B30] border border-white/15 text-neutral-300 hover:text-white text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Flag className="w-4 h-4" />
                     <span>Report</span>
@@ -756,7 +756,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSelectedSeason(season.seasonNumber)}
-                  className={`min-h-[42px] px-5 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] py-2.5 px-5 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-white text-black'
                       : 'bg-[#1F1F22] text-neutral-300 hover:bg-[#2C2C30]'
@@ -819,10 +819,10 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
                     </button>
 
                     <div className="flex-1 min-w-0 space-y-1">
-                      <h3 className="font-display text-sm sm:text-base font-bold text-white truncate">
+                      <h3 className="font-display text-[18px] font-bold text-white truncate">
                         Episode {ep.episodeNumber} · {ep.title}
                       </h3>
-                      <p className="text-xs text-neutral-400 line-clamp-2 leading-relaxed">
+                      <p className="text-[15px] text-neutral-400 line-clamp-2 leading-relaxed">
                         <span className="text-neutral-300 font-medium tabular-nums">
                           {ep.durationLabel}
                         </span>{' '}

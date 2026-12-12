@@ -1,44 +1,64 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SECRET_ADMIN_TAP_COUNT,
-  recordSecretAdminTap,
-  verifyAdminPassword,
+  ADMIN_LOCKOUT_DURATION_MS,
+  MAX_ADMIN_LOGIN_ATTEMPTS,
+  getAdminLockoutState,
+  hasStoredAdminPassword,
+  recordFailedAdminLogin,
+  resetAdminLockout,
+  setStoredAdminPassword,
+  verifyStoredAdminPassword,
 } from './secretAdminTrigger';
 
-test('recordSecretAdminTap triggers only on 5th quick tap within window', () => {
-  let taps: number[] = [];
-  const t0 = 1_000_000;
+function setupMemoryStorage() {
+  const store = new Map<string, string>();
+  (globalThis as unknown as { localStorage: Storage }).localStorage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+}
 
-  for (let i = 0; i < SECRET_ADMIN_TAP_COUNT - 1; i++) {
-    const res = recordSecretAdminTap(taps, t0 + i * 250);
-    assert.equal(res.triggered, false);
-    taps = res.nextTimestamps;
-  }
+test('Admin password creation, verification, and 3-attempt 60s lockout work accurately', () => {
+  setupMemoryStorage();
 
-  const fifth = recordSecretAdminTap(taps, t0 + 1000);
-  assert.equal(fifth.triggered, true);
-  assert.deepEqual(fifth.nextTimestamps, []);
-});
+  assert.equal(hasStoredAdminPassword(), false);
+  setStoredAdminPassword('MySecretPass99');
+  assert.equal(hasStoredAdminPassword(), true);
+  assert.equal(verifyStoredAdminPassword('wrong'), false);
+  assert.equal(verifyStoredAdminPassword('MySecretPass99'), true);
 
-test('recordSecretAdminTap expires old taps outside the 3s window', () => {
-  let taps: number[] = [];
-  const t0 = 1_000_000;
+  const now = 1_000_000;
+  let state = recordFailedAdminLogin(now);
+  assert.equal(state.failedAttempts, 1);
+  assert.equal(state.isLocked, false);
 
-  taps = recordSecretAdminTap(taps, t0).nextTimestamps;
-  taps = recordSecretAdminTap(taps, t0 + 200).nextTimestamps;
-  taps = recordSecretAdminTap(taps, t0 + 400).nextTimestamps;
-  taps = recordSecretAdminTap(taps, t0 + 600).nextTimestamps;
+  state = recordFailedAdminLogin(now + 100);
+  assert.equal(state.failedAttempts, 2);
+  assert.equal(state.isLocked, false);
 
-  // Wait longer than 3000ms before next tap -> prior 4 expire
-  const late = recordSecretAdminTap(taps, t0 + 4500);
-  assert.equal(late.triggered, false);
-  assert.equal(late.nextTimestamps.length, 1);
-});
+  state = recordFailedAdminLogin(now + 200);
+  assert.equal(state.failedAttempts, MAX_ADMIN_LOGIN_ATTEMPTS);
+  assert.equal(state.isLocked, true);
+  assert.equal(state.remainingSeconds, 60);
 
-test('verifyAdminPassword unlocks strictly on 1234', () => {
-  assert.equal(verifyAdminPassword('1234'), true);
-  assert.equal(verifyAdminPassword('0000'), false);
-  assert.equal(verifyAdminPassword(''), false);
-  assert.equal(verifyAdminPassword('12345'), false);
+  const after30s = getAdminLockoutState(now + 200 + 30_000);
+  assert.equal(after30s.isLocked, true);
+  assert.equal(after30s.remainingSeconds, 30);
+
+  const after61s = getAdminLockoutState(now + 200 + ADMIN_LOCKOUT_DURATION_MS + 1000);
+  assert.equal(after61s.isLocked, false);
+
+  resetAdminLockout();
+  assert.equal(getAdminLockoutState(now).failedAttempts, 0);
 });

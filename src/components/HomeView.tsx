@@ -1,10 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Bookmark,
   ChevronRight,
   Clapperboard,
-  Film,
   LogOut,
   Search,
   Settings,
@@ -15,6 +14,7 @@ import {
 import {
   HOMEPAGE_FILTER_CHIPS,
   type AdConfig,
+  type HeroBannerConfig,
   type HomeFilterKey,
   type LocalAd,
   type MovieItem,
@@ -24,21 +24,30 @@ import {
   type UserAccountPublic,
   type WatchProgressItem,
 } from '../types/streamwilly';
+import { FeedAdCard } from './FeedAdCard';
 import {
   ContinueWatchingRow,
   HeroBannerCarousel,
   LegendaryEmptyState,
   Top10Row,
-  type HeroSlideItem,
 } from './NetflixUiParts';
 import { PosterCard } from './PosterCard';
 import { PWAInstallHeaderButton, useOnlineStatus } from './PWAInstallControls';
+import { selectFeedAds } from '../utils/adsEngine';
+import {
+  resolveFrontPageHeroSlides,
+  type ResolvedHeroSlide,
+} from '../utils/frontPageSelection';
 
 interface HomeViewProps {
   movies: MovieItem[];
   series: SeriesItem[];
   tmdbTrendingMovies?: MovieItem[];
   tmdbTrendingSeries?: SeriesItem[];
+  heroBanner?: HeroBannerConfig;
+  frontPageIds?: string[];
+  frontPagePinnedIds?: string[];
+  frontPageOverrides?: Record<string, boolean>;
   localAds: LocalAd[];
   adConfig: AdConfig;
   settings: StreamWillySettings;
@@ -51,7 +60,6 @@ interface HomeViewProps {
   onDismissGuestBanner: () => void;
   onSelectFilter: (filter: HomeFilterKey) => void;
   onOpenSearch: () => void;
-  onOpenClassic: () => void;
   onOpenBongoMovies: () => void;
   onOpenSoon: () => void;
   onOpenMyList: () => void;
@@ -80,7 +88,6 @@ interface HomeViewProps {
   onOpenAboutWelcome: () => void;
   onOpenMyDownloads: () => void;
   onShowToast?: (msg: string) => void;
-  onSecretLogoTap?: () => void;
 }
 
 function matchesFilterItem(
@@ -115,12 +122,18 @@ function matchesFilterItem(
   return false;
 }
 
+const PAGE_SIZE = 20;
+
 export const HomeView: React.FC<HomeViewProps> = ({
   movies,
   series,
   tmdbTrendingMovies = [],
   tmdbTrendingSeries = [],
-  settings,
+  heroBanner,
+  frontPageIds = [],
+  frontPagePinnedIds = [],
+  frontPageOverrides = {},
+  localAds,
   user,
   notifications,
   selectedFilter,
@@ -130,7 +143,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDismissGuestBanner,
   onSelectFilter,
   onOpenSearch,
-  onOpenClassic,
   onOpenBongoMovies,
   onOpenSoon,
   onOpenMyList,
@@ -146,8 +158,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onPlayMovie,
   onSelectSeries,
   onToggleMyList,
-  onDownloadMovie,
-  onShareTitle,
   onResumeProgress,
   onRemoveProgress,
   onRequestMovie,
@@ -159,10 +169,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenAboutWelcome,
   onOpenMyDownloads,
   onShowToast,
-  onSecretLogoTap,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [retryingConnection, setRetryingConnection] = useState(false);
+  const [visibleGridCount, setVisibleGridCount] = useState(PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const isOnline = useOnlineStatus();
 
   // Auto-fill with TMDB Trending movies when catalog has zero items
@@ -198,38 +209,55 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return effectiveSeries.filter((s) => matchesFilterItem(s, selectedFilter));
   }, [effectiveSeries, selectedFilter]);
 
-  const heroPoolMovies = filteredMovies.filter((m) => m.frontPage).slice(0, 4);
-  const heroPool =
-    heroPoolMovies.length > 0 ? heroPoolMovies : filteredMovies.slice(0, 4);
+  useEffect(() => {
+    setVisibleGridCount(PAGE_SIZE);
+  }, [selectedFilter, filteredMovies.length]);
 
-  const heroSlides: HeroSlideItem[] = [
-    ...heroPool.map((m) => ({
-      id: m.id,
-      itemType: 'movie' as const,
-      title: m.title,
-      backdropUrl: m.backdropUrl || m.posterUrl,
-      posterUrl: m.posterUrl,
-      rating: m.rating,
-      year: m.year,
-      genres: m.genres,
-      durationOrSeasons: m.durationLabel,
-      description: m.description,
-      isTmdbTrending: m.isTmdbTrending,
-    })),
-    ...filteredSeries.slice(0, 2).map((s) => ({
-      id: s.id,
-      itemType: 'series' as const,
-      title: s.title,
-      backdropUrl: s.backdropUrl || s.posterUrl,
-      posterUrl: s.posterUrl,
-      rating: s.rating,
-      year: s.year,
-      genres: s.genres,
-      durationOrSeasons: `${s.seasons.length} Seasons`,
-      description: s.description,
-      isTmdbTrending: s.isTmdbTrending,
-    })),
-  ];
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    if (visibleGridCount >= filteredMovies.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleGridCount((c) => Math.min(filteredMovies.length, c + PAGE_SIZE));
+        }
+      },
+      { rootMargin: '250px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleGridCount, filteredMovies.length]);
+
+  const heroSlides = useMemo(
+    () =>
+      resolveFrontPageHeroSlides({
+        allMovies: mergedWithTmdbMovies,
+        allSeries: effectiveSeries,
+        filteredMovies,
+        filteredSeries,
+        localAds,
+        heroBanner,
+        frontPageIds,
+        frontPagePinnedIds,
+        frontPageOverrides,
+        selectedFilter,
+      }),
+    [
+      mergedWithTmdbMovies,
+      effectiveSeries,
+      filteredMovies,
+      filteredSeries,
+      localAds,
+      heroBanner,
+      frontPageIds,
+      frontPagePinnedIds,
+      frontPageOverrides,
+      selectedFilter,
+    ]
+  );
+
+  const feedAds = useMemo(() => selectFeedAds(localAds), [localAds]);
 
   // "Because You Watched [Title]" smart recommendations
   const recommendationTarget = watchProgress[0] || null;
@@ -289,6 +317,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     m.genres.some((g) => /drama|crime|mystery/i.test(g))
   );
 
+  const paginatedGridMovies = filteredMovies.slice(0, visibleGridCount);
+  const hasMoreGridMovies = visibleGridCount < filteredMovies.length;
+
   const handleTryAgainConnection = async () => {
     setRetryingConnection(true);
     try {
@@ -313,7 +344,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const unreadNotifsCount = notifications.filter((n) => !n.read).length;
 
-  const handleHeroPlay = (slide: HeroSlideItem) => {
+  const handleHeroPlay = (slide: ResolvedHeroSlide) => {
+    if (slide.itemType === 'ad') return;
     if (slide.itemType === 'series') {
       const ser = effectiveSeries.find((s) => s.id === slide.id);
       if (ser) onSelectSeries(ser);
@@ -323,7 +355,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     if (mov) onPlayMovie(mov);
   };
 
-  const handleHeroInfo = (slide: HeroSlideItem) => {
+  const handleHeroInfo = (slide: ResolvedHeroSlide) => {
+    if (slide.itemType === 'ad') return;
     if (slide.itemType === 'series') {
       const ser = effectiveSeries.find((s) => s.id === slide.id);
       if (ser) onSelectSeries(ser);
@@ -342,7 +375,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return (
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+          <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
             {heading}
           </h2>
           <button
@@ -350,10 +383,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={() =>
               filterTarget ? onSelectFilter(filterTarget) : onOpenSearch()
             }
-            className="text-xs font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
+            className="text-[15px] font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
           >
             <span>See all</span>
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-4 h-4" />
           </button>
         </div>
         <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
@@ -380,25 +413,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
     !trulyEmpty && filteredMovies.length === 0 && filteredSeries.length === 0;
 
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 pt-3 pb-24 space-y-5">
+    <div className="w-full px-2.5 sm:px-5 pt-3 pb-24 space-y-5 overflow-x-hidden">
       {/* Top Bar */}
-      <header className="relative flex items-center justify-between gap-2 h-12">
-        <button
-          type="button"
-          onClick={onSecretLogoTap}
-          aria-label="StreamWilly"
-          className="flex items-center gap-2 shrink-0 select-none text-left focus:outline-none"
-        >
+      <header className="relative flex items-center justify-between gap-1.5 min-h-[48px] w-full">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 select-none text-left">
           <span
             aria-hidden="true"
-            className="w-7 h-7 rounded-lg bg-[#E50914] flex items-center justify-center font-display font-extrabold text-sm text-white"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#E50914] flex items-center justify-center font-display font-extrabold text-sm sm:text-base text-white"
           >
             S
           </span>
-          <span className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
+          <span className="font-display text-[16px] sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
             Stream<span className="text-[#E50914]">WILLY</span>
           </span>
-        </button>
+        </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <PWAInstallHeaderButton />
@@ -409,7 +437,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             aria-label="Open search"
             className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
           >
-            <Search className="w-4 h-4 sm:w-5 sm:h-5" />
+            <Search className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
           </button>
 
           <button
@@ -436,9 +464,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
               data-testid="home-bell-btn"
               className="relative min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-full hover:bg-white/10 flex items-center justify-center text-white transition-colors"
             >
-              <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
+              <Bell className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
               {user && unreadNotifsCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums">
                   {unreadNotifsCount}
                 </span>
               )}
@@ -457,7 +485,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <button
                       type="button"
                       onClick={onMarkAllNotificationsRead}
-                      className="text-[11px] font-bold text-[#E50914] hover:underline"
+                      className="text-xs font-bold text-[#E50914] hover:underline"
                     >
                       Mark all read
                     </button>
@@ -465,7 +493,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
 
                 {notifications.length === 0 ? (
-                  <p className="text-xs text-neutral-400 py-4 text-center">
+                  <p className="text-[14px] text-neutral-400 py-4 text-center">
                     No new notifications. Follow a series to get alerted on new episodes.
                   </p>
                 ) : (
@@ -484,14 +512,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             if (found) onSelectSeries(found);
                           }
                         }}
-                        className={`w-full text-left p-2.5 rounded-xl border text-xs transition-colors ${
+                        className={`w-full text-left p-2.5 rounded-xl border text-[14px] transition-colors ${
                           n.read
                             ? 'bg-[#0A0A0A] border-white/5 text-neutral-400'
                             : 'bg-[#E50914]/10 border-[#E50914]/40 text-white'
                         }`}
                       >
                         <p className="leading-snug">{n.message}</p>
-                        <p className="text-[10px] text-neutral-500 mt-1">
+                        <p className="text-xs text-neutral-500 mt-1">
                           {new Date(n.createdAt).toLocaleDateString()}
                         </p>
                       </button>
@@ -518,9 +546,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 type="button"
                 onClick={onOpenProfile}
                 aria-label="Open profile"
-                className="min-h-[36px] px-2 sm:px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 max-w-[80px] sm:max-w-[120px]"
+                className="min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-bold text-white inline-flex items-center gap-1.5 max-w-[88px] sm:max-w-[130px]"
               >
-                <User className="w-3.5 h-3.5 text-[#E50914] shrink-0" />
+                <User className="w-4 h-4 text-[#E50914] shrink-0" />
                 <span className="truncate">{user.name}</span>
               </button>
               <button
@@ -528,9 +556,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onClick={onLogoutUser}
                 aria-label="Logout"
                 title="Logout"
-                className="min-h-[36px] min-w-[36px] rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center text-neutral-300"
+                className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center text-neutral-300"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-4 h-4" />
               </button>
             </div>
           ) : (
@@ -539,7 +567,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 type="button"
                 onClick={onOpenLogin}
                 data-testid="home-login-btn"
-                className="min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white whitespace-nowrap"
+                className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-bold text-white whitespace-nowrap"
               >
                 Login
               </button>
@@ -547,7 +575,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 type="button"
                 onClick={onOpenSignup}
                 data-testid="home-signup-btn"
-                className="min-h-[36px] px-2.5 sm:px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-xs font-bold text-white whitespace-nowrap"
+                className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-xs sm:text-sm font-bold text-white whitespace-nowrap"
               >
                 Sign Up
               </button>
@@ -560,16 +588,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {!user && !guestBannerDismissed && (
         <div
           data-testid="guest-account-banner"
-          className="rounded-2xl bg-[#141414] border border-[#E50914]/35 px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+          className="rounded-2xl bg-[#141414] border border-[#E50914]/35 px-3.5 py-3 flex items-center justify-between gap-2.5"
         >
-          <p className="text-xs text-neutral-200 font-medium leading-snug">
+          <p className="text-[15px] text-neutral-200 font-medium leading-snug">
             Create free account to continue watching anywhere &amp; save My List
           </p>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onOpenSignup}
-              className="min-h-[34px] px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold whitespace-nowrap"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[15px] font-bold whitespace-nowrap"
             >
               Join Free
             </button>
@@ -577,7 +605,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               type="button"
               onClick={onDismissGuestBanner}
               aria-label="Dismiss account banner"
-              className="min-h-[34px] min-w-[34px] rounded-xl hover:bg-white/10 flex items-center justify-center text-neutral-400"
+              className="min-h-[38px] min-w-[38px] rounded-xl hover:bg-white/10 flex items-center justify-center text-neutral-400"
             >
               <X className="w-4 h-4" />
             </button>
@@ -585,7 +613,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       )}
 
-      {/* Row 1 - Special Collections (Always visible on its own row above Row 2 filters) */}
+      {/* Row 1 - Special Collections (Always visible above Row 2 filters) */}
       <nav
         aria-label="Special Collections"
         data-testid="home-special-collections"
@@ -593,21 +621,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
       >
         <button
           type="button"
-          onClick={onOpenClassic}
-          data-testid="special-collection-classic-btn"
-          className="min-h-[40px] px-4 rounded-xl bg-[#141414] border border-white/15 hover:border-[#E50914] text-white text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors"
-        >
-          <Film className="w-3.5 h-3.5 text-[#E50914]" />
-          <span>Classic</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onOpenBongoMovies}
           data-testid="special-collection-bongo-btn"
-          className="min-h-[40px] px-4 rounded-xl bg-[#141414] border border-white/15 hover:border-[#E50914] text-white text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors"
+          className="min-h-[44px] py-2.5 px-4 rounded-xl bg-[#141414] border border-white/15 hover:border-[#E50914] text-white text-[15px] font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-2 transition-colors"
         >
-          <Clapperboard className="w-3.5 h-3.5 text-[#E50914]" />
+          <Clapperboard className="w-4 h-4 text-[#E50914]" />
           <span>Bongo Movies</span>
         </button>
       </nav>
@@ -626,7 +644,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               type="button"
               onClick={() => onSelectFilter(chip)}
               data-testid={`filter-chip-${chip.toLowerCase()}`}
-              className={`min-h-[38px] px-4 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[44px] py-2.5 px-4 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 active
                   ? 'bg-[#E50914] text-white'
                   : 'bg-[#1C1C1E] text-neutral-300 hover:bg-[#262629]'
@@ -647,11 +665,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <WifiOff className="w-8 h-8" />
           </div>
 
-          <div className="space-y-2 max-w-md mx-auto">
+          <div className="space-y-2">
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
               You&apos;re Offline
             </h2>
-            <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed">
+            <p className="text-[15px] text-neutral-300 leading-relaxed">
               Connect to the internet to experience or view your downloads
             </p>
           </div>
@@ -661,7 +679,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               type="button"
               onClick={onOpenMyDownloads}
               data-testid="offline-view-downloads-btn"
-              className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center transition-colors"
+              className="min-h-[48px] py-3.5 px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold inline-flex items-center justify-center transition-colors"
             >
               View Downloads
             </button>
@@ -670,7 +688,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               disabled={retryingConnection}
               onClick={() => void handleTryAgainConnection()}
               data-testid="offline-try-again-btn"
-              className="min-h-[44px] px-5 rounded-xl bg-white hover:bg-neutral-200 disabled:opacity-60 text-black text-sm font-bold inline-flex items-center justify-center transition-colors"
+              className="min-h-[48px] py-3.5 px-5 rounded-xl bg-white hover:bg-neutral-200 disabled:opacity-60 text-black text-[16px] font-bold inline-flex items-center justify-center transition-colors"
             >
               {retryingConnection ? 'Checking...' : 'Try Again'}
             </button>
@@ -684,24 +702,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
         />
       ) : filteredEmpty ? (
         <div className="rounded-2xl bg-[#141414] border border-white/10 p-8 text-center space-y-3">
-          <p className="font-display text-base font-bold text-white">
+          <p className="font-display text-lg font-bold text-white">
             No titles found in {selectedFilter}
           </p>
-          <p className="text-xs text-neutral-400">
+          <p className="text-[15px] text-neutral-400">
             Try another genre filter or request your favorite movie or series.
           </p>
-          <div className="flex items-center justify-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => onSelectFilter('All')}
-              className="min-h-[42px] px-4 rounded-xl bg-[#E50914] text-white text-xs font-bold"
+              className="min-h-[48px] py-3.5 px-5 rounded-xl bg-[#E50914] text-white text-[16px] font-bold"
             >
               Show All Titles
             </button>
             <button
               type="button"
               onClick={() => onRequestMovie(selectedFilter)}
-              className="min-h-[42px] px-4 rounded-xl bg-white/10 text-white text-xs font-bold"
+              className="min-h-[48px] py-3.5 px-5 rounded-xl bg-white/10 text-white text-[16px] font-bold"
             >
               Request Title
             </button>
@@ -709,14 +727,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       ) : (
         <>
-          {/* Hero Auto-Sliding Carousel */}
+          {/* Hero Auto-Sliding Carousel (Full Admin Control) */}
           <HeroBannerCarousel
             slides={heroSlides}
+            intervalSeconds={heroBanner?.intervalSeconds ?? 7}
             myListIds={myListIds}
             onPlay={handleHeroPlay}
-            onToggleMyList={(slide) =>
-              onToggleMyList(slide.id, slide.itemType)
-            }
+            onToggleMyList={(slide) => {
+              if (slide.itemType === 'ad') return;
+              onToggleMyList(slide.id, slide.itemType);
+            }}
             onInfo={handleHeroInfo}
             onRequestMovie={onRequestMovie}
           />
@@ -740,6 +760,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           {selectedFilter === 'All' ? (
             <div className="space-y-6">
               {renderMovieRow('Trending Now 🔥', trendingMovies)}
+
+              {feedAds[0] && <FeedAdCard ad={feedAds[0]} allowVideo />}
 
               <Top10Row
                 title="Top 10 This Week"
@@ -767,16 +789,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
               {effectiveSeries.length > 0 && (
                 <section className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+                    <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
                       Featured Series
                     </h2>
                     <button
                       type="button"
                       onClick={() => onSelectSeries(effectiveSeries[0])}
-                      className="text-xs font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
+                      className="text-[15px] font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
                     >
                       <span>See all</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
+                      <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
                   <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
@@ -796,6 +818,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </section>
               )}
 
+              {feedAds[1] && <FeedAdCard ad={feedAds[1]} allowVideo={false} />}
+
               {renderMovieRow(
                 'Hollywood Action',
                 hollywoodMovies,
@@ -808,22 +832,92 @@ export const HomeView: React.FC<HomeViewProps> = ({
               {renderMovieRow('Action', actionGenreMovies, 'Action')}
               {renderMovieRow('Comedy', comedyGenreMovies, 'Comedy')}
               {renderMovieRow('Drama & Crime', dramaGenreMovies, 'Drama')}
+
+              {/* Browse All Movies Mobile 2-Col / Tablet 3-Col Paginated Grid */}
+              {paginatedGridMovies.length > 0 && (
+                <section className="space-y-3 pt-1">
+                  <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
+                    All Movies ({filteredMovies.length})
+                  </h2>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+                    {paginatedGridMovies.map((movie) => (
+                      <PosterCard
+                        key={`home-grid-${movie.id}`}
+                        title={movie.title}
+                        posterUrl={movie.posterUrl}
+                        year={movie.year}
+                        durationOrSeasons={movie.durationLabel}
+                        rating={movie.rating}
+                        genre={movie.genres[0] || movie.category}
+                        onClick={() => onSelectMovieDetails(movie)}
+                        className="!w-full"
+                      />
+                    ))}
+                  </div>
+                  {hasMoreGridMovies && (
+                    <div ref={loadMoreRef} className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleGridCount((c) =>
+                            Math.min(filteredMovies.length, c + PAGE_SIZE)
+                          )
+                        }
+                        className="min-h-[48px] py-3.5 px-6 rounded-xl bg-[#1C1C1E] hover:bg-[#262629] border border-white/15 text-white text-[16px] font-bold"
+                      >
+                        Load More Movies
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
             </div>
           ) : (
             <div className="space-y-6">
-              {filteredMovies.length > 0 &&
-                renderMovieRow(
-                  `${selectedFilter} Movies`,
-                  filteredMovies,
-                  selectedFilter
-                )}
+              {paginatedGridMovies.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
+                    {selectedFilter} Movies
+                  </h2>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+                    {paginatedGridMovies.map((movie) => (
+                      <PosterCard
+                        key={`filtered-movie-${movie.id}`}
+                        title={movie.title}
+                        posterUrl={movie.posterUrl}
+                        year={movie.year}
+                        durationOrSeasons={movie.durationLabel}
+                        rating={movie.rating}
+                        genre={movie.genres[0] || movie.category}
+                        onClick={() => onSelectMovieDetails(movie)}
+                        className="!w-full"
+                      />
+                    ))}
+                  </div>
+                  {hasMoreGridMovies && (
+                    <div ref={loadMoreRef} className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleGridCount((c) =>
+                            Math.min(filteredMovies.length, c + PAGE_SIZE)
+                          )
+                        }
+                        className="min-h-[48px] py-3.5 px-6 rounded-xl bg-[#1C1C1E] hover:bg-[#262629] border border-white/15 text-white text-[16px] font-bold"
+                      >
+                        Load More
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
 
               {filteredSeries.length > 0 && (
                 <section className="space-y-3">
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+                  <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
                     {selectedFilter} Series
                   </h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
                     {filteredSeries.map((ser) => (
                       <PosterCard
                         key={ser.id}
@@ -867,8 +961,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* Home Footer Links */}
-      <footer className="border-t border-white/10 pt-5 pb-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-neutral-400">
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+      <footer className="border-t border-white/10 pt-5 pb-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-[14px] text-neutral-400">
+        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
           <button
             type="button"
             onClick={onOpenTerms}
@@ -905,11 +999,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
             About StreamWilly
           </button>
         </div>
-        <span className="text-[11px] text-neutral-500">
+        <span className="text-xs text-neutral-500">
           StreamWilly · Free Movies &amp; Series
         </span>
       </footer>
     </div>
   );
 };
-

@@ -332,7 +332,7 @@ const FunZoneFullPlayer: React.FC<FunZoneFullPlayerProps> = ({
             <iframe
               key={`fz-embed-${videoId}-${muted ? 'm' : 'u'}`}
               title={title}
-              src={`https://www.youtube.com/embed/${encodeURIComponent(
+              src={`${PRIVACY_EMBED_HOST}/embed/${encodeURIComponent(
                 videoId
               )}?autoplay=1&mute=${muted ? 1 : 0}&loop=1&playlist=${encodeURIComponent(
                 videoId

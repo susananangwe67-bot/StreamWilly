@@ -486,8 +486,8 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
               setEmbedUnavailable(true);
               return;
             }
-            // Retry with standard YouTube embed host when nocookie/jsapi player hits host or adapter error
-            setIframeEmbedHost('https://www.youtube.com');
+            // Retry with direct iframe using privacy-enhanced youtube-nocookie.com host
+            setIframeEmbedHost(PRIVACY_EMBED_HOST);
             setUseDirectIframeFallback(true);
             setPlayerReady(true);
             setIsBuffering(false);

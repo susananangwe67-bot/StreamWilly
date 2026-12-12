@@ -17,7 +17,7 @@ const SORT_OPTIONS = [
   { key: 'az', label: 'A-Z' },
 ] as const;
 
-const YEAR_OPTIONS = ['All Years', '2025', '2024', '2023', 'Classic'] as const;
+const YEAR_OPTIONS = ['All Years', '2025', '2024', '2023', 'Older'] as const;
 
 const GENRE_OPTIONS = [
   'All',
@@ -58,7 +58,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
   youtubeApiConfigured,
   onBack,
   onSelectMovieDetails,
-  onPlayMovie,
   onSelectSeries,
   onRequestTitle,
 }) => {
@@ -97,7 +96,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const matchesYear = (year: number) => {
     if (yearFilter === 'All Years') return true;
-    if (yearFilter === 'Classic') return year < 2023;
+    if (yearFilter === 'Older') return year < 2023;
     return String(year) === yearFilter;
   };
 
@@ -185,7 +184,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const totalMatches = matchingMovies.length + matchingSeries.length + ytResults.length;
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-4 pt-3 pb-24 space-y-4">
+    <div className="w-full px-3 sm:px-5 pt-3 pb-24 space-y-4">
       <header className="flex items-center gap-3 h-12">
         <button
           type="button"
@@ -210,14 +209,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
             }}
             placeholder="Search movies, series, genres..."
             aria-label="Search movies and series"
-            className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[#1C1C1E] border border-white/10 focus:border-[#E50914] focus:outline-none text-sm text-white placeholder:text-neutral-500"
+            className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#1C1C1E] border border-white/10 focus:border-[#E50914] focus:outline-none text-[15px] text-white placeholder:text-neutral-500"
           />
         </div>
         {youtubeApiConfigured && (
           <button
             type="submit"
             disabled={ytSearching || !query.trim()}
-            className="min-h-[46px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            className="min-h-[48px] py-3.5 px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-[16px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
           >
             {ytSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
             <span>More</span>
@@ -232,7 +231,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             key={cat}
             type="button"
             onClick={() => setCategory(cat)}
-            className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+            className={`min-h-[44px] py-2.5 px-4 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
               category === cat
                 ? 'bg-[#E50914] text-white'
                 : 'bg-[#1C1C1E] text-neutral-300 hover:bg-[#262629]'
@@ -251,7 +250,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               key={opt.key}
               type="button"
               onClick={() => setSortBy(opt.key)}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[40px] px-3.5 rounded-lg text-[14px] font-semibold transition-colors ${
                 sortBy === opt.key
                   ? 'bg-white text-black'
                   : 'bg-[#17171A] text-neutral-300 border border-white/10 hover:bg-[#232327]'
@@ -265,7 +264,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             aria-label="Filter by year"
             value={yearFilter}
             onChange={(e) => setYearFilter(e.target.value as YearFilter)}
-            className="min-h-[34px] px-3 rounded-lg bg-[#17171A] border border-white/15 text-xs font-semibold text-white"
+            className="min-h-[40px] px-3 rounded-lg bg-[#17171A] border border-white/15 text-[14px] font-semibold text-white"
           >
             {YEAR_OPTIONS.map((yr) => (
               <option key={yr} value={yr}>
@@ -282,10 +281,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
               key={gen}
               type="button"
               onClick={() => setGenreFilter(gen)}
-              className={`min-h-[32px] px-3 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[40px] px-3.5 rounded-lg text-[15px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 genreFilter === gen
                   ? 'bg-[#E50914]/25 border border-[#E50914] text-white'
-                  : 'bg-[#141416] border border-white/10 text-neutral-400 hover:text-white'
+                  : 'bg-[#141416] border border-white/10 text-neutral-300 hover:text-white'
               }`}
             >
               {gen === 'All' ? 'All Genres' : gen}
@@ -295,7 +294,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       </div>
 
       {ytError && (
-        <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+        <p className="text-[14px] text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
           {ytError}
         </p>
       )}
@@ -306,11 +305,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
           className="py-12 px-5 rounded-2xl bg-[#141416] border border-white/10 text-center space-y-3"
         >
           <Film className="w-10 h-10 text-[#E50914] mx-auto" />
-          <h2 className="font-display text-lg font-bold text-white">
+          <h2 className="font-display text-xl font-bold text-white">
             No results for {query.trim() ? `“${query.trim()}”` : 'these filters'}
           </h2>
-          <p className="text-xs sm:text-sm text-neutral-400 max-w-md mx-auto">
-            Can&apos;t find what you&apos;re looking for? Send a request directly to StreamWilly Admin and we&apos;ll add it.
+          <p className="text-[15px] text-neutral-400 mx-auto">
+            Can&apos;t find what you&apos;re looking for? Send a request and we&apos;ll add it to the catalog.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <button
@@ -322,10 +321,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 onRequestTitle(titleToReq);
                 setRequestedThisQuery(true);
               }}
-              className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+              className="min-h-[48px] py-3.5 px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:bg-emerald-700 text-white text-[16px] font-bold inline-flex items-center gap-2 transition-colors"
             >
               <Send className="w-4 h-4" />
-              <span>{requestedThisQuery ? 'Request Sent to Admin' : 'Request This Title'}</span>
+              <span>{requestedThisQuery ? 'Request Sent' : 'Request This Title'}</span>
             </button>
 
             <button
@@ -336,7 +335,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 setYearFilter('All Years');
                 setGenreFilter('All');
               }}
-              className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold"
+              className="min-h-[48px] py-3.5 px-5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-[16px] font-semibold"
             >
               Reset Filters
             </button>
@@ -346,10 +345,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
         <div className="space-y-6">
           {ytResults.length > 0 && (
             <section className="space-y-3">
-              <h2 className="font-display text-base font-bold text-white">
+              <h2 className="font-display text-[19px] font-bold text-white">
                 Extended Catalog
               </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
                 {ytResults.map((movie) => (
                   <PosterCard
                     key={movie.id}
@@ -369,10 +368,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
           {matchingSeries.length > 0 && (
             <section className="space-y-3">
-              <h2 className="font-display text-base font-bold text-white">
+              <h2 className="font-display text-[19px] font-bold text-white">
                 Series ({matchingSeries.length})
               </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
                 {matchingSeries.map((ser) => (
                   <PosterCard
                     key={ser.id}
@@ -392,10 +391,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
           {matchingMovies.length > 0 && (
             <section className="space-y-3">
-              <h2 className="font-display text-base font-bold text-white">
+              <h2 className="font-display text-[19px] font-bold text-white">
                 Movies ({matchingMovies.length})
               </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
                 {matchingMovies.map((movie) => (
                   <PosterCard
                     key={movie.id}

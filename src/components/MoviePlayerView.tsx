@@ -174,7 +174,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
 
   return (
     <div
-      className={isLandscape ? 'w-full' : 'w-full max-w-5xl mx-auto pb-24'}
+      className={isLandscape ? 'w-full' : 'w-full pb-24'}
       data-testid={isTrailerMode ? 'movie-trailer-player-page' : 'movie-full-player-page'}
     >
       {/* Top Bar (hidden in landscape mode) */}
@@ -282,10 +282,10 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
           {/* Movie Title & Metadata */}
           <section className="space-y-2.5">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-extrabold uppercase text-white">
+              <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-extrabold uppercase text-white">
                 {movie.ageRating || 'PG'}
               </span>
-              <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
+              <span className="px-2 py-0.5 rounded bg-white/10 text-[11px] font-bold uppercase text-neutral-300">
                 {movie.category}
               </span>
             </div>
@@ -294,13 +294,13 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
               {isTrailerMode ? `${movie.title} — Official Trailer` : movie.title}
             </h1>
 
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-neutral-300 tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[15px] text-neutral-300 tabular-nums">
               <span>{movie.year}</span>
               <span aria-hidden="true">·</span>
               <span>{isTrailerMode ? 'Official Trailer' : movie.durationLabel}</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
-                <Star className="w-3.5 h-3.5 fill-current" />
+                <Star className="w-4 h-4 fill-current" />
                 <span>{movie.rating.toFixed(1)}</span>
               </span>
             </div>
@@ -312,7 +312,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                     key={g}
                     type="button"
                     onClick={() => onSelectGenre?.(g)}
-                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-[#E50914] text-[11px] font-semibold text-neutral-200 hover:text-white transition-colors"
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-[#E50914] text-xs font-semibold text-neutral-200 hover:text-white transition-colors"
                   >
                     {g}
                   </button>
@@ -320,19 +320,19 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
               </div>
             )}
 
-            <p className="text-sm text-neutral-300 leading-relaxed max-w-3xl">
+            <p className="text-[15px] text-neutral-300 leading-relaxed">
               {movie.description}
             </p>
           </section>
 
           {/* Action Buttons Row */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {isTrailerMode ? (
               <button
                 type="button"
                 onClick={handleSwitchToFullMovie}
                 data-testid="switch-to-full-movie-btn"
-                className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[48px] py-3.5 px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Play Full Movie</span>
@@ -342,7 +342,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setPlayNonce((n) => n + 1)}
-                  className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  className="min-h-[48px] py-3.5 px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>Play Movie</span>
@@ -351,9 +351,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                   <button
                     type="button"
                     onClick={handleSwitchToTrailer}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                    className="min-h-[48px] py-3.5 px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-[16px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
                   >
-                    <Play className="w-3.5 h-3.5 text-[#E50914]" />
+                    <Play className="w-4 h-4 text-[#E50914]" />
                     <span>Watch Trailer</span>
                   </button>
                 )}
@@ -364,7 +364,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
               type="button"
               onClick={() => onDownloadMovie(movie)}
               data-testid="player-download-movie-btn"
-              className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[48px] py-3.5 px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
             >
               <Download className="w-4 h-4" />
               <span>Download Movie</span>
@@ -373,7 +373,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             <button
               type="button"
               onClick={() => onToggleWatchLater(movie.id)}
-              className={`min-h-[44px] px-3 sm:px-4 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`min-h-[48px] py-3.5 px-4 rounded-xl border text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 isInWatchLater
                   ? 'bg-white text-black border-white'
                   : 'bg-[#181818] hover:bg-[#222] text-white border-white/15'
@@ -395,7 +395,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             <button
               type="button"
               onClick={() => onShareTitle({ id: movie.id, title: movie.title })}
-              className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[48px] py-3.5 px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-white text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
               <Share2 className="w-4 h-4" />
               <span>Share</span>
@@ -411,7 +411,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                 })
               }
               data-testid="player-report-btn"
-              className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-neutral-300 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[48px] py-3.5 px-4 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/15 text-neutral-300 hover:text-white text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
               <Flag className="w-4 h-4" />
               <span>Report</span>

@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
+  enrichMoviesWithUniqueTmdbPosters,
   fetchTmdbCuratedFunZoneTrailers,
   fetchTmdbFunZoneTrailers,
   fetchTmdbTrendingCatalog,
 } from '../src/server/tmdb';
 import { DEFAULT_AD_CONFIG } from '../src/utils/adsEngine';
+import { DEFAULT_HERO_BANNER_CONFIG } from '../src/utils/frontPageSelection';
 import { fetchMoviesFromSupabase } from '../src/utils/supabaseClient';
 import { partitionFunZoneTrailers } from '../src/utils/trailerPartition';
 
@@ -22,7 +24,9 @@ export default async function handler(
       fetchTmdbTrendingCatalog().catch(() => ({ movies: [], series: [] })),
     ]);
 
-    const approvedMovies = sbRes.ok ? sbRes.movies : [];
+    const approvedMovies = await enrichMoviesWithUniqueTmdbPosters(
+      sbRes.ok ? sbRes.movies : []
+    );
     const inAppMovies = [...approvedMovies, ...tmdbTrending.movies];
     const inAppSeries = [...tmdbTrending.series];
 
@@ -56,6 +60,11 @@ export default async function handler(
         trailerEngagement: {},
         localAds: [],
         adConfig: DEFAULT_AD_CONFIG,
+        heroBanner: { ...DEFAULT_HERO_BANNER_CONFIG },
+        frontPageBannerText: '',
+        frontPagePinnedIds: [],
+        frontPageIds: [],
+        frontPageOverrides: {},
         youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
         tmdbApiConfigured: Boolean(process.env.TMDB_API_KEY),
         subscribersCount: 1240,

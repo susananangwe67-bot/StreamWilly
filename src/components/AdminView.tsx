@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BarChart3,
   Check,
   CheckCircle2,
@@ -9,21 +12,26 @@ import {
   Database,
   Download,
   Eye,
+  EyeOff,
   FileArchive,
   Film,
   Flag,
   Flame,
   Image as ImageIcon,
   Inbox,
+  KeyRound,
   Layers,
   Loader2,
+  Lock,
+  LogOut,
   Mail,
   Megaphone,
   MessageSquare,
+  Pin,
   Plus,
-  RefreshCw,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -38,22 +46,41 @@ import {
   buildAdminAnalyticsPayload,
 } from '../utils/adminAnalytics';
 import {
+  deleteVaultKey,
+  loadAdminVault,
+  saveAdminVault,
+} from '../utils/adminVault';
+import {
   MAX_LOCAL_AD_DURATION_SECONDS,
   formatAdCountdown,
   validateLocalAdDuration,
 } from '../utils/adsEngine';
-import { uploadToCloudinary } from '../utils/cloudinary';
-import { isClassicItem } from '../utils/classicArchive';
+import {
+  MAX_AD_IMAGE_BYTES,
+  MAX_AD_VIDEO_BYTES,
+  uploadToCloudinary,
+} from '../utils/cloudinary';
+import {
+  DEFAULT_HERO_BANNER_CONFIG,
+  sanitizeHeroBannerConfig,
+} from '../utils/frontPageSelection';
 import {
   getFallbackPosterForCategory,
   resolvePosterUrl,
 } from '../utils/posterFallback';
+import { setStoredAdminPassword } from '../utils/secretAdminTrigger';
 import {
   deleteMovieFromSupabase,
   fetchAdminAnalyticsFromSupabase,
   fetchMoviesFromSupabase,
   insertMovieToSupabase,
 } from '../utils/supabaseClient';
+import {
+  TMDB_INVALID_KEY_MESSAGE,
+  TMDB_MISSING_KEY_MESSAGE,
+  mapTmdbGenresToCategory,
+  stripYouTubeTrackingParams,
+} from '../utils/tmdbLookup';
 import { buildYouTubeWatchUrl, extractYouTubeVideoId } from '../utils/youtubeFilter';
 import {
   LEGAL_FUNZONE_SOURCES,
@@ -62,33 +89,46 @@ import {
   type AdminDashboardV2,
   type AdminStats,
   type AdminTrailer,
+  type AdminVaultConfig,
   type AgeRating,
   type AnalyticsPeriod,
   type CategoryKey,
   type ChannelRecord,
   type ContactMessageItem,
   type FeedbackEntry,
+  type HeroBannerConfig,
+  type HeroBannerItemConfig,
+  type HeroSlideBadge,
   type LocalAd,
+  type LocalAdFrequency,
+  type LocalAdLinkType,
+  type LocalAdMovieScope,
+  type LocalAdPlacement,
   type MovieItem,
   type MovieRequestEntry,
   type ReportItem,
   type SeriesItem,
 } from '../types/streamwilly';
+import { LiveVisitorsPanel } from './LiveVisitorsPanel';
 
 type AdminTab =
   | 'dashboard'
+  | 'live'
+  | 'hero'
   | 'movies'
   | 'series'
   | 'trailers'
   | 'requests'
   | 'reports'
   | 'messages'
-  | 'ads';
+  | 'ads'
+  | 'vault';
 
 const AGE_RATINGS: AgeRating[] = ['All Ages', 'PG', '13+', '18+'];
 
 interface AdminViewProps {
   onExitAdmin: () => void;
+  onLogout: () => void;
   onCatalogMutated: () => void;
 }
 
@@ -99,6 +139,76 @@ const CATEGORIES: Exclude<CategoryKey, 'All'>[] = [
   'Kenyan Movies',
 ];
 
+const HERO_BADGES: HeroSlideBadge[] = ['TRENDING', 'NEW', 'SPONSORED', 'AD'];
+
+interface VaultFieldDescriptor {
+  key: keyof AdminVaultConfig;
+  label: string;
+  placeholder: string;
+  testService?: 'youtube' | 'tmdb' | 'supabase' | 'cloudinary' | 'appurl';
+  isPasswordField?: boolean;
+}
+
+const VAULT_FIELDS: VaultFieldDescriptor[] = [
+  {
+    key: 'youtubeApiKey',
+    label: 'YouTube API Key',
+    placeholder: 'AIzaSy...',
+    testService: 'youtube',
+  },
+  {
+    key: 'tmdbApiKey',
+    label: 'TMDB API Key',
+    placeholder: 'Get free key at themoviedb.org/settings/api',
+    testService: 'tmdb',
+  },
+  {
+    key: 'supabaseUrl',
+    label: 'Supabase URL',
+    placeholder: 'https://xxxx.supabase.co',
+    testService: 'supabase',
+  },
+  {
+    key: 'supabaseAnonKey',
+    label: 'Supabase Anon Key',
+    placeholder: 'eyJ... or sb_publishable_...',
+    testService: 'supabase',
+  },
+  {
+    key: 'cloudinaryCloudName',
+    label: 'Cloudinary Cloud Name',
+    placeholder: 'e.g. ghidrabp',
+    testService: 'cloudinary',
+  },
+  {
+    key: 'cloudinaryApiKey',
+    label: 'Cloudinary API Key',
+    placeholder: 'Cloudinary numeric API key',
+  },
+  {
+    key: 'cloudinaryApiSecret',
+    label: 'Cloudinary API Secret',
+    placeholder: 'Cloudinary API secret',
+  },
+  {
+    key: 'cloudinaryUploadPreset',
+    label: 'Cloudinary Upload Preset',
+    placeholder: 'e.g. streamwilly_upload',
+  },
+  {
+    key: 'appUrl',
+    label: 'App URL (Live)',
+    placeholder: 'https://streamwilly-app.vercel.app',
+    testService: 'appurl',
+  },
+  {
+    key: 'adminPassword',
+    label: 'Admin Password',
+    placeholder: 'Enter new Admin password',
+    isPasswordField: true,
+  },
+];
+
 function formatCompactViews(views: number): string {
   if (views >= 1_000_000) return `${(views / 1_000_000).toFixed(1)}M`;
   if (views >= 1_000) return `${Math.round(views / 1_000)}k`;
@@ -107,9 +217,9 @@ function formatCompactViews(views: number): string {
 
 export const AdminView: React.FC<AdminViewProps> = ({
   onExitAdmin,
+  onLogout,
   onCatalogMutated,
 }) => {
-
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [dashboardV2, setDashboardV2] = useState<AdminDashboardV2 | null>(null);
@@ -119,6 +229,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [setupSql, setSetupSql] = useState(SUPABASE_ANALYTICS_SQL);
   const [showSqlHelper, setShowSqlHelper] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
+
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [trailers, setTrailers] = useState<AdminTrailer[]>([]);
@@ -131,8 +242,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [ytConfigured, setYtConfigured] = useState(false);
   const [tmdbConfigured, setTmdbConfigured] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
-  const [refreshingClassic, setRefreshingClassic] = useState(false);
-  const [classicSyncSummary, setClassicSyncSummary] = useState<string | null>(null);
+
+  // Hero Banner Control ("HERO BANNER - FRONT PAGE TOP")
+  const [heroBanner, setHeroBanner] = useState<HeroBannerConfig>(
+    DEFAULT_HERO_BANNER_CONFIG
+  );
+  const [savingHeroBanner, setSavingHeroBanner] = useState(false);
+
+  // Vault ("MY APP DOCUMENTS / VAULT")
+  const [vaultDraft, setVaultDraft] = useState<AdminVaultConfig>(() =>
+    loadAdminVault()
+  );
+  const [vaultVisible, setVaultVisible] = useState<Record<string, boolean>>({});
+  const [vaultCopiedKey, setVaultCopiedKey] = useState<string | null>(null);
+  const [vaultTestStatus, setVaultTestStatus] = useState<
+    Record<string, { ok: boolean; message: string } | undefined>
+  >({});
+  const [vaultTestingKey, setVaultTestingKey] = useState<string | null>(null);
+  const [savingVault, setSavingVault] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -143,7 +270,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [importingChannel, setImportingChannel] = useState(false);
 
-  // Hybrid Add Movie (Option 1: Upload MP4 + Poster to Cloudinary OR Option 2: YouTube Link / TMDB ID)
+  // Hybrid Add Movie (Default Category = 'Hollywood Action')
   const [movieTitle, setMovieTitle] = useState('');
   const [movieSourceMode, setMovieSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [movieYtUrl, setMovieYtUrl] = useState('');
@@ -159,19 +286,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [moviePosterPreviewUrl, setMoviePosterPreviewUrl] = useState('');
   const [movieUploadError, setMovieUploadError] = useState<string | null>(null);
   const [movieCategory, setMovieCategory] =
-    useState<Exclude<CategoryKey, 'All'>>('Kenyan Movies');
+    useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [movieLegalSource, setMovieLegalSource] = useState<string>('auto');
   const [movieGenres, setMovieGenres] = useState<string[]>(['Action']);
   const [movieGenresCustomized, setMovieGenresCustomized] = useState(false);
   const [movieAgeRating, setMovieAgeRating] = useState<AgeRating>('13+');
   const [movieDescription, setMovieDescription] = useState('');
   const [movieTmdbPosterUrl, setMovieTmdbPosterUrl] = useState('');
+  const [movieTmdbBackdropUrl, setMovieTmdbBackdropUrl] = useState('');
   const [movieTmdbRating, setMovieTmdbRating] = useState<number | null>(null);
   const [movieTmdbYear, setMovieTmdbYear] = useState<number | null>(null);
+  const [movieRuntimeMinutes, setMovieRuntimeMinutes] = useState<string>('');
+  const [showManualMovieFields, setShowManualMovieFields] = useState(false);
   const [fetchingTmdb, setFetchingTmdb] = useState(false);
   const [addingMovie, setAddingMovie] = useState(false);
 
-  // Hybrid Create Series (Option 1: Upload Ep1 OR Option 2: YouTube Link / TMDB ID)
+  // Hybrid Create Series
   const [seriesTitle, setSeriesTitle] = useState('');
   const [seriesSourceMode, setSeriesSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [seriesYtUrl, setSeriesYtUrl] = useState('');
@@ -185,7 +315,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [seriesAgeRating, setSeriesAgeRating] = useState<AgeRating>('13+');
   const [addingSeries, setAddingSeries] = useState(false);
 
-  // Add Episode to Existing Series (Upload OR YouTube)
+  // Add Episode to Existing Series
   const [epSeriesId, setEpSeriesId] = useState('');
   const [epSeasonNum, setEpSeasonNum] = useState('1');
   const [epNumber, setEpNumber] = useState('1');
@@ -197,7 +327,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [epUploadName, setEpUploadName] = useState('');
   const [epDurationMins, setEpDurationMins] = useState('45');
 
-  // Add Official Trailer to FunZone (Option 1: Upload to "funzone" OR Option 2: YouTube / TMDB)
+  // Add Official Trailer to FunZone
   const [trailerTitle, setTrailerTitle] = useState('');
   const [trailerSourceMode, setTrailerSourceMode] = useState<'youtube' | 'upload'>('youtube');
   const [trailerYtUrl, setTrailerYtUrl] = useState('');
@@ -206,20 +336,51 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [trailerUploadProgress, setTrailerUploadProgress] = useState<number | null>(null);
   const [trailerUploadName, setTrailerUploadName] = useState('');
   const [trailerCategory, setTrailerCategory] =
-    useState<Exclude<CategoryKey, 'All'>>('Kenyan Movies');
+    useState<Exclude<CategoryKey, 'All'>>('Hollywood Action');
   const [trailerLegalSource, setTrailerLegalSource] = useState<string>('Kenya / Indie');
   const [trailerYear, setTrailerYear] = useState('2025');
   const [trailerDesc, setTrailerDesc] = useState('');
 
-  // Local Pre-Roll Video Ad state (15 sec MAX)
+  // Local Business Ads state (Pre-Roll up to 30s + Home Feed + Hero Banner)
   const [adBusiness, setAdBusiness] = useState('');
-  const [adLink, setAdLink] = useState('https://');
+  const [adPhone, setAdPhone] = useState('');
+  const [adLinkType, setAdLinkType] = useState<LocalAdLinkType>('whatsapp');
+  const [adLink, setAdLink] = useState('');
+  const [adTagline, setAdTagline] = useState('');
+  const [adPosition, setAdPosition] = useState<LocalAdPlacement>('both');
+  const [adMovieScope, setAdMovieScope] = useState<LocalAdMovieScope>('all');
+  const [adSelectedMovieIds, setAdSelectedMovieIds] = useState<string[]>([]);
+  const [adPreRollEnabled, setAdPreRollEnabled] = useState(true);
+  const [adFrequency, setAdFrequency] = useState<LocalAdFrequency>('every');
+  const [adDurationDays, setAdDurationDays] = useState('30');
+  const [adStartDate, setAdStartDate] = useState('');
+  const [adEndDate, setAdEndDate] = useState('');
   const [adVideoUrl, setAdVideoUrl] = useState('');
   const [adVideoLabel, setAdVideoLabel] = useState('');
   const [adVideoDuration, setAdVideoDuration] = useState<number | null>(null);
-  const [adUploadProgress, setAdUploadProgress] = useState<number | null>(null);
+  const [adVideoProgress, setAdVideoProgress] = useState<number | null>(null);
+  const [adImageUrl, setAdImageUrl] = useState('');
+  const [adImageLabel, setAdImageLabel] = useState('');
+  const [adImageProgress, setAdImageProgress] = useState<number | null>(null);
   const [adFormError, setAdFormError] = useState<string | null>(null);
   const [publishingAd, setPublishingAd] = useState(false);
+
+  const detectedMovieYt = useMemo(
+    () => stripYouTubeTrackingParams(movieYtUrl),
+    [movieYtUrl]
+  );
+  const detectedSeriesYt = useMemo(
+    () => stripYouTubeTrackingParams(seriesYtUrl),
+    [seriesYtUrl]
+  );
+  const detectedEpYt = useMemo(
+    () => stripYouTubeTrackingParams(epYtUrl),
+    [epYtUrl]
+  );
+  const detectedTrailerYt = useMemo(
+    () => stripYouTubeTrackingParams(trailerYtUrl),
+    [trailerYtUrl]
+  );
 
   const buildAuthHeaders = useCallback((json = false): HeadersInit => {
     const headers: Record<string, string> = {};
@@ -308,6 +469,36 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setLocalAds(data.localAds || []);
         setYtConfigured(Boolean(data.youtubeApiConfigured));
         setTmdbConfigured(Boolean(data.tmdbApiConfigured));
+
+        if (data.heroBanner) {
+          setHeroBanner(sanitizeHeroBannerConfig(data.heroBanner));
+        }
+        if (data.vault && typeof data.vault === 'object') {
+          const localVault = loadAdminVault();
+          const mergedVault: AdminVaultConfig = {
+            youtubeApiKey: data.vault.youtubeApiKey || localVault.youtubeApiKey || '',
+            tmdbApiKey: data.vault.tmdbApiKey || localVault.tmdbApiKey || '',
+            supabaseUrl: data.vault.supabaseUrl || localVault.supabaseUrl || '',
+            supabaseAnonKey:
+              data.vault.supabaseAnonKey || localVault.supabaseAnonKey || '',
+            cloudinaryCloudName:
+              data.vault.cloudinaryCloudName || localVault.cloudinaryCloudName || '',
+            cloudinaryApiKey:
+              data.vault.cloudinaryApiKey || localVault.cloudinaryApiKey || '',
+            cloudinaryApiSecret:
+              data.vault.cloudinaryApiSecret || localVault.cloudinaryApiSecret || '',
+            cloudinaryUploadPreset:
+              data.vault.cloudinaryUploadPreset ||
+              localVault.cloudinaryUploadPreset ||
+              '',
+            appUrl: data.vault.appUrl || localVault.appUrl || '',
+            adminPassword:
+              data.vault.adminPassword || localVault.adminPassword || '',
+          };
+          setVaultDraft(mergedVault);
+          saveAdminVault(mergedVault);
+        }
+
         if (data.series?.length > 0 && !epSeriesId) {
           setEpSeriesId(data.series[0].id);
         }
@@ -366,6 +557,332 @@ export const AdminView: React.FC<AdminViewProps> = ({
     void loadOverview();
   }, [loadOverview]);
 
+  // =========================================================================
+  // HERO BANNER - FRONT PAGE TOP (Full Control List & Reorder/Pin/Badge)
+  // =========================================================================
+  const heroCatalogIndex = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        itemType: 'movie' | 'series' | 'ad';
+        title: string;
+        subtitle: string;
+        thumbUrl: string;
+        defaultBadge: HeroSlideBadge;
+      }
+    >();
+
+    for (const m of movies) {
+      map.set(m.id, {
+        id: m.id,
+        itemType: 'movie',
+        title: m.title,
+        subtitle: `Movie · ${m.category} · ${m.year}`,
+        thumbUrl: resolvePosterUrl(m.posterUrl, m.category),
+        defaultBadge: 'TRENDING',
+      });
+    }
+    for (const s of series) {
+      map.set(s.id, {
+        id: s.id,
+        itemType: 'series',
+        title: s.title,
+        subtitle: `Series · ${s.category} · ${s.year}`,
+        thumbUrl: resolvePosterUrl(s.posterUrl, s.category),
+        defaultBadge: 'TRENDING',
+      });
+    }
+    for (const ad of localAds) {
+      map.set(ad.id, {
+        id: ad.id,
+        itemType: 'ad',
+        title: `${ad.businessName} (Ad)`,
+        subtitle: `Partner Ad · ${ad.tagline || ad.position}`,
+        thumbUrl: String(ad.imageUrl || '').trim(),
+        defaultBadge: 'SPONSORED',
+      });
+    }
+    return map;
+  }, [movies, series, localAds]);
+
+  const orderedHeroRows = useMemo(() => {
+    const cfgItems = heroBanner.items || [];
+    const seen = new Set<string>();
+    const list: Array<{
+      config: HeroBannerItemConfig;
+      meta: {
+        id: string;
+        itemType: 'movie' | 'series' | 'ad';
+        title: string;
+        subtitle: string;
+        thumbUrl: string;
+        defaultBadge: HeroSlideBadge;
+      };
+    }> = [];
+
+    for (const item of cfgItems) {
+      const meta = heroCatalogIndex.get(item.id);
+      if (!meta || seen.has(item.id)) continue;
+      seen.add(item.id);
+      list.push({
+        config: {
+          ...item,
+          itemType: meta.itemType,
+          badge: item.badge || meta.defaultBadge,
+        },
+        meta,
+      });
+    }
+
+    // Append any movies, series, or ads not yet listed in heroBanner.items
+    for (const meta of heroCatalogIndex.values()) {
+      if (seen.has(meta.id)) continue;
+      seen.add(meta.id);
+      const defaultEnabled =
+        cfgItems.length === 0
+          ? meta.itemType === 'movie'
+            ? Boolean(movies.find((m) => m.id === meta.id)?.frontPage)
+            : meta.itemType === 'series'
+              ? Boolean(series.find((s) => s.id === meta.id)?.frontPage)
+              : false
+          : false;
+      list.push({
+        config: {
+          id: meta.id,
+          itemType: meta.itemType,
+          badge: meta.defaultBadge,
+          enabled: defaultEnabled,
+        },
+        meta,
+      });
+    }
+
+    // Keep Slide 1 pinned item cleanly at top if pinned
+    if (heroBanner.pinnedId) {
+      const idx = list.findIndex((r) => r.meta.id === heroBanner.pinnedId);
+      if (idx > 0) {
+        const [pinned] = list.splice(idx, 1);
+        list.unshift(pinned);
+      }
+    }
+
+    return list;
+  }, [heroBanner, heroCatalogIndex, movies, series]);
+
+  const applyHeroBannerRows = (
+    nextConfigs: HeroBannerItemConfig[],
+    nextPinnedId = heroBanner.pinnedId || ''
+  ) => {
+    setHeroBanner((prev) =>
+      sanitizeHeroBannerConfig({
+        ...prev,
+        items: nextConfigs,
+        pinnedId: nextPinnedId,
+      })
+    );
+  };
+
+  const handleToggleHeroItem = (id: string) => {
+    const next = orderedHeroRows.map((row) =>
+      row.meta.id === id
+        ? { ...row.config, enabled: !row.config.enabled }
+        : row.config
+    );
+    const nextPinned =
+      heroBanner.pinnedId === id &&
+      next.find((i) => i.id === id)?.enabled === false
+        ? ''
+        : heroBanner.pinnedId || '';
+    applyHeroBannerRows(next, nextPinned);
+  };
+
+  const handleMoveHeroItem = (id: string, direction: -1 | 1) => {
+    const configs = orderedHeroRows.map((r) => r.config);
+    const idx = configs.findIndex((c) => c.id === id);
+    if (idx < 0) return;
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= configs.length) return;
+    const copy = [...configs];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, moved);
+    const nextPinned =
+      heroBanner.pinnedId && targetIdx === 0
+        ? id
+        : heroBanner.pinnedId === id && direction === 1
+          ? ''
+          : heroBanner.pinnedId || '';
+    applyHeroBannerRows(copy, nextPinned);
+  };
+
+  const handlePinHeroItem = (id: string) => {
+    const configs = orderedHeroRows.map((r) =>
+      r.meta.id === id ? { ...r.config, enabled: true } : r.config
+    );
+    const idx = configs.findIndex((c) => c.id === id);
+    if (idx > 0) {
+      const [pinned] = configs.splice(idx, 1);
+      configs.unshift(pinned);
+    }
+    applyHeroBannerRows(configs, id);
+  };
+
+  const handleRemoveFromHero = (id: string) => {
+    const configs = orderedHeroRows.map((r) =>
+      r.meta.id === id ? { ...r.config, enabled: false } : r.config
+    );
+    const nextPinned = heroBanner.pinnedId === id ? '' : heroBanner.pinnedId || '';
+    applyHeroBannerRows(configs, nextPinned);
+  };
+
+  const handleHeroBadgeChange = (id: string, badge: HeroSlideBadge) => {
+    const configs = orderedHeroRows.map((r) =>
+      r.meta.id === id ? { ...r.config, badge } : r.config
+    );
+    applyHeroBannerRows(configs);
+  };
+
+  const handleSaveHeroBanner = async (resetAuto = false) => {
+    setSavingHeroBanner(true);
+    try {
+      const payload = resetAuto
+        ? { resetAuto: true }
+        : {
+            heroBanner: sanitizeHeroBannerConfig({
+              ...heroBanner,
+              items: orderedHeroRows.map((r) => r.config),
+            }),
+          };
+
+      const resp = await fetch('/api/admin/front-page', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        flashError(data?.error || 'Could not save Hero Banner settings.');
+        return;
+      }
+      if (data?.heroBanner) {
+        setHeroBanner(sanitizeHeroBannerConfig(data.heroBanner));
+      }
+      flashSuccess(
+        resetAuto
+          ? 'Hero Banner reset to default latest releases.'
+          : 'HERO BANNER layout saved & live on Home!'
+      );
+      onCatalogMutated();
+    } catch {
+      flashError('Network error saving Hero Banner.');
+    } finally {
+      setSavingHeroBanner(false);
+    }
+  };
+
+  // =========================================================================
+  // VAULT ("MY APP DOCUMENTS / VAULT")
+  // =========================================================================
+  const persistVaultToServer = async (nextVault: AdminVaultConfig, feedbackMsg?: string) => {
+    setSavingVault(true);
+    saveAdminVault(nextVault);
+    if (nextVault.adminPassword.trim()) {
+      setStoredAdminPassword(nextVault.adminPassword.trim());
+    }
+    try {
+      const resp = await fetch('/api/admin/vault', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({ vault: nextVault }),
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data?.vault) {
+          setVaultDraft(data.vault);
+          saveAdminVault(data.vault);
+        }
+      }
+      setTmdbConfigured(Boolean(nextVault.tmdbApiKey));
+      setYtConfigured(Boolean(nextVault.youtubeApiKey));
+      if (feedbackMsg) flashSuccess(feedbackMsg);
+    } catch {
+      if (feedbackMsg) flashSuccess(`${feedbackMsg} (Saved locally)`);
+    } finally {
+      setSavingVault(false);
+    }
+  };
+
+  const handleSaveVaultField = (field: VaultFieldDescriptor) => {
+    const val = String(vaultDraft[field.key] ?? '').trim();
+    if (field.key === 'adminPassword' && val.length < 4) {
+      flashError('Admin Password must be at least 4 characters.');
+      return;
+    }
+    const nextVault = { ...vaultDraft, [field.key]: val };
+    setVaultDraft(nextVault);
+    void persistVaultToServer(nextVault, `${field.label} saved securely.`);
+  };
+
+  const handleDeleteVaultField = (field: VaultFieldDescriptor) => {
+    if (field.key === 'adminPassword') {
+      flashError('Use Change Password to update your Admin password.');
+      return;
+    }
+    const updated = deleteVaultKey(field.key);
+    setVaultDraft(updated);
+    setVaultTestStatus((prev) => ({ ...prev, [field.key]: undefined }));
+    void persistVaultToServer(updated, `${field.label} cleared from Vault.`);
+  };
+
+  const handleCopyVaultField = (field: VaultFieldDescriptor) => {
+    const val = String(vaultDraft[field.key] ?? '');
+    if (!val) return;
+    void navigator.clipboard.writeText(val).catch(() => {});
+    setVaultCopiedKey(field.key);
+    window.setTimeout(() => setVaultCopiedKey(null), 1800);
+  };
+
+  const handleTestVaultConnection = async (field: VaultFieldDescriptor) => {
+    if (!field.testService) return;
+    setVaultTestingKey(field.key);
+    try {
+      const body: Record<string, string> = {
+        service: field.testService,
+        value: String(vaultDraft[field.key] ?? '').trim(),
+      };
+      if (field.testService === 'supabase') {
+        body.value = String(vaultDraft.supabaseUrl || '').trim();
+        body.secondaryValue = String(vaultDraft.supabaseAnonKey || '').trim();
+      }
+      const resp = await fetch('/api/admin/vault/test', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => null);
+      setVaultTestStatus((prev) => ({
+        ...prev,
+        [field.key]: {
+          ok: Boolean(data?.ok),
+          message: String(data?.message || (data?.ok ? 'Connected' : 'Failed')),
+        },
+      }));
+    } catch {
+      setVaultTestStatus((prev) => ({
+        ...prev,
+        [field.key]: { ok: false, message: 'Network error testing connection' },
+      }));
+    } finally {
+      setVaultTestingKey(null);
+    }
+  };
+
+  // =========================================================================
+  // CATALOG MANAGEMENT HANDLERS
+  // =========================================================================
   const handleImportChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!channelInput.trim()) return;
@@ -402,7 +919,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleMovieToggle = async (
     movie: MovieItem,
-    patch: Partial<Pick<MovieItem, 'approved' | 'frontPage' | 'isClassic'>>
+    patch: Partial<Pick<MovieItem, 'approved' | 'frontPage'>>
   ) => {
     const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
       method: 'PATCH',
@@ -414,13 +931,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     if (resp.ok) {
       setMovies((prev) => prev.map((m) => (m.id === movie.id ? data.movie : m)));
       if (data.stats) setStats(data.stats);
-      if (typeof patch.isClassic === 'boolean') {
-        flashSuccess(
-          patch.isClassic
-            ? `Moved "${movie.title}" to Classic.`
-            : `Restored "${movie.title}" to Home.`
-        );
-      }
       onCatalogMutated();
     } else {
       flashError(data.error || 'Update failed.');
@@ -447,7 +957,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         return;
       }
     } catch {
-      // Fall back to direct Supabase delete if backend endpoint is unavailable
+      // Fall back to direct Supabase delete
     }
 
     const sbDel = await deleteMovieFromSupabase(movie);
@@ -547,6 +1057,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       return;
     }
 
+    const vaultKey = (vaultDraft.tmdbApiKey || loadAdminVault().tmdbApiKey || '').trim();
     setFetchingTmdb(true);
     setMovieUploadError(null);
     try {
@@ -554,27 +1065,42 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (cleanId) params.set('tmdbId', cleanId);
       if (cleanTitle) params.set('title', cleanTitle);
 
-      const resp = await fetch(`/api/tmdb/lookup?${params.toString()}`, {
+      const headers: HeadersInit = {};
+      if (vaultKey) {
+        headers['x-tmdb-key'] = vaultKey;
+      }
+
+      let resp = await fetch(`/api/tmdb?${params.toString()}`, {
         credentials: 'include',
+        headers,
       });
+      if (resp.status === 404) {
+        resp = await fetch(`/api/tmdb/lookup?${params.toString()}`, {
+          credentials: 'include',
+          headers,
+        });
+      }
+
       const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data) {
-        if (!opts?.silent) {
-          flashError(data?.error || 'Could not reach TMDB lookup.');
-        }
+      if (!data) {
+        if (!opts?.silent) flashError('Could not reach TMDB lookup.');
         return;
       }
       if (!data.configured) {
         if (!opts?.silent) {
-          flashError(
-            data.error || 'TMDB_API_KEY is missing in server Environment Variables.'
-          );
+          flashError(data.error || TMDB_MISSING_KEY_MESSAGE);
         }
         return;
       }
-      if (!data.found) {
+      if (resp.status === 401 || /invalid api key/i.test(String(data.error || ''))) {
         if (!opts?.silent) {
-          flashError(`No TMDB match found for "${cleanId || cleanTitle}".`);
+          flashError(TMDB_INVALID_KEY_MESSAGE);
+        }
+        return;
+      }
+      if (!resp.ok || !data.found) {
+        if (!opts?.silent) {
+          flashError(data.error || `No TMDB match found for "${cleanId || cleanTitle}".`);
         }
         return;
       }
@@ -588,19 +1114,36 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (data.overview) {
         setMovieDescription(data.overview);
       }
-      setMovieTmdbPosterUrl(resolvePosterUrl(data.posterUrl, movieCategory));
+
+      const mappedCategory: Exclude<CategoryKey, 'All'> =
+        data.suggestedCategory ||
+        mapTmdbGenresToCategory(
+          Array.isArray(data.genres) ? data.genres : [],
+          []
+        );
+      setMovieCategory(mappedCategory);
+
+      if (data.posterUrl) {
+        setMovieTmdbPosterUrl(data.posterUrl);
+      }
+      if (data.backdropUrl) {
+        setMovieTmdbBackdropUrl(data.backdropUrl);
+      }
       setMovieTmdbRating(
         typeof data.rating === 'number' && data.rating > 0 ? data.rating : null
       );
       setMovieTmdbYear(
         typeof data.year === 'number' && data.year > 1900 ? data.year : null
       );
+      if (typeof data.runtimeMinutes === 'number' && data.runtimeMinutes > 0) {
+        setMovieRuntimeMinutes(String(data.runtimeMinutes));
+      }
       if (Array.isArray(data.genres) && data.genres.length > 0 && !movieGenresCustomized) {
         setMovieGenres(data.genres);
       }
       if (!opts?.silent) {
         flashSuccess(
-          `Loaded TMDB metadata for "${data.title || cleanTitle}"${data.posterUrl ? ' + poster' : ' (using fallback poster)'}.`
+          `Loaded TMDB metadata for "${data.title || cleanTitle}" (${mappedCategory}).`
         );
       }
     } catch {
@@ -618,8 +1161,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMovieTmdbId('');
     setMovieDescription('');
     setMovieTmdbPosterUrl('');
+    setMovieTmdbBackdropUrl('');
     setMovieTmdbRating(null);
     setMovieTmdbYear(null);
+    setMovieRuntimeMinutes('');
+    setShowManualMovieFields(false);
+    setMovieCategory('Hollywood Action');
     setMovieGenres(['Action']);
     setMovieGenresCustomized(false);
     setMovieVideoFile(null);
@@ -640,6 +1187,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const handleCreateMovie = async (e: React.FormEvent) => {
     e.preventDefault();
     setMovieUploadError(null);
+    const parsedRuntimeMins = Number(movieRuntimeMinutes);
+    const computedDurationSeconds =
+      Number.isFinite(parsedRuntimeMins) && parsedRuntimeMins > 0
+        ? Math.round(parsedRuntimeMins * 60)
+        : undefined;
 
     if (movieSourceMode === 'upload') {
       if (!movieTitle.trim()) {
@@ -672,6 +1224,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           setMoviePosterProgress(1);
           finalPosterUrl = await uploadToCloudinary(moviePosterFile, {
             resourceType: 'image',
+            optimizeWidth: 500,
             onProgress: (pct) => setMoviePosterProgress(pct),
           });
           setMoviePosterUploadedUrl(finalPosterUrl);
@@ -695,9 +1248,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
               video_url: finalVideoUrl,
               posterUrl: finalPosterUrl || movieTmdbPosterUrl || undefined,
               poster_url: finalPosterUrl || movieTmdbPosterUrl || undefined,
+              backdropUrl: movieTmdbBackdropUrl || undefined,
               description: movieDescription.trim() || undefined,
               rating: movieTmdbRating || undefined,
               year: movieTmdbYear || undefined,
+              durationSeconds: computedDurationSeconds,
               tmdbId: movieTmdbId.trim() || undefined,
               category: movieCategory,
               legalSource:
@@ -719,7 +1274,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           if (data) {
             backendHandled = true;
             if (!resp.ok) {
-              const msg = data.error || 'Could not save uploaded movie to Supabase.';
+              const msg = data.error || 'Could not save uploaded movie.';
               setErrorMessage(null);
               setMovieUploadError(msg);
               return;
@@ -735,8 +1290,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
             resetMovieFormFields();
             flashSuccess(
               data.createdTrailer
-                ? `Uploaded "${data.movie.title}" to Supabase & auto-created FunZone trailer.`
-                : `Uploaded "${data.movie.title}" to Cloudinary & saved to Supabase.`
+                ? `Uploaded "${data.movie.title}" & auto-created FunZone trailer.`
+                : `Uploaded "${data.movie.title}" to Cloudinary.`
             );
             onCatalogMutated();
             return;
@@ -771,7 +1326,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         const msg =
           err instanceof Error
             ? err.message
-            : 'Cloudinary upload failed. Please try again.';
+            : 'Upload Failed - Try Again';
         if (!movieUploadedUrl) setMovieUploadProgress(null);
         if (!moviePosterUploadedUrl) setMoviePosterProgress(null);
         setErrorMessage(null);
@@ -783,7 +1338,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
 
     const cleanTitle = movieTitle.trim();
-    const cleanYt = movieYtUrl.trim();
+    const cleanYt = detectedMovieYt.cleanUrl || movieYtUrl.trim();
     const cleanTmdb = movieTmdbId.trim();
 
     if (!cleanTitle && !cleanTmdb) {
@@ -814,8 +1369,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
             tmdbId: cleanTmdb,
             description: movieDescription.trim() || undefined,
             posterUrl: movieTmdbPosterUrl || undefined,
+            backdropUrl: movieTmdbBackdropUrl || undefined,
             rating: movieTmdbRating || undefined,
             year: movieTmdbYear || undefined,
+            durationSeconds: computedDurationSeconds,
             category: movieCategory,
             legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
             genres: movieGenres,
@@ -835,7 +1392,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         if (data) {
           backendHandled = true;
           if (!resp.ok) {
-            const msg = data.error || 'Could not save movie to Supabase.';
+            const msg = data.error || 'Could not save movie.';
             setErrorMessage(null);
             setMovieUploadError(msg);
             return;
@@ -851,14 +1408,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
           resetMovieFormFields();
           flashSuccess(
             data.createdTrailer
-              ? `Published "${data.movie.title}" to Supabase & created FunZone trailer!`
-              : `Published "${data.movie.title}" to Supabase!`
+              ? `Published "${data.movie.title}" & created FunZone trailer!`
+              : `Published "${data.movie.title}"!`
           );
           onCatalogMutated();
           return;
         }
       } catch {
-        // Fall through to direct browser Supabase insert
+        // Fall through to direct Supabase insert
       }
 
       if (!backendHandled) {
@@ -881,14 +1438,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
         }
         setMovies((prev) => [sbRes.movie!, ...prev]);
         resetMovieFormFields();
-        flashSuccess(`Published "${sbRes.movie.title}" to Supabase!`);
+        flashSuccess(`Published "${sbRes.movie.title}"!`);
         onCatalogMutated();
       }
     } catch (err) {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Could not connect to Supabase to save movie.';
+          : 'Could not save movie.';
       setErrorMessage(null);
       setMovieUploadError(msg);
     } finally {
@@ -900,6 +1457,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     e.preventDefault();
     setAddingSeries(true);
     try {
+      const cleanYt = detectedSeriesYt.cleanUrl || seriesYtUrl;
       const resp = await fetch('/api/admin/series', {
         method: 'POST',
         credentials: 'include',
@@ -908,7 +1466,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           title: seriesTitle,
           videoType: seriesSourceMode === 'upload' && seriesUploadedUrl ? 'upload' : 'youtube',
           videoUrl: seriesSourceMode === 'upload' ? seriesUploadedUrl : undefined,
-          youtubeUrl: seriesYtUrl,
+          youtubeUrl: cleanYt,
           tmdbId: seriesTmdbId,
           category: seriesCategory,
           genres: seriesGenres,
@@ -940,33 +1498,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleSeriesToggle = async (
-    ser: SeriesItem,
-    patch: Partial<Pick<SeriesItem, 'approved' | 'frontPage' | 'isClassic'>>
-  ) => {
-    const resp = await fetch(`/api/admin/series/${encodeURIComponent(ser.id)}`, {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: buildAuthHeaders(true),
-      body: JSON.stringify(patch),
-    });
-    const data = await resp.json().catch(() => null);
-    if (resp.ok && data?.series) {
-      setSeries((prev) => prev.map((s) => (s.id === ser.id ? data.series : s)));
-      if (data.stats) setStats(data.stats);
-      if (typeof patch.isClassic === 'boolean') {
-        flashSuccess(
-          patch.isClassic
-            ? `Moved "${ser.title}" to Classic.`
-            : `Restored "${ser.title}" to Home.`
-        );
-      }
-      onCatalogMutated();
-    } else {
-      flashError(data?.error || 'Could not update series.');
-    }
-  };
-
   const handleDeleteSeries = async (ser: SeriesItem) => {
     const resp = await fetch(`/api/admin/series/${encodeURIComponent(ser.id)}`, {
       method: 'DELETE',
@@ -985,6 +1516,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const handleAddEpisode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!epSeriesId) return;
+    const cleanYt = detectedEpYt.cleanUrl || epYtUrl;
     const resp = await fetch(
       `/api/admin/series/${encodeURIComponent(epSeriesId)}/episodes`,
       {
@@ -997,7 +1529,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           title: epTitle,
           videoType: epSourceMode === 'upload' && epUploadedUrl ? 'upload' : 'youtube',
           videoUrl: epSourceMode === 'upload' ? epUploadedUrl : undefined,
-          youtubeUrl: epYtUrl,
+          youtubeUrl: cleanYt,
           durationMinutes: Number(epDurationMins),
         }),
       }
@@ -1019,6 +1551,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleCreateTrailer = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanYt = detectedTrailerYt.cleanUrl || trailerYtUrl;
     const resp = await fetch('/api/admin/trailers', {
       method: 'POST',
       credentials: 'include',
@@ -1028,7 +1561,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         videoType:
           trailerSourceMode === 'upload' && trailerUploadedUrl ? 'upload' : 'youtube',
         videoUrl: trailerSourceMode === 'upload' ? trailerUploadedUrl : undefined,
-        youtubeUrl: trailerYtUrl,
+        youtubeUrl: cleanYt,
         tmdbId: trailerTmdbId,
         category: trailerCategory,
         legalSource: trailerLegalSource,
@@ -1194,11 +1727,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  // =========================================================================
+  // LOCAL BUSINESS ADS (Video <=30s / <=5MB OR Poster <=500KB + Positioning)
+  // =========================================================================
   const uploadLocalAdVideoFile = useCallback(
     async (file: File, onProgress: (pct: number) => void): Promise<string> => {
       try {
         return await uploadToCloudinary(file, {
           resourceType: 'video',
+          optimizeWidth: 720,
           onProgress,
         });
       } catch {
@@ -1230,7 +1767,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               reject(new Error('Invalid server response uploading ad video.'));
             }
           };
-          xhr.onerror = () => reject(new Error('Network error uploading ad video.'));
+          xhr.onerror = () => reject(new Error('Upload Failed - Try Again'));
           xhr.send(file);
         });
       }
@@ -1259,10 +1796,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
     });
   };
 
-  const handleLocalAdFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLocalAdVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setAdFormError(null);
+    if (file.size > MAX_AD_VIDEO_BYTES) {
+      const msg = 'Ad video must be 5MB or smaller.';
+      setAdFormError(msg);
+      flashError(msg);
+      e.target.value = '';
+      return;
+    }
+
     setAdVideoUrl('');
     setAdVideoDuration(null);
     setAdVideoLabel(file.name);
@@ -1271,39 +1816,83 @@ export const AdminView: React.FC<AdminViewProps> = ({
       const rawDuration = await readVideoDurationSeconds(file);
       const check = validateLocalAdDuration(rawDuration);
       if (!check.valid) {
-        const msg = check.error || 'Video must be 15 sec or less';
+        const msg = check.error || 'Video must be 30 sec or less';
         setAdFormError(msg);
         setAdVideoLabel('');
-        setAdUploadProgress(null);
+        setAdVideoProgress(null);
         flashError(msg);
         e.target.value = '';
         return;
       }
 
       setAdVideoDuration(check.durationSeconds);
-      setAdUploadProgress(1);
-      const uploadedUrl = await uploadLocalAdVideoFile(file, setAdUploadProgress);
+      setAdVideoProgress(1);
+      const uploadedUrl = await uploadLocalAdVideoFile(file, setAdVideoProgress);
       setAdVideoUrl(uploadedUrl);
       flashSuccess(`Ad video "${file.name}" (${check.durationSeconds}s) ready!`);
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Could not upload local ad video.';
+        err instanceof Error ? err.message : 'Upload Failed - Try Again';
       setAdFormError(msg);
-      setAdUploadProgress(null);
+      setAdVideoProgress(null);
       flashError(msg);
     }
   };
+
+  const handleLocalAdImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAdFormError(null);
+    if (file.size > MAX_AD_IMAGE_BYTES) {
+      const msg = 'Ad poster image must be 500KB or smaller.';
+      setAdFormError(msg);
+      flashError(msg);
+      e.target.value = '';
+      return;
+    }
+
+    setAdImageLabel(file.name);
+    setAdImageProgress(1);
+    try {
+      const uploadedUrl = await uploadToCloudinary(file, {
+        resourceType: 'image',
+        optimizeWidth: 800,
+        onProgress: setAdImageProgress,
+      });
+      setAdImageUrl(uploadedUrl);
+      flashSuccess(`Ad poster "${file.name}" uploaded!`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Upload Failed - Try Again';
+      setAdFormError(msg);
+      setAdImageProgress(null);
+      flashError(msg);
+    }
+  };
+
+  const isAdMediaUploading =
+    (adVideoProgress !== null && adVideoProgress < 100) ||
+    (adImageProgress !== null && adImageProgress < 100);
 
   const handleCreateLocalAd = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdFormError(null);
 
-    const durCheck = validateLocalAdDuration(adVideoDuration);
-    if (!adVideoUrl || !durCheck.valid) {
-      const msg =
-        adVideoDuration && adVideoDuration > MAX_LOCAL_AD_DURATION_SECONDS
-          ? 'Video must be 15 sec or less'
-          : durCheck.error || 'Please upload a valid ad video (15 sec or less).';
+    if (isAdMediaUploading) {
+      setAdFormError('Wait for media upload to reach 100% before saving.');
+      return;
+    }
+
+    const cleanVideo = adVideoUrl.trim();
+    const cleanImage = adImageUrl.trim();
+    if (!cleanVideo && !cleanImage) {
+      const msg = 'Upload or paste a Video Ad (30s max) or a Poster Image.';
+      setAdFormError(msg);
+      flashError(msg);
+      return;
+    }
+
+    if (cleanVideo && adVideoDuration && adVideoDuration > MAX_LOCAL_AD_DURATION_SECONDS) {
+      const msg = 'Video must be 30 sec or less';
       setAdFormError(msg);
       flashError(msg);
       return;
@@ -1317,9 +1906,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
         headers: buildAuthHeaders(true),
         body: JSON.stringify({
           businessName: adBusiness.trim(),
-          linkUrl: adLink.trim(),
-          videoUrl: adVideoUrl,
-          durationSeconds: durCheck.durationSeconds,
+          businessPhone: adPhone.trim() || undefined,
+          linkType: adLinkType,
+          linkUrl: adLink.trim() || undefined,
+          tagline: adTagline.trim() || undefined,
+          videoUrl: cleanVideo || undefined,
+          imageUrl: cleanImage || undefined,
+          durationSeconds: adVideoDuration || 15,
+          position: adPosition,
+          movieScope: adMovieScope,
+          selectedMovieIds: adMovieScope === 'selected' ? adSelectedMovieIds : [],
+          preRollEnabled: adPreRollEnabled,
+          frequency: adFrequency,
+          durationDays: Number(adDurationDays) || undefined,
+          startDate: adStartDate || undefined,
+          endDate: adEndDate || undefined,
+          showOnFrontPage: adPosition !== 'preroll',
         }),
       });
       const data = await resp.json();
@@ -1331,12 +1933,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
       }
       setLocalAds(data.localAds);
       setAdBusiness('');
-      setAdLink('https://');
+      setAdPhone('');
+      setAdLink('');
+      setAdTagline('');
       setAdVideoUrl('');
       setAdVideoLabel('');
       setAdVideoDuration(null);
-      setAdUploadProgress(null);
-      flashSuccess('Local video ad published.');
+      setAdVideoProgress(null);
+      setAdImageUrl('');
+      setAdImageLabel('');
+      setAdImageProgress(null);
+      setAdSelectedMovieIds([]);
+      setAdStartDate('');
+      setAdEndDate('');
+      flashSuccess('Local Business Ad published.');
       onCatalogMutated();
     } finally {
       setPublishingAd(false);
@@ -1399,31 +2009,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleRefreshClassicCatalog = async () => {
-    setRefreshingClassic(true);
-    setErrorMessage(null);
-    try {
-      const resp = await fetch('/api/admin/classic/refresh', {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(true),
-      });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data?.ok) {
-        flashError(data?.error || 'Could not refresh Classic catalog.');
-        return;
-      }
-      const summary = `${Number(data.colorCount || 0).toLocaleString()} Color · ${Number(data.bwCount || 0).toLocaleString()} Black & White · ${Number(data.seriesCount || 0).toLocaleString()} Series`;
-      setClassicSyncSummary(summary);
-      flashSuccess(`Refreshed Classic (${summary})`);
-      onCatalogMutated();
-    } catch {
-      flashError('Network error refreshing Classic catalog.');
-    } finally {
-      setRefreshingClassic(false);
-    }
-  };
-
   const openInboxCount =
     requests.filter((r) => r.status === 'pending').length +
     feedback.filter((f) => f.status === 'open').length;
@@ -1431,16 +2016,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const unreadMessagesCount = messages.filter((m) => !m.read).length;
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] pb-28 md:pb-24">
-      <div className="w-full max-w-5xl mx-auto px-4 pt-4 space-y-5">
+    <div className="min-h-screen bg-[#0A0A0A] pb-36 md:pb-24">
+      <div className="w-full px-4 pt-4 space-y-5">
         {/* Top Header */}
         <header className="rounded-2xl bg-[#141414] border border-white/10 px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onExitAdmin}
-              aria-label="Exit Admin Panel"
-              className="min-h-[40px] min-w-[40px] -ml-1 rounded-xl hover:bg-white/10 flex items-center justify-center text-neutral-300 shrink-0"
+              aria-label="Back to StreamWilly Home"
+              className="min-h-[42px] min-w-[42px] -ml-1 rounded-xl hover:bg-white/10 flex items-center justify-center text-neutral-300 shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -1455,70 +2040,100 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="inline-flex px-2.5 py-1 rounded-lg border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
+            <span className="hidden sm:inline-flex px-2.5 py-1 rounded-lg border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
               <ShieldAlert className="w-3 h-3" />
               <span>ADMIN ONLY</span>
             </span>
+            <button
+              type="button"
+              onClick={onLogout}
+              data-testid="admin-logout-btn"
+              className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-[#E50914] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Logout</span>
+            </button>
           </div>
         </header>
 
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs sm:text-sm font-medium text-neutral-300 truncate">
-            Admin Dashboard <span className="text-[#ff6b72]">· V2 Analytics, Catalog &amp; Moderation</span>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="text-xs sm:text-sm font-medium text-neutral-300">
+            Admin Dashboard{' '}
+            <span className="text-[#ff6b72]">
+              · Analytics, Hero Banner, Catalog, Ads &amp; Vault
+            </span>
           </p>
         </div>
 
         {statusMessage && (
-          <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-4 py-2.5 text-xs font-medium text-emerald-300">
+          <div
+            role="status"
+            data-testid="admin-status-banner"
+            className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-sm font-medium text-emerald-300"
+          >
             {statusMessage}
           </div>
         )}
         {errorMessage && (
-          <div className="rounded-xl bg-red-500/15 border border-red-500/30 px-4 py-2.5 text-xs font-medium text-red-300">
+          <div
+            role="alert"
+            data-testid="admin-error-banner"
+            className="rounded-xl bg-red-500/15 border border-red-500/30 px-4 py-3 text-sm font-medium text-red-300"
+          >
             {errorMessage}
           </div>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 1: DASHBOARD                                                 */}
+        {/* ================================================================ */}
         {activeTab === 'dashboard' && (
           <div className="space-y-5">
-            {/* Classic Sync Control */}
-            <section
-              data-testid="admin-classic-sync-card"
-              className="rounded-2xl bg-[#141414] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
+            {/* Hero Banner Quick Launcher */}
+            <section className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Film className="w-4 h-4 text-[#E50914]" />
-                  <h2 className="font-display text-sm sm:text-base font-bold text-white">
-                    Classic · Cinema Collection
+                  <SlidersHorizontal className="w-4 h-4 text-[#E50914]" />
+                  <h2 className="font-display text-base font-bold text-white">
+                    HERO BANNER - FRONT PAGE TOP
                   </h2>
                 </div>
                 <p className="text-xs text-neutral-400">
-                  {classicSyncSummary
-                    ? `Synced: ${classicSyncSummary}`
-                    : 'Classic includes 1,000+ Color Movies, 100+ Black & White Legends, and Classic Series.'}
+                  Control exact slides, order, Slide 1 Pin, Badges &amp; Partner Ads shown in the big top Hero Banner.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={refreshingClassic}
-                onClick={() => void handleRefreshClassicCatalog()}
-                data-testid="admin-refresh-classic-btn"
-                className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 transition-colors"
-              >
-                <RefreshCw
-                  className={`w-4 h-4 ${refreshingClassic ? 'animate-spin' : ''}`}
-                />
-                <span>{refreshingClassic ? 'Refreshing Classic...' : 'Refresh Classic'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('live')}
+                  data-testid="admin-goto-live-btn"
+                  className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                >
+                  <Activity className="w-4 h-4" />
+                  <span>Live Visitors</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hero')}
+                  data-testid="admin-goto-hero-btn"
+                  className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold"
+                >
+                  Manage Hero Slides →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('vault')}
+                  data-testid="admin-goto-vault-btn"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#E50914]" />
+                  <span>Vault</span>
+                </button>
+              </div>
             </section>
 
-            {/* TOP 4 ANALYTICS CARDS (Above Add YouTube Channel ID & Manage Movies) */}
-            <section
-              data-testid="admin-top-analytics"
-              className="space-y-3.5"
-            >
-              {/* Cards 1 & 3: Total Users + Total Views */}
+            {/* TOP 4 ANALYTICS CARDS */}
+            <section data-testid="admin-top-analytics" className="space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div
                   data-testid="analytics-total-users-card"
@@ -1565,9 +2180,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
               </div>
 
-              {/* Cards 2 & 4: New Guests This Week (10 newest) & Most Watched This Week (Top 5 + Period Tabs) */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                {/* Card 2: New Guests This Week */}
+                {/* New Guests This Week */}
                 <div
                   data-testid="analytics-new-guests-card"
                   className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
@@ -1617,7 +2231,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   )}
                 </div>
 
-                {/* Card 4: Most Watched This Week (Top 5 + Filter Tabs) */}
+                {/* Most Watched This Week */}
                 <div
                   data-testid="analytics-most-watched-card"
                   className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
@@ -1719,7 +2333,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
               </div>
 
-              {/* Optional Supabase SQL setup helper shown only if profiles/views tables are missing */}
               {(analytics?.supabaseTablesMissing?.profiles ||
                 analytics?.supabaseTablesMissing?.views) && (
                 <div className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-3.5 space-y-2.5">
@@ -1813,12 +2426,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
             )}
 
-            {/* Admin V2 Live Overview Metrics + 7-Day Downloads Chart */}
             {dashboardV2 && (
-              <div
-                data-testid="admin-v2-dashboard"
-                className="space-y-4"
-              >
+              <div data-testid="admin-v2-dashboard" className="space-y-4">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
                     <div className="flex items-center justify-between text-neutral-400 text-xs">
@@ -1865,7 +2474,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </button>
                 </div>
 
-                {/* Downloads Last 7 Days CSS Bar Chart */}
+                {/* Downloads Last 7 Days */}
                 <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
@@ -1999,7 +2608,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </h2>
                 </div>
                 <span className="text-[11px] text-neutral-400">
-                  {ytConfigured ? 'YouTube API Active' : 'Set YOUTUBE_API_KEY in Secrets'}
+                  {ytConfigured ? 'YouTube API Active' : 'Configure key in Vault'}
                 </span>
               </div>
 
@@ -2064,98 +2673,294 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
 
               <div className="space-y-2.5">
-                {movies.slice(0, 6).map((movie) => {
-                  const inClassic = isClassicItem(movie);
+                {movies.slice(0, 6).map((movie) => (
+                  <div
+                    key={movie.id}
+                    className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+                  >
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <img
+                        src={resolvePosterUrl(movie.posterUrl, movie.category)}
+                        alt={movie.title}
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-14 rounded-xl object-cover shrink-0 bg-neutral-900"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-display text-sm font-bold text-white truncate">
+                            {movie.title}
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                              movie.approved
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-amber-500/20 text-amber-300'
+                            }`}
+                          >
+                            {movie.approved ? 'Approved' : 'Pending'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-neutral-400 mt-0.5 truncate">
+                          {movie.category} · {movie.durationLabel} · Cast:{' '}
+                          {movie.cast?.length || 0}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center flex-wrap justify-between sm:justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleMovieToggle(movie, { approved: !movie.approved })
+                        }
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                          movie.approved
+                            ? 'bg-neutral-700 text-neutral-200'
+                            : 'bg-emerald-600 text-white'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{movie.approved ? 'Approved' : 'Approve'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMovie(movie)}
+                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* TAB 2: HERO BANNER - FRONT PAGE TOP                              */}
+        {/* ================================================================ */}
+        {activeTab === 'hero' && (
+          <div className="space-y-5" data-testid="admin-hero-banner-tab">
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-extrabold text-white">
+                    HERO BANNER - FRONT PAGE TOP
+                  </h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Controls ONLY the big top Hero Banner carousel on Home. Turning OFF hides from Hero Banner only — movies stay in Category &amp; Search.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingHeroBanner}
+                    onClick={() => void handleSaveHeroBanner(true)}
+                    className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-neutral-200"
+                  >
+                    Reset Default
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingHeroBanner}
+                    onClick={() => void handleSaveHeroBanner(false)}
+                    data-testid="hero-banner-save-btn"
+                    className="min-h-[40px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-xs sm:text-sm font-bold"
+                  >
+                    {savingHeroBanner ? 'Saving...' : 'Save Hero Banner'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Global Hero Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-[#0A0A0A] border border-white/10 p-3.5">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-neutral-300">
+                    Maximum Slides Shown (1–5)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() =>
+                          setHeroBanner((prev) => ({ ...prev, maxSlides: num }))
+                        }
+                        data-testid={`hero-max-slides-${num}`}
+                        className={`flex-1 min-h-[40px] rounded-lg text-sm font-extrabold border ${
+                          heroBanner.maxSlides === num
+                            ? 'bg-[#E50914] border-[#E50914] text-white'
+                            : 'bg-[#141414] border-white/15 text-neutral-300'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-neutral-300">
+                    Auto-Slide Interval
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {([5, 7, 10] as const).map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() =>
+                          setHeroBanner((prev) => ({
+                            ...prev,
+                            intervalSeconds: sec,
+                          }))
+                        }
+                        data-testid={`hero-interval-${sec}`}
+                        className={`flex-1 min-h-[40px] rounded-lg text-xs sm:text-sm font-extrabold border ${
+                          heroBanner.intervalSeconds === sec
+                            ? 'bg-[#E50914] border-[#E50914] text-white'
+                            : 'bg-[#141414] border-white/15 text-neutral-300'
+                        }`}
+                      >
+                        {sec} sec
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Ordered Hero Items List (All Movies + All Series + All Ads) */}
+              <div className="space-y-2.5">
+                {orderedHeroRows.map(({ config, meta }, idx) => {
+                  const isPinned = heroBanner.pinnedId === meta.id && config.enabled;
                   return (
                     <div
-                      key={movie.id}
-                      className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+                      key={meta.id}
+                      data-testid={`hero-control-row-${meta.id}`}
+                      className={`rounded-2xl border p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                        config.enabled
+                          ? 'bg-[#0A0A0A] border-[#E50914]/45'
+                          : 'bg-[#101012] border-white/10 opacity-85'
+                      }`}
                     >
-                      <div className="flex items-center gap-3 flex-1 min-w-0">
-                        <img
-                          src={movie.posterUrl}
-                          alt={movie.title}
-                          referrerPolicy="no-referrer"
-                          className="w-20 h-14 rounded-xl object-cover shrink-0 bg-neutral-900"
-                        />
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <span className="w-7 text-center font-display text-sm font-extrabold text-neutral-400 tabular-nums shrink-0">
+                          #{idx + 1}
+                        </span>
+                        {meta.thumbUrl ? (
+                          <img
+                            src={meta.thumbUrl}
+                            alt={meta.title}
+                            referrerPolicy="no-referrer"
+                            className="w-12 h-16 rounded-lg object-cover bg-neutral-900 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-16 rounded-lg bg-[#E50914]/20 border border-[#E50914]/40 flex items-center justify-center text-xs font-bold text-[#ff6b72] shrink-0">
+                            AD
+                          </div>
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="font-display text-sm font-bold text-white truncate">
-                              {movie.title}
-                            </h3>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                                movie.approved
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-amber-500/20 text-amber-300'
-                              }`}
-                            >
-                              {movie.approved ? 'Approved' : 'Pending'}
-                            </span>
-                            {inClassic && (
-                              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#E50914]/20 text-[#ff6b72]">
-                                In Classic
+                            <p className="font-display text-sm sm:text-base font-bold text-white truncate">
+                              {meta.title}
+                            </p>
+                            {isPinned && (
+                              <span className="px-2 py-0.5 rounded bg-[#E50914] text-white text-[10px] font-extrabold uppercase">
+                                PINNED SLIDE 1
                               </span>
                             )}
                           </div>
-                          <p className="text-[11px] text-neutral-400 mt-0.5 truncate">
-                            {movie.category} · {movie.durationLabel} · Cast:{' '}
-                            {movie.cast?.length || 0}
+                          <p className="text-xs text-neutral-400 truncate mt-0.5">
+                            {meta.subtitle}
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex items-center flex-wrap justify-between sm:justify-end gap-2">
-                        <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
-                          <span>Front Page</span>
-                          <input
-                            type="checkbox"
-                            checked={movie.frontPage}
-                            onChange={() =>
-                              handleMovieToggle(movie, { frontPage: !movie.frontPage })
-                            }
-                            className="accent-[#E50914] w-4 h-4"
-                          />
-                        </label>
-
+                      <div className="flex items-center flex-wrap gap-2">
+                        {/* Toggle ON / OFF */}
                         <button
                           type="button"
-                          onClick={() =>
-                            handleMovieToggle(movie, { isClassic: !inClassic })
-                          }
-                          data-testid={`admin-movie-classic-toggle-${movie.id}`}
-                          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border ${
-                            inClassic
-                              ? 'border-white/20 bg-white/10 text-white'
-                              : 'border-[#E50914]/40 bg-[#E50914]/15 text-[#ff6b72]'
+                          onClick={() => handleToggleHeroItem(meta.id)}
+                          data-testid={`hero-toggle-${meta.id}`}
+                          className={`min-h-[38px] px-3 rounded-lg text-xs font-extrabold border transition-colors ${
+                            config.enabled
+                              ? 'bg-emerald-600 border-emerald-500 text-white'
+                              : 'bg-neutral-800 border-white/15 text-neutral-300'
                           }`}
                         >
-                          <span>{inClassic ? 'Restore from Classic' : 'Move to Classic'}</span>
+                          {config.enabled ? 'Hero ON' : 'Hero OFF'}
                         </button>
 
+                        {/* Badge Selector */}
+                        <select
+                          aria-label={`Badge for ${meta.title}`}
+                          value={config.badge || meta.defaultBadge}
+                          onChange={(e) =>
+                            handleHeroBadgeChange(
+                              meta.id,
+                              e.target.value as HeroSlideBadge
+                            )
+                          }
+                          data-testid={`hero-badge-${meta.id}`}
+                          className="min-h-[38px] px-2.5 rounded-lg bg-[#141414] border border-white/15 text-xs font-bold text-white"
+                        >
+                          {HERO_BADGES.map((b) => (
+                            <option key={b} value={b}>
+                              {b}
+                            </option>
+                          ))}
+                        </select>
+
+                        {/* Order Arrows */}
                         <button
                           type="button"
-                          onClick={() =>
-                            handleMovieToggle(movie, { approved: !movie.approved })
-                          }
-                          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
-                            movie.approved
-                              ? 'bg-neutral-700 text-neutral-200'
-                              : 'bg-emerald-600 text-white'
+                          onClick={() => handleMoveHeroItem(meta.id, -1)}
+                          disabled={idx === 0}
+                          aria-label={`Move ${meta.title} up`}
+                          data-testid={`hero-up-${meta.id}`}
+                          className="min-h-[38px] min-w-[38px] rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-white flex items-center justify-center"
+                        >
+                          <ArrowUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveHeroItem(meta.id, 1)}
+                          disabled={idx === orderedHeroRows.length - 1}
+                          aria-label={`Move ${meta.title} down`}
+                          data-testid={`hero-down-${meta.id}`}
+                          className="min-h-[38px] min-w-[38px] rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-white flex items-center justify-center"
+                        >
+                          <ArrowDown className="w-4 h-4" />
+                        </button>
+
+                        {/* Pin to Slide 1 */}
+                        <button
+                          type="button"
+                          onClick={() => handlePinHeroItem(meta.id)}
+                          data-testid={`hero-pin-${meta.id}`}
+                          className={`min-h-[38px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1 border ${
+                            isPinned
+                              ? 'bg-[#E50914] border-[#E50914] text-white'
+                              : 'bg-white/10 hover:bg-white/20 border-white/15 text-white'
                           }`}
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{movie.approved ? 'Approved' : 'Approve'}</span>
+                          <Pin className="w-3.5 h-3.5" />
+                          <span>Pin Slide 1</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMovie(movie)}
-                          className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
+                        {/* Remove from Hero */}
+                        {config.enabled && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFromHero(meta.id)}
+                            data-testid={`hero-remove-${meta.id}`}
+                            className="min-h-[38px] px-3 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-xs font-bold"
+                          >
+                            Remove from Hero
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -2165,24 +2970,38 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 3: MOVIES                                                    */}
+        {/* ================================================================ */}
         {activeTab === 'movies' && (
           <div className="space-y-5">
-            {/* Hybrid Add Movie: Option 1 Upload Video File OR Option 2 YouTube Link / TMDB ID */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-base font-bold text-white">
                   Add Movie (Upload Video OR YouTube / TMDB)
                 </h2>
-                <span className="text-[11px] text-neutral-400">
-                  {tmdbConfigured ? 'TMDB Auto-Cast Active' : 'TMDB_API_KEY optional'}
-                </span>
+                <div className="flex items-center gap-2 text-xs">
+                  {tmdbConfigured || Boolean(vaultDraft.tmdbApiKey) ? (
+                    <span className="text-emerald-400 font-semibold">
+                      TMDB Vault Active
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('vault')}
+                      className="text-[#ff6b72] font-semibold hover:underline"
+                    >
+                      Configure TMDB in Vault →
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setMovieSourceMode('upload')}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`min-h-[42px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
                     movieSourceMode === 'upload'
                       ? 'bg-[#E50914] border-[#E50914] text-white'
                       : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
@@ -2194,7 +3013,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setMovieSourceMode('youtube')}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`min-h-[42px] px-3 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors ${
                     movieSourceMode === 'youtube'
                       ? 'bg-[#E50914] border-[#E50914] text-white'
                       : 'bg-[#0A0A0A] border-white/15 text-neutral-300'
@@ -2212,7 +3031,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   onChange={(e) => setMovieTitle(e.target.value)}
                   placeholder="Movie Title (or leave blank if TMDB ID entered)"
                   aria-label="Movie Title"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                  className="min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <select
                   value={movieCategory}
@@ -2220,7 +3039,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     setMovieCategory(e.target.value as Exclude<CategoryKey, 'All'>)
                   }
                   aria-label="Movie Category"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                  data-testid="movie-category-select"
+                  className="min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 >
                   {CATEGORIES.map((c) => (
                     <option key={c} value={c}>
@@ -2231,7 +3051,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                 {movieSourceMode === 'upload' ? (
                   <div className="sm:col-span-2 space-y-3">
-                    {/* Video MP4 File Picker + Progress */}
                     <div className="space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
                       <label className="flex items-center justify-between gap-3 cursor-pointer">
                         <div className="flex items-center gap-2 min-w-0">
@@ -2271,7 +3090,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       )}
                     </div>
 
-                    {/* Poster Image Picker + Preview + Progress */}
                     <div className="space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
                       <label className="flex items-center justify-between gap-3 cursor-pointer">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -2321,34 +3139,47 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    <input
-                      type="text"
-                      value={movieYtUrl}
-                      onChange={(e) => setMovieYtUrl(e.target.value)}
-                      placeholder="YouTube Link or Video ID (e.g. https://youtu.be/...)"
-                      aria-label="Movie YouTube Link"
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                    />
-                    <div className="flex items-center gap-2">
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        value={movieYtUrl}
+                        onChange={(e) => setMovieYtUrl(e.target.value)}
+                        onBlur={() => {
+                          if (detectedMovieYt.cleanUrl && detectedMovieYt.cleanUrl !== movieYtUrl) {
+                            setMovieYtUrl(detectedMovieYt.cleanUrl);
+                          }
+                        }}
+                        placeholder="YouTube Link or Video ID (e.g. https://youtu.be/...)"
+                        aria-label="Movie YouTube Link"
+                        data-testid="movie-youtube-input"
+                        className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                      />
+                      {detectedMovieYt.videoId && (
+                        <p
+                          data-testid="yt-id-detected"
+                          className="text-xs font-semibold text-emerald-400"
+                        >
+                          YouTube ID detected: {detectedMovieYt.videoId}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
                         value={movieTmdbId}
                         onChange={(e) => setMovieTmdbId(e.target.value)}
-                        onBlur={() => {
-                          if (movieTmdbId.trim() && !movieTmdbPosterUrl) {
-                            void handleFetchMovieTmdb({ silent: true });
-                          }
-                        }}
                         placeholder="TMDB ID or Link (e.g. 533535)"
                         aria-label="Movie TMDB ID"
-                        className="flex-1 min-w-0 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                        data-testid="movie-tmdb-id-input"
+                        className="flex-1 min-w-[140px] min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                       />
                       <button
                         type="button"
-                        onClick={() => handleFetchMovieTmdb()}
+                        onClick={() => void handleFetchMovieTmdb()}
                         disabled={fetchingTmdb}
                         data-testid="admin-fetch-tmdb-btn"
-                        className="min-h-[44px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 border border-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                        className="min-h-[46px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 border border-white/15 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
                       >
                         {fetchingTmdb ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2357,11 +3188,73 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         )}
                         <span>{fetchingTmdb ? 'Fetching...' : 'Auto-Fill TMDB'}</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualMovieFields((p) => !p)}
+                        data-testid="admin-fill-manually-btn"
+                        className="min-h-[46px] px-3 rounded-xl bg-[#0A0A0A] hover:bg-white/10 border border-white/15 text-xs font-bold text-neutral-200 shrink-0"
+                      >
+                        Fill Manually
+                      </button>
                     </div>
                   </>
                 )}
 
-                {/* TMDB Metadata Preview + Description */}
+                {/* Manual Override / TMDB Metadata Preview + Description */}
+                {(showManualMovieFields || movieTmdbPosterUrl || movieTmdbYear || movieTmdbRating !== null) && (
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-xl bg-[#0A0A0A] border border-white/10 p-3">
+                    <input
+                      type="url"
+                      value={movieTmdbPosterUrl}
+                      onChange={(e) => setMovieTmdbPosterUrl(e.target.value)}
+                      placeholder="Poster Image URL (https://...)"
+                      aria-label="Manual Poster URL"
+                      className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
+                    />
+                    <input
+                      type="url"
+                      value={movieTmdbBackdropUrl}
+                      onChange={(e) => setMovieTmdbBackdropUrl(e.target.value)}
+                      placeholder="Backdrop Image URL (https://...)"
+                      aria-label="Manual Backdrop URL"
+                      className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
+                    />
+                    <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+                      <input
+                        type="number"
+                        value={movieRuntimeMinutes}
+                        onChange={(e) => setMovieRuntimeMinutes(e.target.value)}
+                        placeholder="Runtime (mins)"
+                        aria-label="Runtime Minutes"
+                        className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="10"
+                        value={movieTmdbRating ?? ''}
+                        onChange={(e) =>
+                          setMovieTmdbRating(e.target.value ? Number(e.target.value) : null)
+                        }
+                        placeholder="Rating (0-10)"
+                        aria-label="Rating"
+                        className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
+                      />
+                      <input
+                        type="number"
+                        value={movieTmdbYear ?? ''}
+                        onChange={(e) =>
+                          setMovieTmdbYear(e.target.value ? Number(e.target.value) : null)
+                        }
+                        placeholder="Year (e.g. 2025)"
+                        aria-label="Release Year"
+                        className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-3 items-start rounded-xl bg-[#0A0A0A] border border-white/10 p-3">
                   <div className="w-20 aspect-[3/4] rounded-lg overflow-hidden bg-[#181818] border border-white/15 shrink-0 relative">
                     <img
@@ -2396,7 +3289,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         {movieSourceMode === 'upload' && (movieTmdbId.trim() || movieTitle.trim()) && (
                           <button
                             type="button"
-                            onClick={() => handleFetchMovieTmdb()}
+                            onClick={() => void handleFetchMovieTmdb()}
                             disabled={fetchingTmdb}
                             className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-white inline-flex items-center gap-1"
                           >
@@ -2417,7 +3310,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 </div>
 
-                {/* Genre Pills & Age Rating */}
+                {/* Genres & Age Rating */}
                 <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2 space-y-1.5">
                     <span className="block text-[11px] text-neutral-400">Genres</span>
@@ -2508,7 +3401,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   type="submit"
                   disabled={addingMovie}
                   data-testid="admin-upload-movie-submit"
-                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
+                  className="sm:col-span-2 min-h-[46px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
                   {addingMovie
                     ? movieSourceMode === 'upload'
@@ -2525,13 +3418,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <h2 className="font-display text-base font-bold text-white">
                 All Movies ({movies.length})
               </h2>
-              {movies.map((movie) => {
-                const inClassic = isClassicItem(movie);
-                return (
-                  <div
-                    key={movie.id}
-                    className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
+              {movies.map((movie) => (
+                <div
+                  key={movie.id}
+                  className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={resolvePosterUrl(movie.posterUrl, movie.category)}
+                      alt={movie.title}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-16 rounded-lg object-cover bg-neutral-900 shrink-0"
+                    />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-display text-sm font-bold text-white truncate">
@@ -2540,69 +3438,41 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-300">
                           {movie.videoType === 'upload' ? 'UPLOAD' : 'YOUTUBE/TMDB'}
                         </span>
-                        {inClassic && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#E50914]/20 text-[10px] font-bold text-[#ff6b72]">
-                            In Classic
-                          </span>
-                        )}
                         <span className="text-[11px] text-neutral-400 tabular-nums">
                           {movie.category} · {movie.durationLabel}
                         </span>
                       </div>
                     </div>
-                    <div className="flex items-center flex-wrap gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-neutral-300">
-                        <span>Front Page</span>
-                        <input
-                          type="checkbox"
-                          checked={movie.frontPage}
-                          onChange={() =>
-                            handleMovieToggle(movie, { frontPage: !movie.frontPage })
-                          }
-                          className="accent-[#E50914] w-4 h-4"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleMovieToggle(movie, { isClassic: !inClassic })
-                        }
-                        data-testid={`admin-allmovies-classic-toggle-${movie.id}`}
-                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border ${
-                          inClassic
-                            ? 'border-white/20 bg-white/10 text-white'
-                            : 'border-[#E50914]/40 bg-[#E50914]/15 text-[#ff6b72]'
-                        }`}
-                      >
-                        {inClassic ? 'Restore from Classic' : 'Move to Classic'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleMovieToggle(movie, { approved: !movie.approved })
-                        }
-                        className="min-h-[34px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                      >
-                        {movie.approved ? 'Approved' : 'Approve'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteMovie(movie)}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
-                      >
-                        Delete
-                      </button>
-                    </div>
                   </div>
-                );
-              })}
+                  <div className="flex items-center flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleMovieToggle(movie, { approved: !movie.approved })
+                      }
+                      className="min-h-[34px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+                    >
+                      {movie.approved ? 'Approved' : 'Approve'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteMovie(movie)}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
             </section>
           </div>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 4: SERIES                                                    */}
+        {/* ================================================================ */}
         {activeTab === 'series' && (
           <div className="space-y-5">
-            {/* Hybrid Create Series: Option 1 Upload OR Option 2 YouTube Link / TMDB ID */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
               <h2 className="font-display text-base font-bold text-white">
                 Add Series (Upload Episode 1 OR YouTube / TMDB)
@@ -2692,14 +3562,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    <input
-                      type="text"
-                      value={seriesYtUrl}
-                      onChange={(e) => setSeriesYtUrl(e.target.value)}
-                      placeholder="Episode 1 YouTube Link (optional)"
-                      aria-label="Series YouTube Link"
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                    />
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        value={seriesYtUrl}
+                        onChange={(e) => setSeriesYtUrl(e.target.value)}
+                        placeholder="Episode 1 YouTube Link (optional)"
+                        aria-label="Series YouTube Link"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                      />
+                      {detectedSeriesYt.videoId && (
+                        <p className="text-xs font-semibold text-emerald-400">
+                          YouTube ID detected: {detectedSeriesYt.videoId}
+                        </p>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={seriesTmdbId}
@@ -2711,7 +3588,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </>
                 )}
 
-                {/* Series Genre Pills & Age Rating */}
                 <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2 space-y-1.5">
                     <span className="block text-[11px] text-neutral-400">Genres</span>
@@ -2868,14 +3744,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     )}
                   </div>
                 ) : (
-                  <input
-                    type="text"
-                    required
-                    value={epYtUrl}
-                    onChange={(e) => setEpYtUrl(e.target.value)}
-                    placeholder="YouTube Link or Video ID"
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                  />
+                  <div className="space-y-1">
+                    <input
+                      type="text"
+                      required
+                      value={epYtUrl}
+                      onChange={(e) => setEpYtUrl(e.target.value)}
+                      placeholder="YouTube Link or Video ID"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                    />
+                    {detectedEpYt.videoId && (
+                      <p className="text-xs font-semibold text-emerald-400">
+                        YouTube ID detected: {detectedEpYt.videoId}
+                      </p>
+                    )}
+                  </div>
                 )}
                 <input
                   type="number"
@@ -2898,60 +3781,37 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <h2 className="font-display text-base font-bold text-white">
                 Series Catalog ({series.length})
               </h2>
-              {series.map((ser) => {
-                const inClassic = isClassicItem(ser);
-                return (
-                  <div
-                    key={ser.id}
-                    className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-display text-sm font-bold text-white">
-                          {ser.title} ({ser.year})
-                        </h3>
-                        {inClassic && (
-                          <span className="px-2 py-0.5 rounded bg-[#E50914]/20 text-[10px] font-bold text-[#ff6b72]">
-                            In Classic
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-neutral-400 tabular-nums">
-                        {ser.seasons.length} Seasons ·{' '}
-                        {ser.seasons.reduce((sum, sn) => sum + sn.episodes.length, 0)} Episodes ·
-                        Cast: {ser.cast?.length || 0}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleSeriesToggle(ser, { isClassic: !inClassic })
-                        }
-                        data-testid={`admin-series-classic-toggle-${ser.id}`}
-                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border ${
-                          inClassic
-                            ? 'border-white/20 bg-white/10 text-white'
-                            : 'border-[#E50914]/40 bg-[#E50914]/15 text-[#ff6b72]'
-                        }`}
-                      >
-                        {inClassic ? 'Restore from Classic' : 'Move to Classic'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSeries(ser)}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold"
-                      >
-                        Delete
-                      </button>
-                    </div>
+              {series.map((ser) => (
+                <div
+                  key={ser.id}
+                  className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <h3 className="font-display text-sm font-bold text-white">
+                      {ser.title} ({ser.year})
+                    </h3>
+                    <p className="text-xs text-neutral-400 tabular-nums">
+                      {ser.seasons.length} Seasons ·{' '}
+                      {ser.seasons.reduce((sum, sn) => sum + sn.episodes.length, 0)} Episodes ·
+                      Cast: {ser.cast?.length || 0}
+                    </p>
                   </div>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSeries(ser)}
+                    className="min-h-[34px] px-3 rounded-lg bg-red-500/15 text-red-400 text-xs font-semibold self-start sm:self-auto"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
             </section>
           </div>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 5: TRAILERS (FUNZONE)                                        */}
+        {/* ================================================================ */}
         {activeTab === 'trailers' && (
           <div className="space-y-5">
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
@@ -2960,7 +3820,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <span>Add FunZone Video (Upload OR YouTube / TMDB)</span>
               </h2>
               <p className="text-xs text-neutral-400">
-                Legal-only trailers (Archive.org / Public Domain, Nollywood Official, Bollywood Official, China Official / Youku / Tencent, Kenya / Indie, Cartoons Public Domain). Hollywood or pirated trailers are blocked.
+                Legal-only trailers (Archive.org / Public Domain, Nollywood Official, Bollywood Official, China Official / Youku / Tencent, Kenya / Indie, Cartoons Public Domain).
               </p>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -3027,21 +3887,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={trailerYtUrl}
-                      onChange={(e) => setTrailerYtUrl(e.target.value)}
-                      placeholder="YouTube Link"
-                      className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                    />
-                    <input
-                      type="text"
-                      value={trailerTmdbId}
-                      onChange={(e) => setTrailerTmdbId(e.target.value)}
-                      placeholder="or TMDB ID"
-                      className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
-                    />
+                  <div className="space-y-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={trailerYtUrl}
+                        onChange={(e) => setTrailerYtUrl(e.target.value)}
+                        placeholder="YouTube Link"
+                        className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                      />
+                      <input
+                        type="text"
+                        value={trailerTmdbId}
+                        onChange={(e) => setTrailerTmdbId(e.target.value)}
+                        placeholder="or TMDB ID"
+                        className="min-h-[44px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                      />
+                    </div>
+                    {detectedTrailerYt.videoId && (
+                      <p className="text-xs font-semibold text-emerald-400">
+                        YouTube ID detected: {detectedTrailerYt.videoId}
+                      </p>
+                    )}
                   </div>
                 )}
                 <select
@@ -3134,19 +4001,19 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 6: REQUESTS & FEEDBACK                                       */}
+        {/* ================================================================ */}
         {activeTab === 'requests' && (
           <div className="space-y-5">
-            {/* User Requests from FunZone Trailers */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <Send className="w-4 h-4 text-[#E50914]" />
-                  <span>Movie &amp; Series Requests ({requests.length})</span>
-                </h2>
-              </div>
+              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <Send className="w-4 h-4 text-[#E50914]" />
+                <span>Movie &amp; Series Requests ({requests.length})</span>
+              </h2>
               {requests.length === 0 ? (
                 <p className="text-xs text-neutral-400">
-                  No viewer requests yet. When users click &ldquo;Request This Movie/Series&rdquo; in FunZone, they appear here.
+                  No viewer requests yet.
                 </p>
               ) : (
                 <div className="space-y-2.5">
@@ -3207,14 +4074,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
               )}
             </section>
 
-            {/* User Feedback Inbox */}
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-[#E50914]" />
-                  <span>User Feedback ({feedback.length})</span>
-                </h2>
-              </div>
+              <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#E50914]" />
+                <span>User Feedback ({feedback.length})</span>
+              </h2>
               {feedback.length === 0 ? (
                 <p className="text-xs text-neutral-400">
                   No user feedback messages submitted yet.
@@ -3277,6 +4141,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 7: REPORTS                                                   */}
+        {/* ================================================================ */}
         {activeTab === 'reports' && (
           <section
             data-testid="admin-reports-tab"
@@ -3348,6 +4215,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </section>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 8: MESSAGES                                                  */}
+        {/* ================================================================ */}
         {activeTab === 'messages' && (
           <section
             data-testid="admin-messages-tab"
@@ -3407,15 +4277,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </section>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB 9: LOCAL BUSINESS ADS (Pre-Roll, Feed & Hero)                */}
+        {/* ================================================================ */}
         {activeTab === 'ads' && (
           <div className="space-y-5">
-            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3.5">
               <div>
-                <h2 className="font-display text-base font-bold text-white">
-                  Local Pre-Roll Video Ads (15 sec MAX)
+                <h2 className="font-display text-base sm:text-lg font-bold text-white">
+                  Local Business Ads (Pre-Roll, Home Feed &amp; Hero Banner)
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
-                  Plays automatically before Movie, Series, or Classic playback (max 1 ad per 30 minutes, skip unlocks after 10 sec).
+                  Plays automatically before Movie or Series playback (7 sec skip countdown) and can appear on Home Feed or Hero Banner.
                 </p>
               </div>
 
@@ -3425,67 +4298,243 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   required
                   value={adBusiness}
                   onChange={(e) => setAdBusiness(e.target.value)}
-                  placeholder="Business Name"
+                  placeholder="Business Name (e.g. Mama Mboga Shop)"
                   data-testid="local-ad-business-input"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
                 <input
-                  type="url"
-                  required
+                  type="text"
+                  value={adPhone}
+                  onChange={(e) => setAdPhone(e.target.value)}
+                  placeholder="Phone / WhatsApp (+254... or +255...)"
+                  data-testid="local-ad-phone-input"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+                <select
+                  value={adLinkType}
+                  onChange={(e) => setAdLinkType(e.target.value as LocalAdLinkType)}
+                  aria-label="Action Link Type"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                >
+                  <option value="whatsapp">WhatsApp Chat Link</option>
+                  <option value="phone">Direct Phone Call</option>
+                  <option value="website">Website URL</option>
+                </select>
+                <input
+                  type="text"
                   value={adLink}
                   onChange={(e) => setAdLink(e.target.value)}
-                  placeholder="Business Link (https://...)"
+                  placeholder="Website URL (https://...) or leave blank for WhatsApp/Phone"
                   data-testid="local-ad-link-input"
                   className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
                 />
-                <div className="sm:col-span-2 space-y-2">
-                  <label className="min-h-[48px] px-4 rounded-xl bg-[#0A0A0A] border border-dashed border-white/25 hover:border-[#E50914] flex items-center justify-center gap-2 text-xs font-semibold text-neutral-200 cursor-pointer">
+                <input
+                  type="text"
+                  value={adTagline}
+                  onChange={(e) => setAdTagline(e.target.value)}
+                  placeholder="Offer Tagline (e.g. Fresh groceries delivered in 20 mins)"
+                  className="sm:col-span-2 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                />
+
+                {/* Video Ad Uploader OR URL */}
+                <div className="space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
+                  <label className="min-h-[44px] px-3 rounded-lg border border-dashed border-white/25 hover:border-[#E50914] flex items-center justify-center gap-2 text-xs font-semibold text-neutral-200 cursor-pointer">
                     <Upload className="w-4 h-4 text-[#E50914]" />
-                    <span>
+                    <span className="truncate">
                       {adVideoLabel
                         ? adVideoDuration
                           ? `${adVideoLabel} (${formatAdCountdown(adVideoDuration)})`
                           : adVideoLabel
-                        : 'Upload Ad Video (15 sec MAX · MP4/WebM)'}
+                        : 'Upload Video Ad (30s MAX · 5MB MAX)'}
                     </span>
                     <input
                       type="file"
                       accept="video/mp4,video/webm,video/quicktime,video/x-m4v"
-                      onChange={handleLocalAdFile}
+                      onChange={handleLocalAdVideoFile}
                       data-testid="local-ad-video-input"
                       className="sr-only"
                     />
                   </label>
-
-                  {adUploadProgress !== null && adUploadProgress < 100 && (
+                  <input
+                    type="url"
+                    value={adVideoUrl}
+                    onChange={(e) => setAdVideoUrl(e.target.value)}
+                    placeholder="Or paste MP4/WebM Ad Video URL"
+                    className="w-full min-h-[40px] px-3 rounded-lg bg-[#141414] border border-white/10 text-xs text-white"
+                  />
+                  {adVideoProgress !== null && (
                     <div className="space-y-1">
                       <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
                         <div
                           className="h-full bg-[#E50914] transition-all"
-                          style={{ width: `${adUploadProgress}%` }}
+                          style={{ width: `${adVideoProgress}%` }}
                         />
                       </div>
                       <p className="text-[11px] text-neutral-400 tabular-nums">
-                        Uploading video ad... {adUploadProgress}%
+                        {adVideoProgress === 100
+                          ? 'Video Ad Ready ✓'
+                          : `Uploading video... ${adVideoProgress}%`}
                       </p>
                     </div>
                   )}
+                </div>
 
-                  {adFormError && (
-                    <p
-                      data-testid="local-ad-error"
-                      className="text-xs font-semibold text-red-400"
-                    >
-                      {adFormError}
-                    </p>
+                {/* Poster Image Uploader OR URL */}
+                <div className="space-y-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3">
+                  <label className="min-h-[44px] px-3 rounded-lg border border-dashed border-white/25 hover:border-[#E50914] flex items-center justify-center gap-2 text-xs font-semibold text-neutral-200 cursor-pointer">
+                    <ImageIcon className="w-4 h-4 text-[#E50914]" />
+                    <span className="truncate">
+                      {adImageLabel || 'Upload Poster Image (500KB MAX)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                      onChange={handleLocalAdImageFile}
+                      data-testid="local-ad-image-input"
+                      className="sr-only"
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    value={adImageUrl}
+                    onChange={(e) => setAdImageUrl(e.target.value)}
+                    placeholder="Or paste Ad Poster Image URL"
+                    className="w-full min-h-[40px] px-3 rounded-lg bg-[#141414] border border-white/10 text-xs text-white"
+                  />
+                  {adImageProgress !== null && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-[#E50914] transition-all"
+                          style={{ width: `${adImageProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-neutral-400 tabular-nums">
+                        {adImageProgress === 100
+                          ? 'Poster Image Ready ✓'
+                          : `Uploading poster... ${adImageProgress}%`}
+                      </p>
+                    </div>
                   )}
                 </div>
 
+                {/* Placement, Movie Scope, Pre-Roll, Frequency */}
+                <select
+                  value={adPosition}
+                  onChange={(e) => setAdPosition(e.target.value as LocalAdPlacement)}
+                  aria-label="Ad Position"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                >
+                  <option value="both">Both: Pre-Roll + Home Feed</option>
+                  <option value="preroll">Pre-Roll Before Movie Only</option>
+                  <option value="feed">Home Feed Ad Only</option>
+                </select>
+
+                <select
+                  value={adMovieScope}
+                  onChange={(e) => setAdMovieScope(e.target.value as LocalAdMovieScope)}
+                  aria-label="Which Movies"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                >
+                  <option value="all">Pre-Roll on All Movies</option>
+                  <option value="selected">Selected Movies Only</option>
+                  <option value="off">Pre-Roll Movies OFF</option>
+                </select>
+
+                {adMovieScope === 'selected' && movies.length > 0 && (
+                  <div className="sm:col-span-2 rounded-xl bg-[#0A0A0A] border border-white/15 p-3 space-y-2">
+                    <span className="text-xs font-bold text-neutral-300 block">
+                      Select Movies for Pre-Roll:
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+                      {movies.map((m) => {
+                        const checked = adSelectedMovieIds.includes(m.id);
+                        return (
+                          <label
+                            key={m.id}
+                            className="flex items-center gap-2 text-xs text-neutral-200 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setAdSelectedMovieIds((prev) =>
+                                  checked
+                                    ? prev.filter((id) => id !== m.id)
+                                    : [...prev, m.id]
+                                )
+                              }
+                              className="accent-[#E50914] w-4 h-4"
+                            />
+                            <span className="truncate">{m.title}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <select
+                  value={adFrequency}
+                  onChange={(e) => setAdFrequency(e.target.value as LocalAdFrequency)}
+                  aria-label="Ad Frequency"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 text-sm text-white"
+                >
+                  <option value="every">Show Frequency: Every Movie</option>
+                  <option value="hourly">Once Per Hour</option>
+                  <option value="daily">Once Per Day</option>
+                </select>
+
+                <label className="min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 flex items-center justify-between text-sm text-white cursor-pointer">
+                  <span>Pre-Roll Active</span>
+                  <input
+                    type="checkbox"
+                    checked={adPreRollEnabled}
+                    onChange={(e) => setAdPreRollEnabled(e.target.checked)}
+                    className="accent-[#E50914] w-4 h-4"
+                  />
+                </label>
+
+                <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+                  <input
+                    type="number"
+                    min={1}
+                    value={adDurationDays}
+                    onChange={(e) => setAdDurationDays(e.target.value)}
+                    placeholder="Days (e.g. 30)"
+                    aria-label="Campaign Duration Days"
+                    className="min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                  />
+                  <input
+                    type="date"
+                    value={adStartDate}
+                    onChange={(e) => setAdStartDate(e.target.value)}
+                    aria-label="Start Date"
+                    className="min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                  />
+                  <input
+                    type="date"
+                    value={adEndDate}
+                    onChange={(e) => setAdEndDate(e.target.value)}
+                    aria-label="End Date"
+                    className="min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                  />
+                </div>
+
+                {adFormError && (
+                  <p
+                    data-testid="local-ad-error"
+                    className="sm:col-span-2 text-xs font-semibold text-red-400"
+                  >
+                    {adFormError}
+                  </p>
+                )}
+
                 <button
                   type="submit"
-                  disabled={publishingAd || !adVideoUrl}
+                  disabled={publishingAd || isAdMediaUploading || (!adVideoUrl && !adImageUrl)}
                   data-testid="local-ad-publish-btn"
-                  className="sm:col-span-2 min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
+                  className="sm:col-span-2 min-h-[46px] rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-sm font-semibold"
                 >
                   {publishingAd ? 'Publishing...' : 'Publish Local Ad'}
                 </button>
@@ -3497,14 +4546,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     <div
                       key={ad.id}
                       data-testid={`local-ad-item-${ad.id}`}
-                      className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 flex items-center justify-between gap-3"
+                      className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-white truncate">
                           {ad.businessName}
                         </p>
                         <p className="text-[11px] text-neutral-400 truncate">
-                          Pre-Roll · {formatAdCountdown(ad.durationSeconds || 15)} · {ad.linkUrl}
+                          {ad.position} · {ad.frequency || 'every'} ·{' '}
+                          {ad.videoUrl
+                            ? `${formatAdCountdown(ad.durationSeconds || 15)} Video`
+                            : 'Poster Image'}{' '}
+                          · {ad.linkUrl}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -3539,8 +4592,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 Integrations &amp; Source Export
               </h2>
               <p className="text-xs text-neutral-400">
-                YouTube API: <strong className="text-white">{ytConfigured ? 'Active' : 'Add YOUTUBE_API_KEY'}</strong> · TMDB API:{' '}
-                <strong className="text-white">{tmdbConfigured ? 'Active' : 'Add TMDB_API_KEY'}</strong>
+                YouTube API:{' '}
+                <strong className="text-white">
+                  {ytConfigured || Boolean(vaultDraft.youtubeApiKey)
+                    ? 'Active'
+                    : 'Configure in Vault'}
+                </strong>{' '}
+                · TMDB API:{' '}
+                <strong className="text-white">
+                  {tmdbConfigured || Boolean(vaultDraft.tmdbApiKey)
+                    ? 'Active'
+                    : 'Configure in Vault'}
+                </strong>
               </p>
               <button
                 type="button"
@@ -3556,17 +4619,197 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </section>
           </div>
         )}
+
+        {/* ================================================================ */}
+        {/* TAB 10: MY APP DOCUMENTS / VAULT (ONLY TMDB KEY INPUT HERE)      */}
+        {/* ================================================================ */}
+        {activeTab === 'vault' && (
+          <div className="space-y-4" data-testid="admin-vault-tab">
+            <section className="rounded-2xl bg-[#141414] border border-[#E50914]/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-5 h-5 text-[#E50914]" />
+                  <h2 className="font-display text-lg font-extrabold text-white">
+                    MY APP DOCUMENTS / VAULT
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingVault}
+                  onClick={() =>
+                    void persistVaultToServer(vaultDraft, 'All Vault keys saved.')
+                  }
+                  data-testid="vault-save-all-btn"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-xs font-bold"
+                >
+                  {savingVault ? 'Saving...' : 'Save All'}
+                </button>
+              </div>
+
+              <div
+                data-testid="vault-privacy-note"
+                className="rounded-xl bg-[#0A0A0A] border border-amber-500/30 px-3.5 py-2.5 text-xs font-semibold text-amber-300"
+              >
+                Keys are private. Never share. Only you can see this page.
+              </div>
+
+              <div className="space-y-3 pt-1">
+                {VAULT_FIELDS.map((field) => {
+                  const shown = Boolean(vaultVisible[field.key]);
+                  const testResult = vaultTestStatus[field.key];
+                  const isTesting = vaultTestingKey === field.key;
+                  const val = String(vaultDraft[field.key] ?? '');
+
+                  return (
+                    <div
+                      key={field.key}
+                      data-testid={`vault-field-${field.key}`}
+                      className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`vault-input-${field.key}`}
+                          className="text-xs sm:text-sm font-bold text-white"
+                        >
+                          {field.label}
+                        </label>
+                        {testResult && (
+                          <span
+                            data-testid={`vault-test-status-${field.key}`}
+                            className={`text-xs font-bold ${
+                              testResult.ok ? 'text-emerald-400' : 'text-red-400'
+                            }`}
+                          >
+                            {testResult.ok ? '✅' : '❌'} {testResult.message}
+                          </span>
+                        )}
+                      </div>
+
+                      <input
+                        id={`vault-input-${field.key}`}
+                        type={shown ? 'text' : 'password'}
+                        value={val}
+                        onChange={(e) =>
+                          setVaultDraft((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }))
+                        }
+                        placeholder={field.placeholder}
+                        autoComplete="off"
+                        data-testid={`vault-input-${field.key}`}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#141414] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white font-mono"
+                      />
+
+                      <div className="flex items-center flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveVaultField(field)}
+                          data-testid={`vault-save-${field.key}`}
+                          className="min-h-[36px] px-3 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold"
+                        >
+                          {field.isPasswordField ? 'Change Password' : 'Save'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVaultVisible((prev) => ({
+                              ...prev,
+                              [field.key]: !prev[field.key],
+                            }))
+                          }
+                          data-testid={`vault-toggle-${field.key}`}
+                          className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-neutral-200 text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          {shown ? (
+                            <>
+                              <EyeOff className="w-3.5 h-3.5" />
+                              <span>Hide</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Show</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopyVaultField(field)}
+                          disabled={!val}
+                          data-testid={`vault-copy-${field.key}`}
+                          className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-40 text-neutral-200 text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          {vaultCopiedKey === field.key ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+
+                        {field.testService && (
+                          <button
+                            type="button"
+                            disabled={isTesting}
+                            onClick={() => void handleTestVaultConnection(field)}
+                            data-testid={`vault-test-${field.key}`}
+                            className="min-h-[36px] px-3 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-50 text-emerald-300 text-xs font-bold"
+                          >
+                            {isTesting ? 'Testing...' : 'Test Connection'}
+                          </button>
+                        )}
+
+                        {!field.isPasswordField && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteVaultField(field)}
+                            data-testid={`vault-delete-${field.key}`}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* TAB: LIVE VISITORS - WHO IS IN MY APP NOW                        */}
+        {/* ================================================================ */}
+        {activeTab === 'live' && (
+          <LiveVisitorsPanel
+            buildAuthHeaders={buildAuthHeaders}
+            onFlashSuccess={flashSuccess}
+            onFlashError={flashError}
+          />
+        )}
       </div>
 
-      {/* Admin Bottom Navigation (8 responsive tabs) */}
+      {/* Admin Bottom Navigation (11 responsive tabs: 6x2 on mobile, 11x1 on desktop) */}
       <nav
         aria-label="Admin navigation"
         className="fixed bottom-0 inset-x-0 z-40 bg-[#0F0F10]/95 backdrop-blur-md border-t border-white/10"
       >
-        <div className="max-w-5xl mx-auto grid grid-cols-4 md:grid-cols-8 py-1.5 md:py-0 md:h-16">
+        <div className="w-full grid grid-cols-6 md:grid-cols-11 py-1.5 md:py-0 md:h-16">
           {(
             [
               { key: 'dashboard', label: 'Dashboard', icon: Layers, badge: 0 },
+              { key: 'live', label: 'Live', icon: Activity, badge: 0 },
+              { key: 'hero', label: 'Hero', icon: SlidersHorizontal, badge: 0 },
               { key: 'movies', label: 'Movies', icon: Film, badge: 0 },
               { key: 'series', label: 'Series', icon: Clapperboard, badge: 0 },
               { key: 'trailers', label: 'Trailers', icon: Video, badge: 0 },
@@ -3574,6 +4817,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               { key: 'reports', label: 'Reports', icon: Flag, badge: newReportsCount },
               { key: 'messages', label: 'Messages', icon: Mail, badge: unreadMessagesCount },
               { key: 'ads', label: 'Ads', icon: Megaphone, badge: 0 },
+              { key: 'vault', label: 'Vault', icon: KeyRound, badge: 0 },
             ] as const
           ).map(({ key, label, icon: Icon, badge }) => {
             const active = activeTab === key;
@@ -3583,14 +4827,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 type="button"
                 onClick={() => setActiveTab(key)}
                 data-testid={`admin-tab-${key}`}
-                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 md:gap-1 text-[10px] sm:text-[11px] font-medium transition-colors ${
+                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                   active ? 'text-[#E50914]' : 'text-neutral-400 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 md:w-5 md:h-5" />
                 <span className="whitespace-nowrap">{label}</span>
                 {badge > 0 && (
-                  <span className="absolute top-1 right-2.5 md:right-3 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                  <span className="absolute top-1 right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
                     {badge}
                   </span>
                 )}

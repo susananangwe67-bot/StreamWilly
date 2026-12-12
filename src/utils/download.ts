@@ -28,7 +28,6 @@ export function isDownloadableMediaUrl(urlStr: string): boolean {
   const trimmed = urlStr.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/uploads/')) return true;
-  if (trimmed.startsWith('/api/classic/download-proxy')) return true;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;

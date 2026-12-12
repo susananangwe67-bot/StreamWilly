@@ -81,21 +81,6 @@
   ],
   "trailers": [
     {
-      "id": "trl-ec0529c2",
-      "mediaType": "movie",
-      "isUpcoming": true,
-      "legalSource": "Kenya / Indie",
-      "title": "Temp Classic River — Official Trailer",
-      "youtubeId": "",
-      "videoType": "upload",
-      "videoUrl": "/uploads/movies/temp-classic-test.mp4",
-      "category": "Kenyan Movies",
-      "year": 2023,
-      "description": "Temporary verification film.",
-      "posterUrl": "/posters/kenyan-movies.jpg",
-      "createdAt": "2026-12-10T08:13:46.055Z"
-    },
-    {
       "id": "trl-nairobi-dawn",
       "title": "Nairobi Dawn — Official Trailer",
       "youtubeId": "aqz-KE-bpKQ",
@@ -352,32 +337,43 @@
   ],
   "users": [],
   "myList": [],
-  "downloadHistory": [
-    {
-      "id": "dlh-7b659e70",
-      "userId": "guest",
-      "contentId": "sb-108",
-      "contentType": "movie",
-      "title": "Temp Classic River",
-      "posterUrl": "/posters/kenyan-movies.jpg",
-      "downloadedAt": "2026-12-10T08:17:54.147Z"
-    },
-    {
-      "id": "dlh-888ddeee",
-      "userId": "guest",
-      "contentId": "sb-106",
-      "contentType": "movie",
-      "title": "Temp Classic River",
-      "posterUrl": "/posters/kenyan-movies.jpg",
-      "downloadedAt": "2026-12-10T08:15:59.215Z"
-    }
-  ],
+  "downloadHistory": [],
   "follows": [],
   "notifications": [],
   "userSettings": {},
   "reports": [],
   "contactMessages": [],
   "views": [
+    {
+      "id": "vw-be257da4-daa7-4b89-8a1c-e1011fc53606",
+      "movie_id": "fz-tmdb-movie-1860352",
+      "user_id": "viewer-ifbfgekj-mxj6aowb",
+      "created_at": "2026-12-11T16:01:06.814Z",
+      "title": "Jagun Jagun 2 (War of Warriors)",
+      "category": "Nollywood",
+      "poster_url": "https://image.tmdb.org/t/p/w500/6UFLqNmlHZMYeYWq3dyGEBbJIUf.jpg",
+      "item_type": "trailer"
+    },
+    {
+      "id": "vw-7068d008-00d5-40fc-9222-92c50204846b",
+      "movie_id": "fz-tmdb-movie-1860352",
+      "user_id": "viewer-fn8wbqz7-mxj6a7kp",
+      "created_at": "2026-12-11T16:00:42.274Z",
+      "title": "Jagun Jagun 2 (War of Warriors)",
+      "category": "Nollywood",
+      "poster_url": "https://image.tmdb.org/t/p/w500/6UFLqNmlHZMYeYWq3dyGEBbJIUf.jpg",
+      "item_type": "trailer"
+    },
+    {
+      "id": "vw-b677298b-a131-4de8-94a9-5f783714cd58",
+      "movie_id": "fz-tmdb-movie-1860352",
+      "user_id": "viewer-zcyw4i1j-mxblzzgy",
+      "created_at": "2026-12-11T15:57:19.343Z",
+      "title": "Jagun Jagun 2 (War of Warriors)",
+      "category": "Nollywood",
+      "poster_url": "https://image.tmdb.org/t/p/w500/6UFLqNmlHZMYeYWq3dyGEBbJIUf.jpg",
+      "item_type": "trailer"
+    },
     {
       "id": "vw-f6b312fb-598c-4ed2-b2e5-1267ea31e1eb",
       "movie_id": "ser-nightbound",
@@ -409,46 +405,6 @@
       "item_type": "series"
     },
     {
-      "id": "vw-9cb69447-8d1f-4519-afff-67a6bdacf324",
-      "movie_id": "arc-mov-VoyagetothePlanetofPrehistoricWomen",
-      "user_id": "viewer-1fxz6lmp-mxhbvpo6",
-      "created_at": "2026-12-10T09:02:08.270Z",
-      "title": "Voyage to the Planet of Prehistoric Women",
-      "category": "Hollywood Action",
-      "poster_url": "https://archive.org/services/img/VoyagetothePlanetofPrehistoricWomen",
-      "item_type": "movie"
-    },
-    {
-      "id": "vw-7f40a5ac-33f7-4666-9de5-e9706c7b878a",
-      "movie_id": "arc-mov-VoyagetothePlanetofPrehistoricWomen",
-      "user_id": "viewer-fmi400dv-mxhbd144",
-      "created_at": "2026-12-10T08:47:22.036Z",
-      "title": "Voyage to the Planet of Prehistoric Women",
-      "category": "Hollywood Action",
-      "poster_url": "https://archive.org/services/img/VoyagetothePlanetofPrehistoricWomen",
-      "item_type": "movie"
-    },
-    {
-      "id": "vw-686bbdee-73da-45df-a741-8ddbc0a0c4b3",
-      "movie_id": "arc-mov-VoyagetothePlanetofPrehistoricWomen",
-      "user_id": "viewer-l5q9vebv-mxhbboy1",
-      "created_at": "2026-12-10T08:46:20.339Z",
-      "title": "Voyage to the Planet of Prehistoric Women",
-      "category": "Hollywood Action",
-      "poster_url": "https://archive.org/services/img/VoyagetothePlanetofPrehistoricWomen",
-      "item_type": "movie"
-    },
-    {
-      "id": "vw-f5948cdb-32ef-416f-b862-a4a7ae4ffaf7",
-      "movie_id": "arc-mov-VoyagetothePlanetofPrehistoricWomen",
-      "user_id": "viewer-lnfnj5tj-mxhbafiu",
-      "created_at": "2026-12-10T08:45:27.732Z",
-      "title": "Voyage to the Planet of Prehistoric Women",
-      "category": "Hollywood Action",
-      "poster_url": "https://archive.org/services/img/VoyagetothePlanetofPrehistoricWomen",
-      "item_type": "movie"
-    },
-    {
       "id": "vw-e68846b5-a4ae-41ac-b19e-bc3d96b12543",
       "movie_id": "sb-3",
       "user_id": "viewer-zcyw4i1j-mxblzzgy",
@@ -459,9 +415,35 @@
       "item_type": "movie"
     }
   ],
-  "classicOverrides": {
-    "sb-106": false,
-    "sb-108": true
+  "visitors": [],
+  "dailyStats": [],
+  "knownVisitorIds": [],
+  "visitorAutoCleanEnabled": true,
+  "visitorRetentionDays": 7,
+  "visitorLastCleanedAt": "2026-12-12T09:17:34.490Z",
+  "visitorLastDeletedCount": 0,
+  "heroBanner": {
+    "items": [],
+    "pinnedId": "",
+    "maxSlides": 5,
+    "intervalSeconds": 7,
+    "bannerText": ""
+  },
+  "frontPageBannerText": "",
+  "frontPagePinnedIds": [],
+  "frontPageIds": [],
+  "frontPageOverrides": {},
+  "vault": {
+    "youtubeApiKey": "",
+    "tmdbApiKey": "",
+    "supabaseUrl": "",
+    "supabaseAnonKey": "",
+    "cloudinaryCloudName": "",
+    "cloudinaryApiKey": "",
+    "cloudinaryApiSecret": "",
+    "cloudinaryUploadPreset": "",
+    "appUrl": "",
+    "adminPassword": ""
   },
   "stats": {
     "totalUsers": 56392,

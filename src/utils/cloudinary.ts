@@ -1,3 +1,5 @@
+import { loadAdminVault } from './adminVault';
+
 export interface CloudinaryConfig {
   cloudName: string;
   uploadPreset: string;
@@ -7,17 +9,26 @@ export interface CloudinaryConfig {
 export const DEFAULT_CLOUDINARY_CLOUD_NAME = 'ghidrabp';
 export const DEFAULT_CLOUDINARY_UPLOAD_PRESET = 'streamwilly_upload';
 export const DEFAULT_CLOUDINARY_FOLDER = 'streamwilly';
+export const MAX_AD_VIDEO_BYTES = 5 * 1024 * 1024; // 5MB
+export const MAX_AD_IMAGE_BYTES = 500 * 1024; // 500KB
 
 export function getCloudinaryConfig(): CloudinaryConfig {
+  const vault = loadAdminVault();
   const env =
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env as Record<string, string | undefined>)
       : {};
 
   return {
-    cloudName: (env.VITE_CLOUDINARY_CLOUD_NAME || DEFAULT_CLOUDINARY_CLOUD_NAME).trim(),
+    cloudName: (
+      vault.cloudinaryCloudName ||
+      env.VITE_CLOUDINARY_CLOUD_NAME ||
+      DEFAULT_CLOUDINARY_CLOUD_NAME
+    ).trim(),
     uploadPreset: (
-      env.VITE_CLOUDINARY_UPLOAD_PRESET || DEFAULT_CLOUDINARY_UPLOAD_PRESET
+      vault.cloudinaryUploadPreset ||
+      env.VITE_CLOUDINARY_UPLOAD_PRESET ||
+      DEFAULT_CLOUDINARY_UPLOAD_PRESET
     ).trim(),
     folder: (env.VITE_CLOUDINARY_FOLDER || DEFAULT_CLOUDINARY_FOLDER).trim(),
   };
@@ -32,6 +43,40 @@ export function buildCloudinaryUploadUrl(
     throw new Error('Invalid Cloudinary cloud name configuration.');
   }
   return `https://api.cloudinary.com/v1_1/${cleanCloud}/${resourceType}/upload`;
+}
+
+export function optimizeCloudinaryImageUrl(
+  rawUrl: string,
+  width = 500
+): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  if (!clean.includes('res.cloudinary.com') || !clean.includes('/upload/')) {
+    return clean;
+  }
+  const [prefix, rest] = clean.split('/upload/');
+  if (!rest) return clean;
+  if (/^([a-z]_[^/]+,?)+/i.test(rest) && rest.includes('f_auto')) {
+    return clean;
+  }
+  return `${prefix}/upload/f_auto,q_auto,w_${width}/${rest}`;
+}
+
+export function optimizeCloudinaryVideoUrl(
+  rawUrl: string,
+  width = 720
+): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  if (!clean.includes('res.cloudinary.com') || !clean.includes('/upload/')) {
+    return clean;
+  }
+  const [prefix, rest] = clean.split('/upload/');
+  if (!rest) return clean;
+  if (/^([a-z]_[^/]+,?)+/i.test(rest) && rest.includes('f_auto')) {
+    return clean;
+  }
+  return `${prefix}/upload/q_auto,f_auto,w_${width}/${rest}`;
 }
 
 export function isValidCloudinarySecureUrl(
@@ -79,7 +124,8 @@ export function parseCloudinaryResponse(
     throw new Error(msg);
   }
 
-  const secureUrl = typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
+  const secureUrl =
+    typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
   if (!secureUrl || !isValidCloudinarySecureUrl(secureUrl)) {
     throw new Error('Cloudinary did not return a valid secure_url.');
   }
@@ -90,6 +136,7 @@ export function parseCloudinaryResponse(
 export interface UploadToCloudinaryOptions {
   resourceType: 'video' | 'image';
   folder?: string;
+  optimizeWidth?: number;
   onProgress?: (percent: number) => void;
 }
 
@@ -110,7 +157,11 @@ export function uploadToCloudinary(
     try {
       endpoint = buildCloudinaryUploadUrl(cloudName, options.resourceType);
     } catch (err) {
-      reject(err instanceof Error ? err : new Error('Invalid Cloudinary configuration.'));
+      reject(
+        err instanceof Error
+          ? err
+          : new Error('Invalid Cloudinary configuration.')
+      );
       return;
     }
 
@@ -126,27 +177,37 @@ export function uploadToCloudinary(
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && ev.total > 0) {
-        const pct = Math.min(99, Math.max(1, Math.round((ev.loaded / ev.total) * 100)));
+        const pct = Math.min(
+          99,
+          Math.max(1, Math.round((ev.loaded / ev.total) * 100))
+        );
         options.onProgress?.(pct);
       }
     };
 
     xhr.onload = () => {
       try {
-        const { secureUrl } = parseCloudinaryResponse(xhr.status, xhr.responseText);
+        const { secureUrl } = parseCloudinaryResponse(
+          xhr.status,
+          xhr.responseText
+        );
         options.onProgress?.(100);
-        resolve(secureUrl);
+        const transformed =
+          options.resourceType === 'video'
+            ? optimizeCloudinaryVideoUrl(secureUrl, options.optimizeWidth || 720)
+            : optimizeCloudinaryImageUrl(secureUrl, options.optimizeWidth || 800);
+        resolve(transformed);
       } catch (err) {
         reject(
           err instanceof Error
             ? err
-            : new Error('Cloudinary upload failed. Please try again.')
+            : new Error('Upload Failed - Try Again')
         );
       }
     };
 
     xhr.onerror = () => {
-      reject(new Error('Network error uploading file to Cloudinary. Please check your connection.'));
+      reject(new Error('Upload Failed - Try Again'));
     };
 
     xhr.onabort = () => {

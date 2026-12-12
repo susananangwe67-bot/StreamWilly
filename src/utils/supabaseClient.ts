@@ -107,7 +107,6 @@ export interface SupabaseMovieRow {
   rating?: number | string | null;
   year?: number | string | null;
   tmdb_id?: number | string | null;
-  is_classic?: boolean | null;
 }
 
 const VALID_CATEGORIES: ReadonlyArray<Exclude<CategoryKey, 'All'>> = [
@@ -282,9 +281,8 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     backdropUrl: posterUrl,
     channelTitle: 'StreamWilly',
     approved: true,
-    frontPage: typeof row.is_classic === 'boolean' ? !row.is_classic : true,
+    frontPage: true,
     trending: true,
-    isClassic: typeof row.is_classic === 'boolean' ? row.is_classic : undefined,
     createdAt: row.created_at || undefined,
     views: 0,
     uploadedAt: row.created_at || 'StreamWilly',
@@ -631,48 +629,6 @@ export async function deleteMovieFromSupabase(
   return { ok: true };
 }
 
-export async function updateMovieClassicInSupabase(
-  movie: { id?: string; title?: string; isClassic: boolean },
-  options?: {
-    config?: Partial<SupabaseRuntimeConfig>;
-    fetchImpl?: FetchLike;
-  }
-): Promise<{ ok: boolean }> {
-  const cfg = { ...getSupabaseConfig(), ...options?.config };
-  const fetchFn = options?.fetchImpl || fetch;
-  if (!cfg.url || !cfg.publishableKey) return { ok: false };
-
-  const cleanId = String(movie.id || '').replace(/^sb-/, '').trim();
-  const cleanTitle = String(movie.title || '').trim();
-  if (!cleanId && !cleanTitle) return { ok: false };
-
-  for (const table of TABLE_CANDIDATES) {
-    const filter =
-      cleanId && !cleanId.startsWith('mov-')
-        ? `id=eq.${encodeURIComponent(cleanId)}`
-        : `title=eq.${encodeURIComponent(cleanTitle)}`;
-    try {
-      const resp = await fetchFn(
-        `${cfg.url}/rest/v1/${encodeURIComponent(table)}?${filter}`,
-        {
-          method: 'PATCH',
-          headers: buildSupabaseHeaders(cfg.publishableKey, {
-            Prefer: 'return=minimal',
-          }),
-          body: JSON.stringify({ is_classic: movie.isClassic }),
-        }
-      );
-      if (resp.ok) return { ok: true };
-      const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
-      if (errBody?.code === 'PGRST205') continue;
-      return { ok: false };
-    } catch {
-      return { ok: false };
-    }
-  }
-  return { ok: false };
-}
-
 export async function syncCuratedFunZoneToSupabase(
   trailers: AdminTrailer[],
   options?: {
@@ -771,40 +727,56 @@ export async function signUpWithSupabaseAuth(params: {
   name?: string;
   createdAt?: string;
   hasSession: boolean;
+  alreadyExists?: boolean;
+  errorCode?: string;
   error?: string;
 }> {
   const client = getSupabaseClient();
+  const cleanEmail = params.email.trim().toLowerCase();
+  const cleanName = params.name.trim();
   const homeRedirect =
     params.emailRedirectTo ||
     (typeof window !== 'undefined' ? `${window.location.origin}/` : '/');
 
   try {
     const { data, error } = await client.auth.signUp({
-      email: params.email.trim().toLowerCase(),
+      email: cleanEmail,
       password: params.password,
       options: {
         emailRedirectTo: homeRedirect,
         data: {
-          name: params.name.trim(),
-          full_name: params.name.trim(),
+          name: cleanName,
+          full_name: cleanName,
         },
       },
     });
 
     if (error) {
+      const code = String((error as { code?: string }).code || '');
+      const alreadyExists =
+        /already registered|already exists|user_already_exists/i.test(
+          `${error.message} ${code}`
+        );
       return {
         ok: false,
         hasSession: false,
+        alreadyExists,
+        errorCode: code || undefined,
         error: error.message,
       };
     }
 
+    // Supabase returns identities: [] when "Confirm email" is ON for an already-registered email
+    const identitiesEmpty =
+      Boolean(data.user) &&
+      Array.isArray(data.user?.identities) &&
+      data.user.identities.length === 0;
+
     let activeSession = data.session;
-    // If "Confirm email" is still ON in Supabase Dashboard, attempt immediate password sign-in fallback
     if (!activeSession) {
       const signInRes = await client.auth
         .signInWithPassword({
-          email: params.email.trim().toLowerCase(),
+          email: cleanEmail,
           password: params.password,
         })
         .catch(() => null);
@@ -813,11 +785,21 @@ export async function signUpWithSupabaseAuth(params: {
       }
     }
 
+    if (identitiesEmpty && !activeSession) {
+      return {
+        ok: false,
+        hasSession: false,
+        alreadyExists: true,
+        errorCode: 'user_already_exists',
+        error: 'An account with this email already exists. Please log in.',
+      };
+    }
+
     return {
       ok: Boolean(data.user),
       userId: data.user?.id,
-      email: data.user?.email || params.email.trim().toLowerCase(),
-      name: params.name.trim(),
+      email: data.user?.email || cleanEmail,
+      name: cleanName,
       createdAt: data.user?.created_at || new Date().toISOString(),
       hasSession: Boolean(activeSession),
     };
@@ -826,6 +808,48 @@ export async function signUpWithSupabaseAuth(params: {
       ok: false,
       hasSession: false,
       error: err instanceof Error ? err.message : 'Signup failed',
+    };
+  }
+}
+
+export async function signInWithSupabaseAuth(params: {
+  email: string;
+  password: string;
+}): Promise<{
+  ok: boolean;
+  userId?: string;
+  email?: string;
+  name?: string;
+  createdAt?: string;
+  error?: string;
+}> {
+  const client = getSupabaseClient();
+  const cleanEmail = params.email.trim().toLowerCase();
+  try {
+    const { data, error } = await client.auth.signInWithPassword({
+      email: cleanEmail,
+      password: params.password,
+    });
+    if (error || !data.user) {
+      return {
+        ok: false,
+        error: error?.message || 'Invalid email or password.',
+      };
+    }
+    const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+    const resolvedName =
+      String(meta.name || meta.full_name || cleanEmail.split('@')[0] || 'Viewer').trim();
+    return {
+      ok: true,
+      userId: data.user.id,
+      email: data.user.email || cleanEmail,
+      name: resolvedName,
+      createdAt: data.user.created_at || new Date().toISOString(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Login failed.',
     };
   }
 }

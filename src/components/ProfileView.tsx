@@ -223,7 +223,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     .toUpperCase();
 
   return (
-    <div className="w-full max-w-2xl mx-auto px-4 pt-3 pb-24 space-y-5">
+    <div className="w-full px-3 sm:px-5 pt-3 pb-24 space-y-5">
       {/* Header */}
       <header className="flex items-center justify-between gap-2 h-12">
         <div className="min-w-0">
@@ -275,10 +275,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <section className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 className="font-display text-base font-bold text-white">
+              <h2 className="font-display text-lg font-bold text-white">
                 Sync Your StreamWilly Account
               </h2>
-              <p className="text-xs text-neutral-400">
+              <p className="text-[15px] text-neutral-400 leading-relaxed">
                 Save My List, Continue Watching, Series Alerts &amp; Download History across devices.
               </p>
             </div>
@@ -287,14 +287,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold"
+              className="min-h-[48px] py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-[16px] font-bold"
             >
               Login
             </button>
             <button
               type="button"
               onClick={onOpenSignup}
-              className="min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold"
+              className="min-h-[48px] py-3.5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold"
             >
               Create Free Account
             </button>

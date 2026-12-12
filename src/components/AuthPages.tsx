@@ -12,6 +12,15 @@ import {
 } from 'lucide-react';
 import type { StreamWillySettings, UserAccountPublic } from '../types/streamwilly';
 import {
+  formatSignupErrorMessage,
+  isSupabaseFallbackBypassableError,
+  loginLocalFallbackAccount,
+  registerLocalFallbackAccount,
+  savePersistedUserSession,
+  validateSignupInput,
+} from '../utils/authFlow';
+import {
+  signInWithSupabaseAuth,
   signUpWithSupabaseAuth,
   upsertProfileToSupabase,
 } from '../utils/supabaseClient';
@@ -115,26 +124,20 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const validated = validateSignupInput({ name, email, password });
+    if (!validated.ok) {
+      setError(validated.error);
+      return;
+    }
+
     setBusy(true);
-    const cleanName = name.trim();
-    const cleanEmail = email.trim().toLowerCase();
+    const { name: cleanName, email: cleanEmail, password: rawPassword } = validated;
     const homeRedirect =
       typeof window !== 'undefined' ? `${window.location.origin}/` : '/';
 
     try {
-      const sbSignup = await signUpWithSupabaseAuth({
-        name: cleanName,
-        email: cleanEmail,
-        password,
-        emailRedirectTo: homeRedirect,
-      }).catch(() => ({
-        ok: false,
-        hasSession: false,
-        userId: undefined as string | undefined,
-        createdAt: undefined as string | undefined,
-        error: 'Signup failed',
-      }));
-
+      // 1. Try primary Express backend signup first (fast, immune to Supabase email rate limits)
       let backendHandled = false;
       try {
         const resp = await fetch('/api/auth/signup', {
@@ -142,29 +145,46 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            id: sbSignup.userId,
             name: cleanName,
             email: cleanEmail,
-            password,
+            password: rawPassword,
           }),
         });
-        const data = await resp.json().catch(() => null);
-        if (data) {
+        const contentType = resp.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? await resp.json().catch(() => null)
+          : null;
+
+        if (data && typeof data === 'object') {
           backendHandled = true;
           if (!resp.ok || !data.user) {
-            if (resp.status === 409 && data.error) {
-              setError(data.error);
-            } else {
-              setError('Signup failed, try again');
-            }
+            setError(
+              formatSignupErrorMessage(
+                data.error || 'Could not create account. Please try again.'
+              )
+            );
             return;
           }
+
+          // Best-effort sync to Supabase Auth & profiles in the background
+          void signUpWithSupabaseAuth({
+            name: cleanName,
+            email: cleanEmail,
+            password: rawPassword,
+            emailRedirectTo: homeRedirect,
+          }).catch(() => {});
           void upsertProfileToSupabase({
             id: data.user.id,
             email: data.user.email,
             name: data.user.name,
             created_at: data.user.createdAt || new Date().toISOString(),
           }).catch(() => {});
+
+          savePersistedUserSession({
+            user: data.user,
+            token: data.token,
+            settings: data.settings || null,
+          });
           onAuthSuccess({
             user: data.user,
             token: data.token,
@@ -174,36 +194,102 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
           return;
         }
       } catch {
-        // Fall through to Supabase-only signup below when backend is unreachable
+        // Backend unreachable or static hosting (e.g., Vercel) -> fall through to Supabase + local fallback
       }
 
-      if (!backendHandled && sbSignup.ok && sbSignup.userId) {
-        const createdAt = sbSignup.createdAt || new Date().toISOString();
-        await upsertProfileToSupabase({
-          id: sbSignup.userId,
-          email: cleanEmail,
-          name: cleanName,
-          created_at: createdAt,
-        }).catch(() => {});
-        const sbUser: UserAccountPublic = {
-          id: sbSignup.userId,
+      if (!backendHandled) {
+        const sbSignup = await signUpWithSupabaseAuth({
           name: cleanName,
           email: cleanEmail,
-          isVerified: true,
-          createdAt,
-        };
-        onAuthSuccess({
-          user: sbUser,
-          token: `sb-session-${sbSignup.userId}`,
-          settings: null,
+          password: rawPassword,
+          emailRedirectTo: homeRedirect,
         });
-        onToast(`Welcome to StreamWilly, ${sbUser.name}!`);
-        return;
-      }
 
-      setError('Signup failed, try again');
-    } catch {
-      setError('Signup failed, try again');
+        if (sbSignup.ok && sbSignup.userId) {
+          const createdAt = sbSignup.createdAt || new Date().toISOString();
+          await upsertProfileToSupabase({
+            id: sbSignup.userId,
+            email: cleanEmail,
+            name: cleanName,
+            created_at: createdAt,
+          }).catch(() => {});
+          const sbUser: UserAccountPublic = {
+            id: sbSignup.userId,
+            name: cleanName,
+            email: cleanEmail,
+            isVerified: true,
+            createdAt,
+          };
+          const token = `sb-session-${sbSignup.userId}`;
+          savePersistedUserSession({ user: sbUser, token, settings: null });
+          onAuthSuccess({ user: sbUser, token, settings: null });
+          onToast(`Welcome to StreamWilly, ${sbUser.name}!`);
+          return;
+        }
+
+        // If account already exists on Supabase Auth with matching password, log user in seamlessly
+        if (sbSignup.alreadyExists) {
+          const sbLogin = await signInWithSupabaseAuth({
+            email: cleanEmail,
+            password: rawPassword,
+          });
+          if (sbLogin.ok && sbLogin.userId) {
+            const existingUser: UserAccountPublic = {
+              id: sbLogin.userId,
+              name: sbLogin.name || cleanName,
+              email: cleanEmail,
+              isVerified: true,
+              createdAt: sbLogin.createdAt || new Date().toISOString(),
+            };
+            const token = `sb-session-${sbLogin.userId}`;
+            savePersistedUserSession({ user: existingUser, token, settings: null });
+            onAuthSuccess({ user: existingUser, token, settings: null });
+            onToast(`Welcome back, ${existingUser.name}!`);
+            return;
+          }
+          setError('An account with this email already exists. Please log in.');
+          return;
+        }
+
+        // If Supabase Auth failed due to email rate limits / confirm-email / SMTP blocks, register via Supabase profiles + local fallback
+        if (isSupabaseFallbackBypassableError(sbSignup.error, sbSignup.errorCode)) {
+          const localRes = registerLocalFallbackAccount({
+            name: cleanName,
+            email: cleanEmail,
+            password: rawPassword,
+          });
+          if (!localRes.ok) {
+            setError(localRes.error);
+            return;
+          }
+          await upsertProfileToSupabase({
+            id: localRes.user.id,
+            email: localRes.user.email,
+            name: localRes.user.name,
+            created_at: localRes.user.createdAt,
+          }).catch(() => {});
+          savePersistedUserSession({
+            user: localRes.user,
+            token: localRes.token,
+            settings: null,
+          });
+          onAuthSuccess({
+            user: localRes.user,
+            token: localRes.token,
+            settings: null,
+          });
+          onToast(`Welcome to StreamWilly, ${localRes.user.name}!`);
+          return;
+        }
+
+        setError(formatSignupErrorMessage(sbSignup.error));
+      }
+    } catch (err) {
+      setError(
+        formatSignupErrorMessage(
+          err instanceof Error ? err.message : undefined
+        )
+      );
     } finally {
       setBusy(false);
     }
@@ -213,24 +299,84 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
     e.preventDefault();
     setError(null);
     setBusy(true);
+    const cleanEmail = email.trim().toLowerCase();
     try {
-      const resp = await fetch('/api/auth/login', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.user) {
-        setError(data.error || 'Invalid email or password.');
-        return;
+      let backendHandled = false;
+      try {
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password }),
+        });
+        const contentType = resp.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? await resp.json().catch(() => null)
+          : null;
+        if (data && typeof data === 'object') {
+          backendHandled = true;
+          if (!resp.ok || !data.user) {
+            setError(data.error || 'Invalid email or password.');
+            return;
+          }
+          savePersistedUserSession({
+            user: data.user,
+            token: data.token,
+            settings: data.settings || null,
+          });
+          onAuthSuccess({
+            user: data.user,
+            token: data.token,
+            settings: data.settings || null,
+          });
+          onToast(`Welcome back, ${data.user.name}!`);
+          return;
+        }
+      } catch {
+        // Fall back to Supabase Auth / local account store when backend is unavailable
       }
-      onAuthSuccess({
-        user: data.user,
-        token: data.token,
-        settings: data.settings || null,
-      });
-      onToast(`Welcome back, ${data.user.name}!`);
+
+      if (!backendHandled) {
+        const sbLogin = await signInWithSupabaseAuth({
+          email: cleanEmail,
+          password,
+        });
+        if (sbLogin.ok && sbLogin.userId) {
+          const sbUser: UserAccountPublic = {
+            id: sbLogin.userId,
+            name: sbLogin.name || cleanEmail.split('@')[0] || 'Viewer',
+            email: sbLogin.email || cleanEmail,
+            isVerified: true,
+            createdAt: sbLogin.createdAt || new Date().toISOString(),
+          };
+          const token = `sb-session-${sbLogin.userId}`;
+          savePersistedUserSession({ user: sbUser, token, settings: null });
+          onAuthSuccess({ user: sbUser, token, settings: null });
+          onToast(`Welcome back, ${sbUser.name}!`);
+          return;
+        }
+
+        const localRes = loginLocalFallbackAccount({
+          email: cleanEmail,
+          password,
+        });
+        if (localRes.ok) {
+          savePersistedUserSession({
+            user: localRes.user,
+            token: localRes.token,
+            settings: null,
+          });
+          onAuthSuccess({
+            user: localRes.user,
+            token: localRes.token,
+            settings: null,
+          });
+          onToast(`Welcome back, ${localRes.user.name}!`);
+          return;
+        }
+
+        setError(sbLogin.error || 'Invalid email or password.');
+      }
     } catch {
       setError('Network error. Please try again.');
     } finally {

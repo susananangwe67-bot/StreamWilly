@@ -82,8 +82,6 @@ export interface MovieItem {
   approved: boolean;
   frontPage: boolean;
   trending: boolean;
-  isClassic?: boolean;
-  classicMovedAt?: string;
   createdAt?: string;
   views: number;
   uploadedAt: string;
@@ -127,8 +125,6 @@ export interface SeriesItem {
   backdropUrl: string;
   approved: boolean;
   frontPage: boolean;
-  isClassic?: boolean;
-  classicMovedAt?: string;
   createdAt?: string;
   views: number;
   cast: CastMember[];
@@ -236,17 +232,45 @@ export interface ViewerProfile {
   updatedAt: string;
 }
 
+export type LocalAdLinkType = 'whatsapp' | 'phone' | 'website';
+export type LocalAdPlacement = 'preroll' | 'feed' | 'both' | 'top_home' | 'in_feed';
+export type LocalAdMovieScope = 'all' | 'selected' | 'off';
+export type LocalAdFrequency = 'every' | 'daily' | 'hourly';
+
 export interface LocalAd {
   id: string;
   businessName: string;
+  businessPhone?: string;
+  linkType?: LocalAdLinkType;
   tagline?: string;
   imageUrl?: string;
   videoUrl?: string;
   durationSeconds?: number;
   linkUrl: string;
-  position: 'preroll' | 'top_home' | 'in_feed';
+  position: LocalAdPlacement;
+  movieScope?: LocalAdMovieScope;
+  selectedMovieIds?: string[];
+  preRollEnabled?: boolean;
+  frequency?: LocalAdFrequency;
+  durationDays?: number;
+  startDate?: string;
+  endDate?: string;
+  showOnFrontPage?: boolean;
   active: boolean;
   createdAt: string;
+}
+
+export interface AdminVaultConfig {
+  youtubeApiKey: string;
+  tmdbApiKey: string;
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  cloudinaryCloudName: string;
+  cloudinaryApiKey: string;
+  cloudinaryApiSecret: string;
+  cloudinaryUploadPreset: string;
+  appUrl: string;
+  adminPassword: string;
 }
 
 export interface AdConfig {
@@ -295,6 +319,23 @@ export interface EngagementSummary {
   subscribedByMe: boolean;
 }
 
+export type HeroSlideBadge = 'TRENDING' | 'NEW' | 'SPONSORED' | 'AD';
+
+export interface HeroBannerItemConfig {
+  id: string;
+  itemType: 'movie' | 'series' | 'ad';
+  badge?: HeroSlideBadge;
+  enabled: boolean;
+}
+
+export interface HeroBannerConfig {
+  items: HeroBannerItemConfig[];
+  pinnedId?: string;
+  maxSlides: number; // 1..5, default 5
+  intervalSeconds: 5 | 7 | 10;
+  bannerText?: string;
+}
+
 export interface CatalogPayload {
   movies: MovieItem[];
   series: SeriesItem[];
@@ -309,6 +350,10 @@ export interface CatalogPayload {
   tmdbApiConfigured: boolean;
   subscribersCount: number;
   subscribedByMe: boolean;
+  heroBanner?: HeroBannerConfig;
+  frontPageBannerText?: string;
+  frontPagePinnedIds?: string[];
+  frontPageIds?: string[];
 }
 
 // ============================================================================
@@ -494,4 +539,102 @@ export interface AdminAnalyticsPayload {
     views: boolean;
   };
 }
+
+export type VisitorRetentionDays = 7 | 14 | 30;
+export type VisitorDeviceType = 'Android' | 'iPhone' | 'Tablet' | 'Desktop';
+export type VisitorBrowserType = 'FB Lite' | 'Messenger' | 'Chrome' | 'Safari' | 'Edge' | 'Other';
+
+export interface VisitorRecord {
+  id: string;
+  visitId: string;
+  entered_at: string;
+  left_at: string | null;
+  duration_seconds: number;
+  movie_watched: string;
+  device: VisitorDeviceType;
+  city: string;
+  browser: VisitorBrowserType;
+  page: string;
+  is_new?: boolean;
+}
+
+export interface DailyStatsRow {
+  date: string; // YYYY-MM-DD (UTC)
+  total_visitors: number;
+  new_users: number;
+  returning_users: number;
+  total_watch_seconds: number;
+  top_movie: string;
+  movie_counts: Record<string, number>;
+  hourly_visitors: number[]; // length 24
+}
+
+export interface LivePresenceUser {
+  id: string;
+  visitId: string;
+  entered_at: string;
+  last_seen_at: number;
+  duration_seconds: number;
+  movie_watched: string;
+  device: VisitorDeviceType;
+  city: string;
+  browser: VisitorBrowserType;
+  page: string;
+}
+
+export interface LeftPresenceUser {
+  id: string;
+  visitId: string;
+  left_at: string;
+  duration_seconds: number;
+  movie_watched: string;
+  device: VisitorDeviceType;
+  city: string;
+  page: string;
+}
+
+export interface LiveVisitorsPayload {
+  liveCount: number;
+  liveUsers: LivePresenceUser[];
+  leftUsers: LeftPresenceUser[];
+  todayVisitors: VisitorRecord[];
+  totals: {
+    visitorsToday: number;
+    visitorsThisWeek: number;
+    visitorsThisMonth: number;
+    watchSecondsToday: number;
+    topMovieToday: { title: string; count: number } | null;
+    topMovieThisWeek: { title: string; count: number } | null;
+    newUsersToday: number;
+    returningUsersToday: number;
+  };
+  charts: {
+    hourlyToday: Array<{ hour: number; label: string; count: number }>;
+    weeklyDays: Array<{ date: string; label: string; count: number }>;
+    topMoviesWeek: Array<{ title: string; count: number }>;
+  };
+  retention: {
+    autoCleanEnabled: boolean;
+    keepDays: VisitorRetentionDays;
+    lastCleanedAt: string | null;
+    lastDeletedCount: number;
+  };
+  storage: {
+    estimatedBytes: number;
+    estimatedMb: number;
+    maxMb: number;
+    percentUsed: number;
+    totalRows: number;
+    maxRows: number;
+    status: 'safe' | 'warning';
+    visitorsRowCount: number;
+    dailyStatsRowCount: number;
+  };
+  supabaseTablesMissing?: {
+    visitors: boolean;
+    dailyStats: boolean;
+  };
+  setupSql: string;
+}
+
 

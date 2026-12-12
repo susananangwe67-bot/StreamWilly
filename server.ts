@@ -10,14 +10,18 @@ import {
   computeAdminStats,
   loadStore,
   saveStore,
+  syncVaultToRuntimeEnv,
   type PersistentStore,
 } from './src/server/store';
 import {
-  getArchiveOrgClassicCatalog,
-  resolveArchiveOrgMediaFiles,
-} from './src/server/archiveOrgClassicService';
-import { Readable } from 'stream';
-import { sanitizeArchiveIdentifier } from './src/utils/archiveOrgClassic';
+  buildLiveVisitorsPayload,
+  performAutoCleanNow,
+  recordVisitEnter,
+  recordVisitHeartbeat,
+  recordVisitLeave,
+  startVisitorCleanupScheduler,
+} from './src/server/liveVisitors';
+import { sanitizeRetentionDays } from './src/utils/liveVisitors';
 import {
   generateSixDigitCode,
   hashUserPassword,
@@ -34,12 +38,14 @@ import {
   type StoredUserAccount,
 } from './src/server/userAuth';
 import {
+  enrichMoviesWithUniqueTmdbPosters,
   extractTmdbIdFromInput,
   fetchTmdbById,
   fetchTmdbCastAndDetails,
   fetchTmdbCuratedFunZoneTrailers,
   fetchTmdbFunZoneTrailers,
   fetchTmdbTrendingCatalog,
+  lookupTmdbWithDiagnostics,
 } from './src/server/tmdb';
 import type {
   AdminTrailer,
@@ -60,6 +66,16 @@ import type {
   ViewerProfile,
   WatchProgressItem,
 } from './src/types/streamwilly';
+import {
+  buildAdClickHref,
+  isLocalAdExpired,
+} from './src/utils/adsEngine';
+import { EMPTY_ADMIN_VAULT, normalizeAdminVault } from './src/utils/adminVault';
+import {
+  DEFAULT_HERO_BANNER_CONFIG,
+  sanitizeHeroBannerConfig,
+} from './src/utils/frontPageSelection';
+import { mapTmdbGenresToCategory } from './src/utils/tmdbLookup';
 import {
   SUPABASE_ANALYTICS_SQL,
   buildAdminAnalyticsPayload,
@@ -82,7 +98,6 @@ import {
   insertMovieToSupabase,
   recordViewToSupabase,
   syncCuratedFunZoneToSupabase,
-  updateMovieClassicInSupabase,
   upsertProfileToSupabase,
 } from './src/utils/supabaseClient';
 import {
@@ -285,7 +300,7 @@ function normalizeEngagementTargetType(raw: unknown): EngagementTargetType {
 function mergeMoviesWithSupabase(
   localMovies: MovieItem[],
   supabaseMovies: MovieItem[],
-  classicOverrides: Record<string, boolean> = {}
+  frontPageOverrides: Record<string, boolean> = {}
 ): MovieItem[] {
   const byKey = new Map<string, MovieItem>();
   const normalizedLocal = localMovies.map((m) => ({
@@ -294,24 +309,23 @@ function mergeMoviesWithSupabase(
     backdropUrl: resolvePosterUrl(m.backdropUrl || m.posterUrl, m.category),
   }));
 
-  const applyClassicOverride = (item: MovieItem, localMatch?: MovieItem): MovieItem => {
+  const applyFrontPageOverride = (
+    item: MovieItem,
+    localMatch?: MovieItem
+  ): MovieItem => {
     const override =
-      classicOverrides[item.id] ??
-      (localMatch ? classicOverrides[localMatch.id] : undefined);
-    const resolvedClassic =
+      frontPageOverrides[item.id] ??
+      (localMatch ? frontPageOverrides[localMatch.id] : undefined);
+    const resolvedFrontPage =
       typeof override === 'boolean'
         ? override
-        : typeof localMatch?.isClassic === 'boolean'
-          ? localMatch.isClassic
-          : item.isClassic;
-    if (typeof resolvedClassic === 'boolean') {
-      return {
-        ...item,
-        isClassic: resolvedClassic,
-        frontPage: resolvedClassic ? false : item.frontPage,
-      };
-    }
-    return item;
+        : typeof localMatch?.frontPage === 'boolean'
+          ? localMatch.frontPage
+          : item.frontPage;
+    return {
+      ...item,
+      frontPage: resolvedFrontPage,
+    };
   };
 
   for (const sm of supabaseMovies) {
@@ -321,7 +335,7 @@ function mergeMoviesWithSupabase(
     );
     byKey.set(
       key,
-      applyClassicOverride(
+      applyFrontPageOverride(
         {
           ...sm,
           tmdbId: sm.tmdbId || localMatch?.tmdbId,
@@ -346,7 +360,7 @@ function mergeMoviesWithSupabase(
   for (const lm of normalizedLocal) {
     const key = lm.title.trim().toLowerCase() || lm.id;
     if (!byKey.has(key)) {
-      byKey.set(key, applyClassicOverride(lm));
+      byKey.set(key, applyFrontPageOverride(lm));
     }
   }
 
@@ -596,18 +610,34 @@ async function startServer() {
       ? store.subscriptions.some((s) => s.userId === viewerId)
       : false;
 
+    const effectiveTmdbKey =
+      store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
+    const effectiveYtKey =
+      store.vault?.youtubeApiKey || process.env.YOUTUBE_API_KEY || '';
+
     const localApprovedMovies = store.movies.filter((m) => m.approved);
     const sbMoviesRes = await fetchMoviesFromSupabase().catch(() => ({
       ok: false,
       movies: [] as MovieItem[],
       funZoneTrailers: [] as AdminTrailer[],
     }));
-    const approvedMovies = mergeMoviesWithSupabase(
+    const frontPageOverrides = store.frontPageOverrides || {};
+    const mergedApprovedMovies = mergeMoviesWithSupabase(
       localApprovedMovies,
       sbMoviesRes.ok ? sbMoviesRes.movies : [],
-      store.classicOverrides || {}
+      frontPageOverrides
     );
-    const approvedSeries = store.series.filter((s) => s.approved);
+    const approvedMovies = await enrichMoviesWithUniqueTmdbPosters(
+      mergedApprovedMovies,
+      effectiveTmdbKey
+    );
+    const approvedSeries = store.series
+      .filter((s) => s.approved)
+      .map((s) =>
+        typeof frontPageOverrides[s.id] === 'boolean'
+          ? { ...s, frontPage: frontPageOverrides[s.id] }
+          : s
+      );
     const tmdbTrending = await fetchTmdbTrendingCatalog();
 
     const inAppMovies = [...approvedMovies, ...tmdbTrending.movies];
@@ -617,7 +647,7 @@ async function startServer() {
       fetchTmdbCuratedFunZoneTrailers(),
     ]);
 
-    if (!funZoneSupabaseSyncPromise && curatedFunZonePool.length > 0 && process.env.TMDB_API_KEY) {
+    if (!funZoneSupabaseSyncPromise && curatedFunZonePool.length > 0 && effectiveTmdbKey) {
       funZoneSupabaseSyncPromise = syncCuratedFunZoneToSupabase(curatedFunZonePool)
         .then(() => {})
         .catch(() => {});
@@ -654,16 +684,32 @@ async function startServer() {
       };
     }
 
+    const nowMs = Date.now();
+    const activeLocalAds = store.localAds.filter(
+      (ad) => ad.active && !isLocalAdExpired(ad, nowMs)
+    );
+    const heroBanner = store.heroBanner
+      ? sanitizeHeroBannerConfig(store.heroBanner)
+      : { ...DEFAULT_HERO_BANNER_CONFIG };
+
     res.json({
       movies: approvedMovies,
       series: approvedSeries,
       trailers: funzoneTrailers,
       tmdbTrending,
       trailerEngagement,
-      localAds: store.localAds.filter((ad) => ad.active),
+      localAds: activeLocalAds,
       adConfig: store.adConfig,
-      youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
-      tmdbApiConfigured: Boolean(process.env.TMDB_API_KEY),
+      heroBanner,
+      frontPageBannerText:
+        store.frontPageBannerText || heroBanner.bannerText || '',
+      frontPagePinnedIds: heroBanner.pinnedId
+        ? [heroBanner.pinnedId]
+        : store.frontPagePinnedIds || [],
+      frontPageIds: store.frontPageIds || [],
+      frontPageOverrides: store.frontPageOverrides || {},
+      youtubeApiConfigured: Boolean(effectiveYtKey),
+      tmdbApiConfigured: Boolean(effectiveTmdbKey),
       subscribersCount,
       subscribedByMe,
     });
@@ -673,7 +719,7 @@ async function startServer() {
   app.get('/api/tmdb/trending', async (_req, res) => {
     const trending = await fetchTmdbTrendingCatalog();
     res.json({
-      configured: Boolean(process.env.TMDB_API_KEY),
+      configured: Boolean(store.vault?.tmdbApiKey || process.env.TMDB_API_KEY),
       movies: trending.movies,
       series: trending.series,
     });
@@ -683,12 +729,14 @@ async function startServer() {
     const kind = req.query.kind === 'tv' ? 'tv' : 'movie';
     const rawTmdbId = Number(req.query.tmdbId || 0);
     const title = String(req.query.title || '').trim();
+    const apiKey =
+      store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
 
     const details =
       rawTmdbId > 0
-        ? await fetchTmdbById(rawTmdbId, kind)
+        ? await fetchTmdbById(rawTmdbId, kind, apiKey)
         : title
-          ? await fetchTmdbCastAndDetails(title, kind)
+          ? await fetchTmdbCastAndDetails(title, kind, apiKey)
           : null;
 
     if (!details) {
@@ -710,24 +758,22 @@ async function startServer() {
     });
   });
 
-  // Live TMDB Metadata Lookup for Admin Add Movie / Series forms
-  app.get('/api/tmdb/lookup', async (req, res) => {
+  const handleTmdbLookupRequest = async (req: Request, res: Response) => {
     const kind = req.query.kind === 'tv' ? 'tv' : 'movie';
-    const rawTmdbInput = String(req.query.tmdbId || '').trim();
+    const rawTmdbInput = String(req.query.tmdbId || req.query.id || '').trim();
     const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
-    const title = String(req.query.title || '').trim();
-    const apiKey = (process.env.TMDB_API_KEY || '').trim();
+    const title = String(req.query.title || req.query.q || '').trim();
+    const headerKey = String(req.headers['x-tmdb-key'] || '').trim();
+    const queryKey = String(req.query.key || '').trim();
+    const apiKey = (
+      headerKey ||
+      queryKey ||
+      store.vault?.tmdbApiKey ||
+      process.env.TMDB_API_KEY ||
+      ''
+    ).trim();
 
-    if (!apiKey) {
-      res.json({
-        configured: false,
-        found: false,
-        error: 'TMDB_API_KEY is missing in server Environment Variables.',
-      });
-      return;
-    }
-
-    if (!parsedTmdbId && !title) {
+    if (!parsedTmdbId && !title && apiKey) {
       res.status(400).json({
         configured: true,
         found: false,
@@ -736,14 +782,29 @@ async function startServer() {
       return;
     }
 
-    const details = parsedTmdbId
-      ? await fetchTmdbById(parsedTmdbId, kind)
-      : await fetchTmdbCastAndDetails(title, kind);
+    const lookup = await lookupTmdbWithDiagnostics({
+      tmdbId: parsedTmdbId,
+      title,
+      kind,
+      apiKeyOverride: apiKey,
+    });
 
-    const found = Boolean(details.tmdbId || details.title || details.posterUrl);
+    if (lookup.error && !lookup.found) {
+      res.status(lookup.statusCode || 400).json({
+        configured: !lookup.missingKey,
+        found: false,
+        error: lookup.error,
+      });
+      return;
+    }
+
+    const details = lookup.result;
+    const runtimeMinutes = details.runtimeMinutes || null;
+    const durationSeconds = runtimeMinutes ? runtimeMinutes * 60 : 5700;
+
     res.json({
       configured: true,
-      found,
+      found: lookup.found,
       tmdbId: details.tmdbId,
       title: details.title,
       posterUrl: details.posterUrl,
@@ -751,11 +812,22 @@ async function startServer() {
       overview: details.overview,
       year: details.year,
       rating: details.rating,
+      runtimeMinutes,
+      durationSeconds,
+      durationLabel: formatDuration(durationSeconds),
       genres: details.genres,
+      suggestedCategory: mapTmdbGenresToCategory(
+        details.genres,
+        details.originCountries
+      ),
       trailerYoutubeId: details.trailerYoutubeId,
       cast: details.cast,
     });
-  });
+  };
+
+  // Live TMDB Metadata Lookup (/api/tmdb and /api/tmdb/lookup)
+  app.get('/api/tmdb', handleTmdbLookupRequest);
+  app.get('/api/tmdb/lookup', handleTmdbLookupRequest);
 
   // Continue Watching (watch_progress) persistence
   app.get('/api/watch-progress', (req, res) => {
@@ -1244,79 +1316,84 @@ async function startServer() {
   // ============================================================================
 
   app.post('/api/auth/signup', async (req, res) => {
-    const name = String(req.body?.name || '').trim().slice(0, 80);
-    const email = normalizeEmail(String(req.body?.email || ''));
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const requestedId =
-      typeof req.body?.id === 'string' && req.body.id.trim()
-        ? req.body.id.trim()
-        : '';
+    try {
+      const name = String(req.body?.name || '').trim().slice(0, 80);
+      const email = normalizeEmail(String(req.body?.email || ''));
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const requestedId =
+        typeof req.body?.id === 'string' && req.body.id.trim()
+          ? req.body.id.trim()
+          : '';
 
-    if (name.length < 2) {
-      res.status(400).json({ error: 'Please enter your name (at least 2 characters).' });
-      return;
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Please enter your name (at least 2 characters).' });
+        return;
+      }
+      if (!isValidEmail(email)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (password.length < 6 || password.length > 100) {
+        res.status(400).json({ error: 'Password must be between 6 and 100 characters.' });
+        return;
+      }
+
+      const safety = checkContentSafety([name]);
+      if (!safety.safe) {
+        res.status(400).json({ error: 'Name violates community guidelines.' });
+        return;
+      }
+
+      const existing = store.users.find((u) => u.email === email);
+      if (existing && existing.isVerified) {
+        res.status(409).json({ error: 'An account with this email already exists.' });
+        return;
+      }
+
+      const passwordHash = hashUserPassword(password);
+      let account: StoredUserAccount;
+
+      if (existing) {
+        existing.name = name;
+        existing.passwordHash = passwordHash;
+        existing.isVerified = true;
+        existing.verificationCode = undefined;
+        existing.verificationCodeExpiry = undefined;
+        account = existing;
+      } else {
+        account = {
+          id: requestedId || crypto.randomUUID(),
+          name,
+          email,
+          passwordHash,
+          isVerified: true,
+          createdAt: new Date().toISOString(),
+        };
+        store.users.unshift(account);
+      }
+
+      saveStore(store);
+
+      // Best-effort sync to Supabase profiles table without blocking signup success
+      void upsertProfileToSupabase({
+        id: account.id,
+        email: account.email,
+        name: account.name,
+        created_at: account.createdAt,
+      }).catch(() => {});
+
+      const token = issueUserToken(account.id, SESSION_SECRET);
+      setUserSessionCookie(req, res, token);
+      res.status(201).json({
+        ok: true,
+        user: toPublicUser(account),
+        token,
+        settings: store.userSettings[account.id] || null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to create account right now.';
+      res.status(500).json({ error: msg });
     }
-    if (!isValidEmail(email)) {
-      res.status(400).json({ error: 'Please enter a valid email address.' });
-      return;
-    }
-    if (password.length < 6 || password.length > 100) {
-      res.status(400).json({ error: 'Password must be between 6 and 100 characters.' });
-      return;
-    }
-
-    const safety = checkContentSafety([name]);
-    if (!safety.safe) {
-      res.status(400).json({ error: 'Name violates community guidelines.' });
-      return;
-    }
-
-    const existing = store.users.find((u) => u.email === email);
-    if (existing && existing.isVerified) {
-      res.status(409).json({ error: 'An account with this email already exists.' });
-      return;
-    }
-
-    const passwordHash = hashUserPassword(password);
-    let account: StoredUserAccount;
-
-    if (existing) {
-      existing.name = name;
-      existing.passwordHash = passwordHash;
-      existing.isVerified = true;
-      existing.verificationCode = undefined;
-      existing.verificationCodeExpiry = undefined;
-      account = existing;
-    } else {
-      account = {
-        id: requestedId || crypto.randomUUID(),
-        name,
-        email,
-        passwordHash,
-        isVerified: true,
-        createdAt: new Date().toISOString(),
-      };
-      store.users.unshift(account);
-    }
-
-    saveStore(store);
-
-    // Best-effort sync to Supabase profiles table without blocking signup success
-    void upsertProfileToSupabase({
-      id: account.id,
-      email: account.email,
-      name: account.name,
-      created_at: account.createdAt,
-    }).catch(() => {});
-
-    const token = issueUserToken(account.id, SESSION_SECRET);
-    setUserSessionCookie(req, res, token);
-    res.status(201).json({
-      ok: true,
-      user: toPublicUser(account),
-      token,
-      settings: store.userSettings[account.id] || null,
-    });
   });
 
   app.post('/api/auth/verify', (req, res) => {
@@ -1890,24 +1967,57 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Protected Admin Overview (includes Movies, Series, Admin Trailers, Feedback, Requests, Reports, Messages, Ads)
+  // Protected Admin Overview (includes Movies, Series, Admin Trailers, Feedback, Requests, Reports, Messages, Ads, HeroBanner, Vault)
   app.get('/api/admin/overview', requireAdminAuth, async (_req, res) => {
-    const sbMoviesRes = await fetchMoviesFromSupabase().catch(() => ({
-      ok: false,
-      movies: [] as MovieItem[],
-      error: undefined as string | undefined,
-    }));
-    const mergedMovies = mergeMoviesWithSupabase(
+    const effectiveTmdbKey =
+      store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
+    const effectiveYtKey =
+      store.vault?.youtubeApiKey || process.env.YOUTUBE_API_KEY || '';
+
+    const [sbMoviesRes, tmdbTrending] = await Promise.all([
+      fetchMoviesFromSupabase().catch(() => ({
+        ok: false,
+        movies: [] as MovieItem[],
+        error: undefined as string | undefined,
+      })),
+      fetchTmdbTrendingCatalog().catch(() => ({
+        movies: [] as MovieItem[],
+        series: [] as SeriesItem[],
+      })),
+    ]);
+    const frontPageOverrides = store.frontPageOverrides || {};
+    const mergedRawMovies = mergeMoviesWithSupabase(
       store.movies,
       sbMoviesRes.ok ? sbMoviesRes.movies : [],
-      store.classicOverrides || {}
+      frontPageOverrides
     );
-    const tempStore = { ...store, movies: mergedMovies };
+    const mergedMovies = await enrichMoviesWithUniqueTmdbPosters(
+      mergedRawMovies,
+      effectiveTmdbKey
+    );
+    const syncedSeries = store.series.map((s) =>
+      typeof frontPageOverrides[s.id] === 'boolean'
+        ? { ...s, frontPage: frontPageOverrides[s.id] }
+        : s
+    );
+    const tempStore = { ...store, movies: mergedMovies, series: syncedSeries };
+    const heroBanner = store.heroBanner
+      ? sanitizeHeroBannerConfig(store.heroBanner)
+      : { ...DEFAULT_HERO_BANNER_CONFIG };
     res.json({
       stats: computeAdminStats(tempStore),
       dashboardV2: computeAdminDashboardV2(tempStore),
       movies: mergedMovies,
-      series: store.series,
+      series: syncedSeries,
+      tmdbTrending,
+      heroBanner,
+      frontPageBannerText:
+        store.frontPageBannerText || heroBanner.bannerText || '',
+      frontPagePinnedIds: heroBanner.pinnedId
+        ? [heroBanner.pinnedId]
+        : store.frontPagePinnedIds || [],
+      frontPageIds: store.frontPageIds || [],
+      frontPageOverrides,
       trailers: store.trailers,
       feedback: store.feedback,
       requests: store.requests,
@@ -1916,11 +2026,121 @@ async function startServer() {
       channels: store.channels,
       localAds: store.localAds,
       adConfig: store.adConfig,
-      youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
-      tmdbApiConfigured: Boolean(process.env.TMDB_API_KEY),
+      vault: store.vault || { ...EMPTY_ADMIN_VAULT },
+      youtubeApiConfigured: Boolean(effectiveYtKey),
+      tmdbApiConfigured: Boolean(effectiveTmdbKey),
       supabaseMoviesOk: sbMoviesRes.ok,
       supabaseMoviesError: sbMoviesRes.error || null,
     });
+  });
+
+  // Protected: Admin Vault ("MY APP DOCUMENTS / VAULT")
+  app.get('/api/admin/vault', requireAdminAuth, (_req, res) => {
+    res.json({
+      vault: store.vault || { ...EMPTY_ADMIN_VAULT },
+    });
+  });
+
+  app.put('/api/admin/vault', requireAdminAuth, (req, res) => {
+    const incoming = req.body?.vault && typeof req.body.vault === 'object'
+      ? req.body.vault
+      : req.body;
+    const nextVault = normalizeAdminVault({
+      ...(store.vault || EMPTY_ADMIN_VAULT),
+      ...(incoming || {}),
+    });
+    store.vault = nextVault;
+    syncVaultToRuntimeEnv(nextVault);
+    saveStore(store);
+    res.json({ ok: true, vault: nextVault });
+  });
+
+  app.post('/api/admin/vault/test', requireAdminAuth, async (req, res) => {
+    const service = String(req.body?.service || '').trim().toLowerCase();
+    const value = String(req.body?.value || '').trim();
+    const vault = store.vault || EMPTY_ADMIN_VAULT;
+
+    try {
+      if (service === 'tmdb') {
+        const key = value || vault.tmdbApiKey || process.env.TMDB_API_KEY || '';
+        if (!key) {
+          res.json({ ok: false, message: 'Missing TMDB API Key' });
+          return;
+        }
+        const diag = await lookupTmdbWithDiagnostics({
+          tmdbId: 10994,
+          kind: 'movie',
+          apiKeyOverride: key,
+        });
+        res.json({
+          ok: diag.found && !diag.invalidKey,
+          message: diag.found ? 'TMDB Connected' : diag.error || 'Invalid TMDB Key',
+        });
+        return;
+      }
+
+      if (service === 'youtube') {
+        const key = value || vault.youtubeApiKey || process.env.YOUTUBE_API_KEY || '';
+        if (!key) {
+          res.json({ ok: false, message: 'Missing YouTube API Key' });
+          return;
+        }
+        const url = `https://www.googleapis.com/youtube/v3/videos?part=id&id=aqz-KE-bpKQ&key=${encodeURIComponent(key)}`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        res.json({
+          ok: resp.ok,
+          message: resp.ok ? 'YouTube API Connected' : `HTTP ${resp.status}`,
+        });
+        return;
+      }
+
+      if (service === 'supabase') {
+        const sbUrl = (value || vault.supabaseUrl || process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+        const sbKey = (
+          String(req.body?.secondaryValue || '').trim() ||
+          vault.supabaseAnonKey ||
+          process.env.SUPABASE_ANON_KEY ||
+          ''
+        );
+        if (!sbUrl || !sbKey) {
+          res.json({ ok: false, message: 'Enter both Supabase URL and Anon/Publishable Key' });
+          return;
+        }
+        const resp = await fetch(`${sbUrl}/rest/v1/`, {
+          headers: { apikey: sbKey },
+          signal: AbortSignal.timeout(5000),
+        });
+        res.json({
+          ok: resp.ok || resp.status === 404 || resp.status === 401 ? resp.status < 500 : false,
+          message: resp.ok ? 'Supabase Connected' : `Supabase reachable (HTTP ${resp.status})`,
+        });
+        return;
+      }
+
+      if (service === 'cloudinary') {
+        const cloudName = value || vault.cloudinaryCloudName;
+        if (!cloudName || !/^[a-zA-Z0-9_-]+$/.test(cloudName)) {
+          res.json({ ok: false, message: 'Enter a valid Cloudinary Cloud Name' });
+          return;
+        }
+        res.json({ ok: true, message: `Cloudinary configured (${cloudName})` });
+        return;
+      }
+
+      if (service === 'appurl') {
+        const u = value || vault.appUrl;
+        const ok = /^https?:\/\/.+/.test(u);
+        res.json({ ok, message: ok ? 'Live App URL valid' : 'Must start with https://' });
+        return;
+      }
+
+      res.json({ ok: Boolean(value), message: value ? 'Saved in Vault' : 'Empty value' });
+    } catch (err) {
+      res.json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Connection test failed',
+      });
+    }
   });
 
   // Admin Analytics: Total Users (+New Today), Newest 10 Guests, Total Views, Most Watched (Week / Month / All)
@@ -1944,7 +2164,7 @@ async function startServer() {
     const mergedMovies = mergeMoviesWithSupabase(
       store.movies,
       sbMoviesRes.ok ? sbMoviesRes.movies : [],
-      store.classicOverrides || {}
+      store.frontPageOverrides || {}
     );
 
     const mergedProfiles: AnalyticsProfileRow[] = [
@@ -2017,6 +2237,70 @@ async function startServer() {
     res.json({
       ...payload,
       setupSql: SUPABASE_ANALYTICS_SQL,
+    });
+  });
+
+  // --- Lightweight Anonymous Visitor Tracking (No login required, <200 bytes/visit) ---
+  const parseBeaconBody = (raw: unknown): Record<string, unknown> => {
+    if (!raw) return {};
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+      } catch {
+        return {};
+      }
+    }
+    if (typeof raw === 'object') return raw as Record<string, unknown>;
+    return {};
+  };
+
+  app.post('/api/track/enter', (req, res) => {
+    const body = parseBeaconBody(req.body);
+    const ua = String(req.headers['user-agent'] || '');
+    const result = recordVisitEnter(store, body, ua, req.headers);
+    res.status(200).json({ ok: true, id: result.visit.id, visitId: result.visit.visitId });
+  });
+
+  // IN-MEMORY ONLY heartbeat: does NOT write to database or Supabase
+  app.post('/api/track/heartbeat', (req, res) => {
+    const body = parseBeaconBody(req.body);
+    const ua = String(req.headers['user-agent'] || '');
+    recordVisitHeartbeat(store, body, ua, req.headers);
+    res.status(200).json({ ok: true });
+  });
+
+  // Supports navigator.sendBeacon (text/plain JSON) as well as application/json
+  app.post('/api/track/leave', express.text({ type: 'text/*', limit: '2kb' }), (req, res) => {
+    const body = parseBeaconBody(req.body);
+    const ua = String(req.headers['user-agent'] || '');
+    recordVisitLeave(store, body, ua, req.headers);
+    res.status(200).json({ ok: true });
+  });
+
+  // Admin-only: LIVE VISITORS - WHO IS IN MY APP NOW
+  app.get('/api/admin/live-visitors', requireAdminAuth, (_req, res) => {
+    res.json(buildLiveVisitorsPayload(store));
+  });
+
+  app.patch('/api/admin/live-visitors/settings', requireAdminAuth, (req, res) => {
+    if (typeof req.body?.autoCleanEnabled === 'boolean') {
+      store.visitorAutoCleanEnabled = req.body.autoCleanEnabled;
+    }
+    if (req.body?.keepDays !== undefined) {
+      store.visitorRetentionDays = sanitizeRetentionDays(req.body.keepDays);
+    }
+    saveStore(store);
+    res.json(buildLiveVisitorsPayload(store));
+  });
+
+  app.post('/api/admin/live-visitors/clean', requireAdminAuth, (_req, res) => {
+    const cleanRes = performAutoCleanNow(store);
+    res.json({
+      ok: true,
+      deletedCount: cleanRes.deletedCount,
+      keepDays: cleanRes.keepDays,
+      payload: buildLiveVisitorsPayload(store),
     });
   });
 
@@ -2211,9 +2495,11 @@ async function startServer() {
     const cleanInputTitle =
       rawTitle.replace(/\s*[-|]\s*full\s+movie.*/i, '').trim() || rawTitle;
 
+    const effectiveTmdbKey =
+      store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
     const tmdb = parsedTmdbId
-      ? await fetchTmdbById(parsedTmdbId, 'movie')
-      : await fetchTmdbCastAndDetails(cleanInputTitle, 'movie');
+      ? await fetchTmdbById(parsedTmdbId, 'movie', effectiveTmdbKey)
+      : await fetchTmdbCastAndDetails(cleanInputTitle, 'movie', effectiveTmdbKey);
 
     const cleanTitle = cleanInputTitle || tmdb.title || 'Untitled Movie';
     if (!hasUploadedVideo && !youtubeId && tmdb.trailerYoutubeId) {
@@ -2224,7 +2510,7 @@ async function startServer() {
     let durationSeconds = rawDurationMins > 0 ? Math.round(rawDurationMins * 60) : 5700;
     let ytThumb: string | null = null;
     let ytDesc: string | null = null;
-    const ytKey = (process.env.YOUTUBE_API_KEY || '').trim();
+    const ytKey = (store.vault?.youtubeApiKey || process.env.YOUTUBE_API_KEY || '').trim();
     if (ytKey && youtubeId) {
       try {
         const details = await fetchYouTubeVideosDetails([youtubeId], ytKey);
@@ -2265,7 +2551,7 @@ async function startServer() {
     }
 
     const resolvedYear =
-      rawYear >= 1950 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
+      rawYear >= 1915 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
 
     const useTmdbGenres =
       req.body?.useTmdbGenres === true || !Array.isArray(req.body?.genres) || req.body.genres.length === 0;
@@ -2304,7 +2590,8 @@ async function startServer() {
       category
     );
     const resolvedBackdropUrl = resolvePosterUrl(
-      tmdb.backdropUrl ||
+      String(req.body?.backdropUrl || '').trim() ||
+        tmdb.backdropUrl ||
         (hasUploadedPoster ? rawPosterUrl : '') ||
         resolvedPosterUrl,
       category
@@ -2328,18 +2615,10 @@ async function startServer() {
       description: movieDescription,
       poster_url: resolvedPosterUrl,
       video_url: hasUploadedVideo ? rawVideoUrl : undefined,
-    });
-
-    if (!sbInsert.ok) {
-      res.status(400).json({
-        error: sbInsert.error || 'Failed to save movie to Supabase.',
-        supabaseCode: sbInsert.code || null,
-      });
-      return;
-    }
+    }).catch(() => ({ ok: false, movie: undefined, table: undefined, error: 'Offline fallback' }));
 
     const newMovie: MovieItem = {
-      id: sbInsert.movie?.id || `mov-${crypto.randomUUID().slice(0, 8)}`,
+      id: (sbInsert.ok && sbInsert.movie?.id) ? sbInsert.movie.id : `mov-${crypto.randomUUID().slice(0, 8)}`,
       youtubeId,
       youtubeUrl: resolvedYoutubeUrl || undefined,
       trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
@@ -2432,15 +2711,33 @@ async function startServer() {
     });
   });
 
-  // Protected: Approve, toggle Front Page, Move/Restore Classic, or update Genres / Age Rating
+  // Protected: Approve, toggle Front Page, or update Genres / Age Rating
   app.patch('/api/admin/movies/:id', requireAdminAuth, async (req, res) => {
     const movieId = String(req.params.id || '').trim();
     const movie = store.movies.find((m) => m.id === movieId);
+    const isExternalCatalogId =
+      movieId.startsWith('sb-') || movieId.startsWith('tmdb-');
 
-    if (!movie && !movieId.startsWith('sb-')) {
+    if (!movie && !isExternalCatalogId) {
       res.status(404).json({ error: 'Movie not found' });
       return;
     }
+
+    const syncFrontPageFlag = (id: string, enabled: boolean) => {
+      store.frontPageOverrides = store.frontPageOverrides || {};
+      store.frontPageOverrides[id] = enabled;
+      const currentIds = Array.isArray(store.frontPageIds)
+        ? [...store.frontPageIds]
+        : [];
+      if (enabled) {
+        if (!currentIds.includes(id)) {
+          currentIds.push(id);
+        }
+        store.frontPageIds = currentIds;
+      } else {
+        store.frontPageIds = currentIds.filter((item) => item !== id);
+      }
+    };
 
     if (movie) {
       if (typeof req.body?.approved === 'boolean') {
@@ -2448,15 +2745,7 @@ async function startServer() {
       }
       if (typeof req.body?.frontPage === 'boolean') {
         movie.frontPage = req.body.frontPage;
-      }
-      if (typeof req.body?.isClassic === 'boolean') {
-        movie.isClassic = req.body.isClassic;
-        movie.classicMovedAt = req.body.isClassic
-          ? new Date().toISOString()
-          : undefined;
-        movie.frontPage = !req.body.isClassic;
-        store.classicOverrides = store.classicOverrides || {};
-        store.classicOverrides[movie.id] = req.body.isClassic;
+        syncFrontPageFlag(movie.id, req.body.frontPage);
       }
       if (req.body?.genres !== undefined) {
         movie.genres = normalizeGenresInput(req.body.genres, movie.genres);
@@ -2465,34 +2754,127 @@ async function startServer() {
         movie.ageRating = normalizeAgeRating(req.body.ageRating);
       }
       saveStore(store);
-      if (typeof req.body?.isClassic === 'boolean') {
-        void updateMovieClassicInSupabase({
-          id: movie.id,
-          title: movie.title,
-          isClassic: req.body.isClassic,
-        }).catch(() => {});
-      }
-      res.json({ movie, stats: computeAdminStats(store) });
+      res.json({
+        movie,
+        frontPageIds: store.frontPageIds || [],
+        frontPageOverrides: store.frontPageOverrides || {},
+        stats: computeAdminStats(store),
+      });
       return;
     }
 
-    // Supabase-backed movie not present in store.movies yet
-    if (typeof req.body?.isClassic === 'boolean') {
-      store.classicOverrides = store.classicOverrides || {};
-      store.classicOverrides[movieId] = req.body.isClassic;
+    if (typeof req.body?.frontPage === 'boolean') {
+      syncFrontPageFlag(movieId, req.body.frontPage);
       saveStore(store);
-      void updateMovieClassicInSupabase({
-        id: movieId,
-        isClassic: req.body.isClassic,
-      }).catch(() => {});
     }
     res.json({
       movie: {
         id: movieId,
-        isClassic:
-          typeof req.body?.isClassic === 'boolean' ? req.body.isClassic : undefined,
+        frontPage:
+          typeof req.body?.frontPage === 'boolean' ? req.body.frontPage : undefined,
       },
+      frontPageIds: store.frontPageIds || [],
+      frontPageOverrides: store.frontPageOverrides || {},
       stats: computeAdminStats(store),
+    });
+  });
+
+  app.put('/api/admin/front-page', requireAdminAuth, (req, res) => {
+    const resetAuto = req.body?.resetAuto === true;
+    if (resetAuto) {
+      store.heroBanner = { ...DEFAULT_HERO_BANNER_CONFIG };
+      store.frontPageBannerText = '';
+      store.frontPagePinnedIds = [];
+      store.frontPageIds = [];
+      store.frontPageOverrides = {};
+      for (const m of store.movies) {
+        m.frontPage = true;
+      }
+      for (const s of store.series) {
+        s.frontPage = true;
+      }
+      saveStore(store);
+      res.json({
+        heroBanner: store.heroBanner,
+        frontPageBannerText: '',
+        frontPagePinnedIds: [],
+        frontPageIds: [],
+        frontPageOverrides: {},
+      });
+      return;
+    }
+
+    if (req.body?.heroBanner && typeof req.body.heroBanner === 'object') {
+      const nextHero = sanitizeHeroBannerConfig(req.body.heroBanner);
+      store.heroBanner = nextHero;
+      store.frontPageBannerText = nextHero.bannerText || '';
+      store.frontPagePinnedIds = nextHero.pinnedId ? [nextHero.pinnedId] : [];
+      const enabledIds = nextHero.items
+        .filter((i) => i.enabled && i.itemType !== 'ad')
+        .map((i) => i.id);
+      store.frontPageIds = enabledIds;
+      const enabledSet = new Set(enabledIds);
+      const overrides: Record<string, boolean> = {};
+      for (const entry of nextHero.items) {
+        if (entry.itemType !== 'ad') {
+          overrides[entry.id] = entry.enabled;
+        }
+      }
+      for (const m of store.movies) {
+        if (typeof overrides[m.id] === 'boolean') m.frontPage = overrides[m.id];
+        else if (enabledIds.length > 0) m.frontPage = enabledSet.has(m.id);
+      }
+      for (const s of store.series) {
+        if (typeof overrides[s.id] === 'boolean') s.frontPage = overrides[s.id];
+        else if (enabledIds.length > 0) s.frontPage = enabledSet.has(s.id);
+      }
+      store.frontPageOverrides = overrides;
+      saveStore(store);
+      res.json({
+        heroBanner: store.heroBanner,
+        frontPageBannerText: store.frontPageBannerText,
+        frontPagePinnedIds: store.frontPagePinnedIds,
+        frontPageIds: store.frontPageIds,
+        frontPageOverrides: store.frontPageOverrides,
+      });
+      return;
+    }
+
+    const rawIds: unknown[] = Array.isArray(req.body?.frontPageIds)
+      ? req.body.frontPageIds
+      : [];
+    const cleanIds = Array.from(
+      new Set(
+        rawIds
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 12);
+
+    store.frontPageIds = cleanIds;
+    const pinnedSet = new Set(cleanIds);
+    const overrides: Record<string, boolean> = {};
+    for (const id of cleanIds) {
+      overrides[id] = true;
+    }
+    for (const m of store.movies) {
+      const active = pinnedSet.has(m.id);
+      m.frontPage = active;
+      overrides[m.id] = active;
+    }
+    for (const s of store.series) {
+      const active = pinnedSet.has(s.id);
+      s.frontPage = active;
+      overrides[s.id] = active;
+    }
+    store.frontPageOverrides = overrides;
+    saveStore(store);
+    res.json({
+      heroBanner: store.heroBanner || { ...DEFAULT_HERO_BANNER_CONFIG },
+      frontPageBannerText: store.frontPageBannerText || '',
+      frontPagePinnedIds: store.frontPagePinnedIds || [],
+      frontPageIds: store.frontPageIds,
+      frontPageOverrides: store.frontPageOverrides,
     });
   });
 
@@ -2776,26 +3158,57 @@ async function startServer() {
   });
 
   app.patch('/api/admin/series/:id', requireAdminAuth, (req, res) => {
-    const target = store.series.find((s) => s.id === req.params.id);
-    if (!target) {
+    const seriesId = String(req.params.id || '').trim();
+    const target = store.series.find((s) => s.id === seriesId);
+    const isTmdbSeries = seriesId.startsWith('tmdb-');
+    if (!target && !isTmdbSeries) {
       res.status(404).json({ error: 'Series not found' });
       return;
     }
-    if (typeof req.body?.approved === 'boolean') {
-      target.approved = req.body.approved;
+    const syncFrontPageFlag = (id: string, enabled: boolean) => {
+      store.frontPageOverrides = store.frontPageOverrides || {};
+      store.frontPageOverrides[id] = enabled;
+      const currentIds = Array.isArray(store.frontPageIds)
+        ? [...store.frontPageIds]
+        : [];
+      if (enabled) {
+        if (!currentIds.includes(id)) currentIds.push(id);
+        store.frontPageIds = currentIds;
+      } else {
+        store.frontPageIds = currentIds.filter((item) => item !== id);
+      }
+    };
+    if (target) {
+      if (typeof req.body?.approved === 'boolean') {
+        target.approved = req.body.approved;
+      }
+      if (typeof req.body?.frontPage === 'boolean') {
+        target.frontPage = req.body.frontPage;
+        syncFrontPageFlag(target.id, req.body.frontPage);
+      }
+      saveStore(store);
+      res.json({
+        series: target,
+        frontPageIds: store.frontPageIds || [],
+        frontPageOverrides: store.frontPageOverrides || {},
+        stats: computeAdminStats(store),
+      });
+      return;
     }
     if (typeof req.body?.frontPage === 'boolean') {
-      target.frontPage = req.body.frontPage;
+      syncFrontPageFlag(seriesId, req.body.frontPage);
+      saveStore(store);
     }
-    if (typeof req.body?.isClassic === 'boolean') {
-      target.isClassic = req.body.isClassic;
-      target.classicMovedAt = req.body.isClassic
-        ? new Date().toISOString()
-        : undefined;
-      target.frontPage = !req.body.isClassic;
-    }
-    saveStore(store);
-    res.json({ series: target, stats: computeAdminStats(store) });
+    res.json({
+      series: {
+        id: seriesId,
+        frontPage:
+          typeof req.body?.frontPage === 'boolean' ? req.body.frontPage : undefined,
+      },
+      frontPageIds: store.frontPageIds || [],
+      frontPageOverrides: store.frontPageOverrides || {},
+      stats: computeAdminStats(store),
+    });
   });
 
   app.delete('/api/admin/series/:id', requireAdminAuth, (req, res) => {
@@ -3045,45 +3458,105 @@ async function startServer() {
     });
   });
 
-  // Protected: Manage Local Pre-Roll Video Ads (15 sec MAX)
+  // Protected: Manage Local Business Ads (Pre-Roll up to 30s + Home Feed + Hero Banner Ads)
   app.post('/api/admin/local-ads', requireAdminAuth, (req, res) => {
     const businessName = String(req.body?.businessName || '').trim();
+    const businessPhone = String(req.body?.businessPhone || '').trim();
+    const linkType =
+      req.body?.linkType === 'phone' || req.body?.linkType === 'whatsapp'
+        ? req.body.linkType
+        : 'website';
     const tagline = String(req.body?.tagline || '').trim();
-    const linkUrl = String(req.body?.linkUrl || '').trim();
+    const rawLinkUrl = String(req.body?.linkUrl || '').trim();
     const videoUrlInput = String(req.body?.videoUrl || '').trim();
-    const rawDuration = Number(req.body?.durationSeconds);
+    const imageUrlInput = String(req.body?.imageUrl || '').trim();
+    const rawDuration = Number(req.body?.durationSeconds || 0);
+    const position =
+      req.body?.position === 'feed' ||
+      req.body?.position === 'both' ||
+      req.body?.position === 'top_home' ||
+      req.body?.position === 'in_feed'
+        ? req.body.position
+        : 'preroll';
+    const movieScope =
+      req.body?.movieScope === 'selected' || req.body?.movieScope === 'off'
+        ? req.body.movieScope
+        : 'all';
+    const selectedMovieIds = Array.isArray(req.body?.selectedMovieIds)
+      ? req.body.selectedMovieIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const preRollEnabled = req.body?.preRollEnabled !== false;
+    const frequency =
+      req.body?.frequency === 'daily' || req.body?.frequency === 'hourly'
+        ? req.body.frequency
+        : 'every';
+    const durationDays = Number(req.body?.durationDays || 0) || undefined;
+    const startDate = String(req.body?.startDate || '').trim() || undefined;
+    const endDate = String(req.body?.endDate || '').trim() || undefined;
+    const showOnFrontPage = req.body?.showOnFrontPage !== false;
 
-    if (!businessName || !linkUrl || !videoUrlInput) {
+    if (!businessName) {
+      res.status(400).json({ error: 'Business Name is required.' });
+      return;
+    }
+    if (!videoUrlInput && !imageUrlInput) {
       res.status(400).json({
-        error: 'Business name, business link, and ad video (15 sec or less) are required.',
+        error: 'Upload or paste either an Ad Video (up to 30 sec) or an Ad Poster Image.',
       });
       return;
     }
-    if (!isSafeHttpUrl(linkUrl)) {
-      res.status(400).json({ error: 'Business link must start with https:// or http://' });
+    if (videoUrlInput && !isSafeLocalVideoUrl(videoUrlInput) && !isSafeHttpUrl(videoUrlInput)) {
+      res.status(400).json({ error: 'Please provide a valid MP4/WebM/MOV ad video URL.' });
       return;
     }
-    if (!isSafeLocalVideoUrl(videoUrlInput) && !isSafeHttpUrl(videoUrlInput)) {
-      res.status(400).json({ error: 'Please upload a valid MP4/WebM/MOV ad video.' });
+    if (imageUrlInput && !isSafePosterImageUrl(imageUrlInput) && !isSafeHttpUrl(imageUrlInput)) {
+      res.status(400).json({ error: 'Please provide a valid Ad poster image URL.' });
       return;
     }
-    if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
-      res.status(400).json({ error: 'Video duration could not be verified.' });
+    if (videoUrlInput && Number.isFinite(rawDuration) && rawDuration > 30) {
+      res.status(400).json({ error: 'Video must be 30 sec or less' });
       return;
     }
-    if (rawDuration > 15) {
-      res.status(400).json({ error: 'Video must be 15 sec or less' });
+
+    const derivedLink =
+      rawLinkUrl ||
+      buildAdClickHref({
+        id: 'temp',
+        businessName,
+        businessPhone,
+        linkType,
+        linkUrl: rawLinkUrl,
+        position,
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+
+    if (!derivedLink || (linkType === 'website' && !isSafeHttpUrl(derivedLink) && !businessPhone)) {
+      res.status(400).json({ error: 'Enter a Phone/WhatsApp number or valid https:// Website Link.' });
       return;
     }
 
     const newAd: LocalAd = {
       id: `ad-${crypto.randomUUID().slice(0, 8)}`,
       businessName,
+      businessPhone: businessPhone || undefined,
+      linkType,
       tagline: tagline || 'Local Partner',
-      videoUrl: videoUrlInput,
-      durationSeconds: Math.min(15, Math.max(1, Math.ceil(rawDuration))),
-      linkUrl,
-      position: 'preroll',
+      videoUrl: videoUrlInput || undefined,
+      imageUrl: imageUrlInput || undefined,
+      durationSeconds: videoUrlInput
+        ? Math.min(30, Math.max(7, Math.ceil(rawDuration || 15)))
+        : 10,
+      linkUrl: derivedLink,
+      position,
+      movieScope,
+      selectedMovieIds,
+      preRollEnabled,
+      frequency,
+      durationDays,
+      startDate,
+      endDate,
+      showOnFrontPage,
       active: true,
       createdAt: new Date().toISOString(),
     };
@@ -3101,6 +3574,12 @@ async function startServer() {
     }
     if (typeof req.body?.active === 'boolean') {
       ad.active = req.body.active;
+    }
+    if (typeof req.body?.preRollEnabled === 'boolean') {
+      ad.preRollEnabled = req.body.preRollEnabled;
+    }
+    if (typeof req.body?.showOnFrontPage === 'boolean') {
+      ad.showOnFrontPage = req.body.showOnFrontPage;
     }
     saveStore(store);
     res.json({ localAd: ad, localAds: store.localAds });
@@ -3131,155 +3610,6 @@ async function startServer() {
     }
     saveStore(store);
     res.json({ adConfig: store.adConfig });
-  });
-
-  // ============================================================================
-  // CLASSIC = ARCHIVE.ORG PUBLIC DOMAIN MOVIES & SERIES
-  // ============================================================================
-
-  app.get('/api/classic', async (req, res) => {
-    try {
-      const force = req.query.refresh === '1';
-      const catalog = await getArchiveOrgClassicCatalog(force);
-      res.json(catalog);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to load Classic catalog.';
-      res.status(502).json({ error: msg });
-    }
-  });
-
-  app.post('/api/admin/classic/refresh', requireAdminAuth, async (_req, res) => {
-    try {
-      const catalog = await getArchiveOrgClassicCatalog(true);
-      res.json({
-        ok: true,
-        colorCount: catalog.colorCount,
-        bwCount: catalog.bwCount,
-        seriesCount: catalog.seriesCount,
-        lastUpdatedAt: catalog.lastUpdatedAt,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to refresh Classic catalog.';
-      res.status(502).json({ error: msg });
-    }
-  });
-
-  app.get('/api/classic/resolve-media/:identifier', async (req, res) => {
-    const identifier = sanitizeArchiveIdentifier(String(req.params.identifier || ''));
-    if (!identifier) {
-      res.status(400).json({ error: 'Invalid Classic catalog identifier.' });
-      return;
-    }
-    try {
-      const files = await resolveArchiveOrgMediaFiles(identifier);
-      const fallbackUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(identifier)}.mp4`;
-      const primary = files[0];
-      res.json({
-        identifier,
-        primaryStreamUrl: primary?.directUrl || fallbackUrl,
-        primaryDownloadProxyUrl:
-          primary?.downloadProxyUrl ||
-          `/api/classic/download-proxy?identifier=${encodeURIComponent(identifier)}`,
-        files,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to resolve Classic media files.';
-      res.status(502).json({ error: msg });
-    }
-  });
-
-  app.get('/api/classic/download-proxy', async (req, res) => {
-    const identifier = sanitizeArchiveIdentifier(String(req.query.identifier || ''));
-    if (!identifier) {
-      res.status(400).json({ error: 'Valid Classic identifier is required.' });
-      return;
-    }
-    const rawFile = String(req.query.file || '').trim();
-    if (rawFile.includes('..') || rawFile.startsWith('/') || /[\r\n]/.test(rawFile)) {
-      res.status(400).json({ error: 'Invalid file parameter.' });
-      return;
-    }
-
-    try {
-      let targetUrl = '';
-      if (rawFile) {
-        const encodedName = rawFile
-          .split('/')
-          .map((seg) => encodeURIComponent(seg))
-          .join('/');
-        targetUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedName}`;
-      } else {
-        const files = await resolveArchiveOrgMediaFiles(identifier);
-        targetUrl =
-          files[0]?.directUrl ||
-          `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(identifier)}.mp4`;
-      }
-
-      const parsedTarget = new URL(targetUrl);
-      if (
-        parsedTarget.hostname !== 'archive.org' &&
-        !parsedTarget.hostname.endsWith('.archive.org')
-      ) {
-        res.status(403).json({ error: 'Disallowed upstream host.' });
-        return;
-      }
-
-      const upstreamHeaders: Record<string, string> = {
-        'User-Agent': 'StreamWilly/2.0 (InAppOfflineStream)',
-      };
-      if (typeof req.headers.range === 'string' && req.headers.range) {
-        upstreamHeaders.Range = req.headers.range;
-      }
-
-      const upstream = await fetch(targetUrl, {
-        headers: upstreamHeaders,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(60000),
-      });
-
-      if (!upstream.ok && upstream.status !== 206) {
-        res.status(upstream.status).json({
-          error: `Upstream Archive.org video unavailable (HTTP ${upstream.status}).`,
-        });
-        return;
-      }
-
-      res.status(upstream.status);
-      const passHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges'];
-      for (const h of passHeaders) {
-        const v = upstream.headers.get(h);
-        if (v) res.setHeader(h, v);
-      }
-      if (!upstream.headers.get('content-type')) {
-        res.setHeader('Content-Type', 'video/mp4');
-      }
-      res.setHeader('Cache-Control', 'private, no-store');
-
-      if (!upstream.body) {
-        res.end();
-        return;
-      }
-
-      const nodeStream = Readable.fromWeb(
-        upstream.body as unknown as import('stream/web').ReadableStream<Uint8Array>
-      );
-      req.on('close', () => {
-        nodeStream.destroy();
-      });
-      nodeStream.on('error', () => {
-        if (!res.headersSent) {
-          res.status(502).end();
-        } else {
-          res.end();
-        }
-      });
-      nodeStream.pipe(res);
-    } catch (err) {
-      if (!res.headersSent) {
-        const msg = err instanceof Error ? err.message : 'Failed to proxy Archive.org video stream.';
-        res.status(502).json({ error: msg });
-      }
-    }
   });
 
   // ADMIN ONLY: Download full source code archive (.zip) excluding secrets and runtime build artifacts
@@ -3350,8 +3680,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`StreamWilly server running on http://0.0.0.0:${PORT}`);
-    // Warm Archive.org Classic cache in background without blocking boot
-    void getArchiveOrgClassicCatalog(false).catch(() => {});
+    startVisitorCleanupScheduler(store);
   });
 }
 

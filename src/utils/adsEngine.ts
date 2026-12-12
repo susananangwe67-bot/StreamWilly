@@ -9,10 +9,13 @@ export const DEFAULT_AD_CONFIG: AdConfig = {
 
 export const INTERSTITIAL_COOLDOWN_MS = 3 * 60 * 1000;
 
-export const LOCAL_PREROLL_COOLDOWN_MS = 30 * 60 * 1000; // Max 1 Pre-Roll Ad per 30 minutes per user
-export const MAX_LOCAL_AD_DURATION_SECONDS = 15;
-export const PREROLL_SKIP_LOCK_SECONDS = 10;
+export const LOCAL_PREROLL_COOLDOWN_MS = 30 * 60 * 1000;
+export const PREROLL_HOURLY_COOLDOWN_MS = 60 * 60 * 1000;
+export const PREROLL_DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const MAX_LOCAL_AD_DURATION_SECONDS = 30;
+export const PREROLL_SKIP_LOCK_SECONDS = 7;
 export const LOCAL_PREROLL_STORAGE_KEY = 'streamwilly_last_preroll_ad_at_v1';
+export const LOCAL_PREROLL_ROTATION_KEY = 'streamwilly_preroll_rotation_idx_v1';
 
 export type InterstitialTrigger = 'home_to_player' | 'after_movie';
 
@@ -25,7 +28,6 @@ export interface InterstitialCheckInput {
 }
 
 export function shouldShowInterstitial(_input: InterstitialCheckInput): boolean {
-  // AdMob interstitials are disabled; StreamWilly uses local video pre-roll ads only.
   return false;
 }
 
@@ -55,7 +57,7 @@ export interface LocalAdDurationValidation {
 }
 
 /**
- * Validates that an uploaded Local Business Ad video is strictly 15 seconds or less.
+ * Validates that an uploaded Local Business Ad video is strictly 30 seconds or less.
  */
 export function validateLocalAdDuration(
   rawDurationSeconds: number | null | undefined
@@ -68,7 +70,7 @@ export function validateLocalAdDuration(
     return {
       valid: false,
       durationSeconds: 0,
-      error: 'Please upload a valid video file (15 sec or less).',
+      error: 'Please upload a valid video file (30 sec or less).',
     };
   }
 
@@ -76,7 +78,7 @@ export function validateLocalAdDuration(
     return {
       valid: false,
       durationSeconds: rawDurationSeconds,
-      error: 'Video must be 15 sec or less',
+      error: 'Video must be 30 sec or less',
     };
   }
 
@@ -89,41 +91,103 @@ export function validateLocalAdDuration(
   };
 }
 
+export function isLocalAdExpired(ad: LocalAd, now = Date.now()): boolean {
+  if (ad.endDate) {
+    const endTs = Date.parse(ad.endDate);
+    if (Number.isFinite(endTs)) {
+      const endOfDay = endTs + (ad.endDate.length <= 10 ? 86_400_000 - 1 : 0);
+      if (now > endOfDay) return true;
+    }
+  }
+  if (ad.startDate) {
+    const startTs = Date.parse(ad.startDate);
+    if (Number.isFinite(startTs) && now < startTs) {
+      return true;
+    }
+  }
+  if (typeof ad.durationDays === 'number' && ad.durationDays > 0 && ad.createdAt) {
+    const createdTs = Date.parse(ad.createdAt);
+    if (Number.isFinite(createdTs)) {
+      const expiresAt = createdTs + ad.durationDays * 86_400_000;
+      if (now > expiresAt) return true;
+    }
+  }
+  return false;
+}
+
+export function buildAdClickHref(ad: LocalAd): string {
+  const phoneDigits = String(ad.businessPhone || ad.linkUrl || '').replace(/[^\d+]/g, '');
+  if (ad.linkType === 'whatsapp' && phoneDigits) {
+    const cleanNum = phoneDigits.replace(/^\+/, '');
+    const text = encodeURIComponent(`Hello ${ad.businessName}, I saw your ad on StreamWilly`);
+    return `https://wa.me/${cleanNum}?text=${text}`;
+  }
+  if (ad.linkType === 'phone' && phoneDigits) {
+    return `tel:${phoneDigits}`;
+  }
+  const url = String(ad.linkUrl || '').trim();
+  if (!url) return '#';
+  return /^https?:\/\/|^tel:/i.test(url) ? url : `https://${url}`;
+}
+
 export interface PreRollSelectionInput {
   localAds: LocalAd[];
   lastPreRollAdAt: number | null;
+  movieId?: string;
+  rotationIndex?: number;
   now?: number;
 }
 
 /**
- * Picks an eligible active local video ad if:
- * - There is at least one active LocalAd with a valid videoUrl (<= 15s)
- * - At least 30 minutes have elapsed since the user's last Pre-Roll ad
- * Returns null if no video ad exists or cooldown is still active (Movie plays immediately).
+ * Picks an eligible active local Pre-Roll ad (video OR poster):
+ * - Active, not expired, preRollEnabled !== false, movieScope !== 'off'
+ * - Position is 'preroll' or 'both'
+ * - If movieScope === 'selected', matches movieId
+ * - Respects frequency cooldown ('every' | 'hourly' | 'daily')
+ * - Rotates cleanly if multiple ads are active
  */
 export function selectEligiblePreRollAd(
   input: PreRollSelectionInput
 ): LocalAd | null {
   const now = input.now ?? Date.now();
-  if (
-    input.lastPreRollAdAt !== null &&
-    Number.isFinite(input.lastPreRollAdAt) &&
-    input.lastPreRollAdAt > 0 &&
-    now - input.lastPreRollAdAt < LOCAL_PREROLL_COOLDOWN_MS
-  ) {
-    return null;
-  }
 
   const eligible = input.localAds.filter((ad) => {
     if (!ad.active) return false;
-    const videoUrl = String(ad.videoUrl || '').trim();
-    if (!videoUrl) return false;
+    if (ad.preRollEnabled === false) return false;
+    if (ad.movieScope === 'off') return false;
+    if (isLocalAdExpired(ad, now)) return false;
+
+    const pos = ad.position || 'preroll';
+    if (pos !== 'preroll' && pos !== 'both') return false;
+
+    const hasMedia =
+      Boolean(String(ad.videoUrl || '').trim()) ||
+      Boolean(String(ad.imageUrl || '').trim());
+    if (!hasMedia) return false;
+
     if (
       typeof ad.durationSeconds === 'number' &&
       ad.durationSeconds > MAX_LOCAL_AD_DURATION_SECONDS
     ) {
       return false;
     }
+
+    if (ad.movieScope === 'selected' && input.movieId) {
+      const selected = ad.selectedMovieIds || [];
+      if (!selected.includes(input.movieId)) return false;
+    }
+
+    const freq = ad.frequency || 'every';
+    if (
+      input.lastPreRollAdAt !== null &&
+      Number.isFinite(input.lastPreRollAdAt) &&
+      input.lastPreRollAdAt > 0
+    ) {
+      const elapsed = now - input.lastPreRollAdAt;
+      if (freq === 'hourly' && elapsed < PREROLL_HOURLY_COOLDOWN_MS) return false;
+      if (freq === 'daily' && elapsed < PREROLL_DAILY_COOLDOWN_MS) return false;
+    }
+
     return true;
   });
 
@@ -131,7 +195,26 @@ export function selectEligiblePreRollAd(
     return null;
   }
 
-  return eligible[0];
+  const idx = Math.abs(Math.floor(input.rotationIndex || 0)) % eligible.length;
+  return eligible[idx];
+}
+
+export function selectFeedAds(
+  localAds: LocalAd[],
+  now = Date.now()
+): LocalAd[] {
+  return localAds.filter((ad) => {
+    if (!ad.active) return false;
+    if (ad.showOnFrontPage === false) return false;
+    if (isLocalAdExpired(ad, now)) return false;
+    const pos = ad.position;
+    if (pos !== 'feed' && pos !== 'both' && pos !== 'in_feed' && pos !== 'top_home') {
+      return false;
+    }
+    return Boolean(
+      String(ad.videoUrl || '').trim() || String(ad.imageUrl || '').trim()
+    );
+  });
 }
 
 export function formatAdCountdown(seconds: number): string {
@@ -152,10 +235,10 @@ export interface PreRollSkipState {
 }
 
 /**
- * Computes YouTube-style Pre-Roll progress & skip lock state:
- * - Sec 0..10: Skip button disabled with countdown "Skip in 10..." down to 1
- * - >= 10s: Skip button enabled ("Skip Ad >>")
- * - Max duration capped at 15s
+ * Computes Pre-Roll progress & skip lock state:
+ * - Sec 0..7: Skip button disabled with countdown "Skip Ad in 7..." down to 1
+ * - >= 7s: Big Skip button enabled ("Skip Ad >>") + Close button
+ * - Max duration capped at 30s
  */
 export function computePreRollSkipState(
   rawElapsedSeconds: number,
@@ -165,8 +248,8 @@ export function computePreRollSkipState(
     typeof rawDurationSeconds === 'number' &&
     Number.isFinite(rawDurationSeconds) &&
     rawDurationSeconds > 0
-      ? Math.min(MAX_LOCAL_AD_DURATION_SECONDS, Math.max(1, Math.ceil(rawDurationSeconds)))
-      : MAX_LOCAL_AD_DURATION_SECONDS;
+      ? Math.min(MAX_LOCAL_AD_DURATION_SECONDS, Math.max(7, Math.ceil(rawDurationSeconds)))
+      : 15;
 
   const elapsedSeconds = Math.max(
     0,

@@ -1,18 +1,31 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Search, SlidersHorizontal, User } from 'lucide-react';
-import type { CategoryKey, MovieItem, WatchProgressItem } from '../types/streamwilly';
+import type {
+  CategoryKey,
+  HeroBannerConfig,
+  LocalAd,
+  MovieItem,
+  WatchProgressItem,
+} from '../types/streamwilly';
 import {
   ContinueWatchingRow,
   HeroBannerCarousel,
   LegendaryEmptyState,
   Top10Row,
-  type HeroSlideItem,
 } from './NetflixUiParts';
 import { PosterCard } from './PosterCard';
+import {
+  applyFrontPageOverridesToMovies,
+  resolveFrontPageHeroSlides,
+} from '../utils/frontPageSelection';
 
 interface MoviesHubViewProps {
   movies: MovieItem[];
   tmdbTrendingMovies?: MovieItem[];
+  heroBanner?: HeroBannerConfig;
+  localAds?: LocalAd[];
+  frontPageIds?: string[];
+  frontPageOverrides?: Record<string, boolean>;
   selectedCategory: CategoryKey;
   watchProgress: WatchProgressItem[];
   myListIds: string[];
@@ -27,7 +40,6 @@ interface MoviesHubViewProps {
   onRemoveProgress: (item: WatchProgressItem) => void;
   onRequestMovie: (title?: string) => void;
   onBrowseTrendingTmdb: () => void;
-  onSecretLogoTap?: () => void;
 }
 
 const CATEGORIES: CategoryKey[] = [
@@ -38,9 +50,15 @@ const CATEGORIES: CategoryKey[] = [
   'Kenyan Movies',
 ];
 
+const PAGE_SIZE = 20;
+
 export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
   movies,
   tmdbTrendingMovies = [],
+  heroBanner,
+  localAds = [],
+  frontPageIds = [],
+  frontPageOverrides = {},
   selectedCategory,
   watchProgress,
   myListIds,
@@ -55,38 +73,71 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
   onRemoveProgress,
   onRequestMovie,
   onBrowseTrendingTmdb,
-  onSecretLogoTap,
 }) => {
-  const effectiveMovies = [
-    ...movies,
-    ...tmdbTrendingMovies.filter(
-      (tm) => !movies.some((m) => m.title.toLowerCase() === tm.title.toLowerCase())
-    ),
-  ];
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  const effectiveMovies = applyFrontPageOverridesToMovies(
+    [
+      ...movies,
+      ...tmdbTrendingMovies.filter(
+        (tm) => !movies.some((m) => m.title.toLowerCase() === tm.title.toLowerCase())
+      ),
+    ],
+    frontPageOverrides,
+    frontPageIds
+  );
 
   const visibleMovies =
     selectedCategory === 'All'
       ? effectiveMovies
       : effectiveMovies.filter((m) => m.category === selectedCategory);
 
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [selectedCategory, visibleMovies.length]);
+
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    if (visibleCount >= visibleMovies.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((c) => Math.min(visibleMovies.length, c + PAGE_SIZE));
+        }
+      },
+      { rootMargin: '240px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCount, visibleMovies.length]);
+
   const movieContinueItems = watchProgress.filter((w) => w.itemType === 'movie');
 
-  const heroPool = visibleMovies.filter((m) => m.frontPage).slice(0, 5);
-  const heroMovies = heroPool.length > 0 ? heroPool : visibleMovies.slice(0, 5);
-
-  const heroSlides: HeroSlideItem[] = heroMovies.map((m) => ({
-    id: m.id,
-    itemType: 'movie',
-    title: m.title,
-    backdropUrl: m.backdropUrl || m.posterUrl,
-    posterUrl: m.posterUrl,
-    rating: m.rating,
-    year: m.year,
-    genres: m.genres,
-    durationOrSeasons: m.durationLabel,
-    description: m.description,
-    isTmdbTrending: m.isTmdbTrending,
-  }));
+  const heroSlides = useMemo(
+    () =>
+      resolveFrontPageHeroSlides({
+        allMovies: effectiveMovies,
+        allSeries: [],
+        filteredMovies: visibleMovies,
+        filteredSeries: [],
+        localAds,
+        heroBanner,
+        frontPageIds,
+        frontPageOverrides,
+        selectedFilter: selectedCategory === 'All' ? 'Movies' : selectedCategory,
+      }),
+    [
+      effectiveMovies,
+      visibleMovies,
+      localAds,
+      heroBanner,
+      frontPageIds,
+      frontPageOverrides,
+      selectedCategory,
+    ]
+  );
 
   const trendingMovies = visibleMovies.filter((m) => m.trending || m.isTmdbTrending);
   const top10Movies = [...visibleMovies]
@@ -99,15 +150,9 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
   const nollywoodMovies = effectiveMovies.filter((m) => m.category === 'Nollywood');
   const bollywoodMovies = effectiveMovies.filter((m) => m.category === 'Bollywood');
   const kenyanMovies = effectiveMovies.filter((m) => m.category === 'Kenyan Movies');
-  const actionMovies = visibleMovies.filter((m) =>
-    m.genres.some((g) => /action|adventure/i.test(g))
-  );
-  const comedyMovies = visibleMovies.filter((m) =>
-    m.genres.some((g) => /comedy/i.test(g))
-  );
-  const dramaMovies = visibleMovies.filter((m) =>
-    m.genres.some((g) => /drama|crime|thriller/i.test(g))
-  );
+
+  const paginatedMovies = visibleMovies.slice(0, visibleCount);
+  const hasMore = visibleCount < visibleMovies.length;
 
   const renderMovieRow = (
     heading: string,
@@ -118,7 +163,7 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
     return (
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-base sm:text-lg font-bold text-white tracking-tight">
+          <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
             {heading}
           </h2>
           <button
@@ -126,10 +171,10 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
             onClick={() =>
               categoryTarget ? onSelectCategory(categoryTarget) : onOpenSearch()
             }
-            className="text-xs font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
+            className="text-[15px] font-semibold text-[#E50914] hover:text-white inline-flex items-center gap-0.5 py-1 transition-colors"
           >
             <span>See all</span>
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-4 h-4" />
           </button>
         </div>
         <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
@@ -151,15 +196,15 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 pt-3 pb-24 space-y-5">
+    <div className="w-full px-3 sm:px-5 pt-3 pb-24 space-y-5">
       {/* Top Search Bar & Profile Trigger */}
       <div className="flex items-center gap-2.5">
         <button
           type="button"
           onClick={onOpenSearch}
-          className="flex-1 min-h-[44px] rounded-xl bg-[#1A1A1D] border border-white/10 hover:border-white/25 px-3.5 flex items-center justify-between gap-2 text-left transition-colors"
+          className="flex-1 min-h-[48px] rounded-xl bg-[#1A1A1D] border border-white/10 hover:border-white/25 px-4 flex items-center justify-between gap-2 text-left transition-colors"
         >
-          <span className="flex items-center gap-2.5 text-neutral-400 text-xs sm:text-sm truncate">
+          <span className="flex items-center gap-2.5 text-neutral-400 text-[15px] truncate">
             <Search className="w-4 h-4 shrink-0" />
             <span className="truncate">Search movies, genres, actors...</span>
           </span>
@@ -170,9 +215,9 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
           type="button"
           onClick={onOpenProfile}
           aria-label="Open profile"
-          className="min-h-[44px] min-w-[44px] rounded-full hover:bg-white/10 flex items-center justify-center text-white shrink-0"
+          className="min-h-[48px] min-w-[48px] rounded-full hover:bg-white/10 flex items-center justify-center text-white shrink-0"
         >
-          <span className="w-8 h-8 rounded-full bg-white/10 border border-white/25 flex items-center justify-center">
+          <span className="w-9 h-9 rounded-full bg-white/10 border border-white/25 flex items-center justify-center">
             <User className="w-4 h-4" />
           </span>
         </button>
@@ -188,7 +233,7 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
             key={category}
             type="button"
             onClick={() => onSelectCategory(category)}
-            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+            className={`min-h-[44px] py-2.5 px-4 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
               selectedCategory === category
                 ? 'bg-[#E50914] text-white'
                 : 'bg-[#1C1C1E] text-neutral-300 hover:bg-[#262629]'
@@ -201,15 +246,10 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
 
       {/* Branding Title */}
       <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onSecretLogoTap}
-          aria-label="StreamWilly"
-          className="font-display text-2xl font-extrabold tracking-tight text-white select-none text-left focus:outline-none"
-        >
+        <div className="font-display text-2xl font-extrabold tracking-tight text-white select-none text-left">
           Stream<span className="text-[#E50914]">Willy</span>{' '}
-          <span className="text-sm font-semibold text-neutral-400 ml-1">Movies</span>
-        </button>
+          <span className="text-[15px] font-semibold text-neutral-400 ml-1">Movies</span>
+        </div>
       </div>
 
       {visibleMovies.length === 0 ? (
@@ -222,13 +262,19 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
         <div className="space-y-6">
           <HeroBannerCarousel
             slides={heroSlides}
+            intervalSeconds={heroBanner?.intervalSeconds ?? 7}
             myListIds={myListIds}
             onPlay={(slide) => {
+              if (slide.itemType === 'ad') return;
               const found = effectiveMovies.find((m) => m.id === slide.id);
               if (found) onPlayMovie(found);
             }}
-            onToggleMyList={(slide) => onToggleMyList(slide.id)}
+            onToggleMyList={(slide) => {
+              if (slide.itemType === 'ad') return;
+              onToggleMyList(slide.id);
+            }}
             onInfo={(slide) => {
+              if (slide.itemType === 'ad') return;
               const found = effectiveMovies.find((m) => m.id === slide.id);
               if (found) onSelectMovieDetails(found);
             }}
@@ -267,33 +313,44 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
               />
               {renderMovieRow('New Releases', newReleases)}
               {renderMovieRow('Top Rated', topRated)}
-              {renderMovieRow('Action', actionMovies)}
-              {renderMovieRow('Comedy', comedyMovies)}
-              {renderMovieRow('Drama & Thriller', dramaMovies)}
             </>
-          ) : (
-            <>
-              {renderMovieRow(`${selectedCategory} Trending`, trendingMovies, selectedCategory)}
-              <Top10Row
-                title={`Top 10 ${selectedCategory}`}
-                items={top10Movies.map((m) => ({
-                  id: m.id,
-                  title: m.title,
-                  posterUrl: m.posterUrl,
-                  year: m.year,
-                  durationOrSeasons: m.durationLabel,
-                  rating: m.rating,
-                  isTmdbTrending: m.isTmdbTrending,
-                }))}
-                onSelect={(item) => {
-                  const found = effectiveMovies.find((m) => m.id === item.id);
-                  if (found) onSelectMovieDetails(found);
-                }}
-              />
-              {renderMovieRow('New Releases', newReleases)}
-              {renderMovieRow('Top Rated', topRated)}
-            </>
-          )}
+          ) : null}
+
+          <section className="space-y-3">
+            <h2 className="font-display text-[19px] sm:text-xl font-bold text-white tracking-tight">
+              {selectedCategory === 'All'
+                ? `All Movies (${visibleMovies.length})`
+                : `${selectedCategory} (${visibleMovies.length})`}
+            </h2>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+              {paginatedMovies.map((movie) => (
+                <PosterCard
+                  key={`hub-grid-${movie.id}`}
+                  title={movie.title}
+                  posterUrl={movie.posterUrl}
+                  year={movie.year}
+                  durationOrSeasons={movie.durationLabel}
+                  rating={movie.rating}
+                  genre={movie.genres[0] || movie.category}
+                  onClick={() => onSelectMovieDetails(movie)}
+                  className="!w-full"
+                />
+              ))}
+            </div>
+            {hasMore && (
+              <div ref={loadMoreRef} className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleCount((c) => Math.min(visibleMovies.length, c + PAGE_SIZE))
+                  }
+                  className="min-h-[48px] py-3.5 px-6 rounded-xl bg-[#1C1C1E] hover:bg-[#262629] border border-white/15 text-white text-[16px] font-bold"
+                >
+                  Load More Movies
+                </button>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </div>

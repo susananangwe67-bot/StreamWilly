@@ -142,7 +142,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto pb-24">
+    <div className="w-full pb-24">
       {/* Top Floating Header */}
       <header className="sticky top-0 z-30 bg-[#0A0A0A]/90 backdrop-blur-md border-b border-white/10 px-4 h-14 flex items-center justify-between">
         <button
@@ -152,7 +152,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           className="min-h-[44px] px-2 -ml-2 rounded-full hover:bg-white/10 inline-flex items-center gap-2 text-white transition-colors"
         >
           <ArrowLeft className="w-5 h-5" />
-          <span className="font-display text-sm font-bold truncate max-w-[200px]">
+          <span className="font-display text-base font-bold truncate max-w-[220px]">
             {movie.title}
           </span>
         </button>
@@ -202,7 +202,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
         </div>
 
         <div className="px-4 -mt-24 sm:-mt-28 relative z-10 flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
-          <div className="w-28 sm:w-36 aspect-[3/4] rounded-2xl overflow-hidden bg-[#181818] border border-white/15 shadow-2xl shrink-0">
+          <div className="w-32 sm:w-40 aspect-[3/4] rounded-2xl overflow-hidden bg-[#181818] border border-white/15 shadow-2xl shrink-0">
             <img
               src={resolvePosterUrl(movie.posterUrl, movie.category)}
               alt={movie.title}
@@ -220,21 +220,21 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           <div className="flex-1 space-y-2 pb-1">
             <div className="flex flex-wrap items-center gap-2">
               {movie.isTmdbTrending && (
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold uppercase text-amber-300">
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/30 text-[11px] font-bold uppercase text-amber-300">
                   Trending
                 </span>
               )}
               {movie.videoType === 'upload' && (
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 text-[10px] font-bold uppercase text-emerald-300">
+                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-bold uppercase text-emerald-300">
                   HD Stream
                 </span>
               )}
-              <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-neutral-200">
+              <span className="px-2 py-0.5 rounded bg-white/10 text-[11px] font-bold uppercase text-neutral-200">
                 {movie.category}
               </span>
               <span
                 data-testid="movie-age-rating"
-                className="px-2 py-0.5 rounded bg-white/15 border border-white/20 text-[10px] font-extrabold uppercase text-white"
+                className="px-2 py-0.5 rounded bg-white/15 border border-white/20 text-[11px] font-extrabold uppercase text-white"
               >
                 {movie.ageRating || 'PG'}
               </span>
@@ -244,7 +244,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               {movie.title}
             </h1>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-neutral-300 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 text-[15px] text-neutral-300 tabular-nums">
               <span className="inline-flex items-center gap-1 text-amber-400 font-bold">
                 <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
                 {movie.rating.toFixed(1)}
@@ -263,7 +263,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
                     key={g}
                     type="button"
                     onClick={() => onSelectGenre?.(g)}
-                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-[#E50914] text-[11px] font-semibold text-neutral-200 hover:text-white transition-colors"
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-[#E50914] text-xs font-semibold text-neutral-200 hover:text-white transition-colors"
                   >
                     {g}
                   </button>
@@ -276,12 +276,12 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
 
       <div className="px-4 pt-5 space-y-6">
         {/* Primary Actions: Play Movie, Watch Trailer, Download Movie, My List, Share, Report */}
-        <div className="flex flex-col gap-2.5 max-w-md">
+        <div className="flex flex-col gap-2.5">
           <button
             type="button"
             onClick={() => onPlayMovie(movie)}
             data-testid="movie-play-btn"
-            className="w-full min-h-[48px] px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95"
+            className="w-full min-h-[50px] py-3.5 px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold inline-flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95"
           >
             <Play className="w-4 h-4 fill-current" />
             <span>Play Movie</span>
@@ -293,7 +293,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               onClick={handleOpenTrailer}
               data-testid="movie-trailer-btn"
               disabled={trailerLoading && !resolvedTrailerId}
-              className="min-h-[44px] px-4 rounded-xl bg-[#1B1B1E] hover:bg-[#27272D] disabled:opacity-60 border border-white/20 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[48px] py-3.5 px-3 rounded-xl bg-[#1B1B1E] hover:bg-[#27272D] disabled:opacity-60 border border-white/20 text-white text-[16px] font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <Play className="w-4 h-4 fill-[#E50914] text-[#E50914]" />
               <span>
@@ -305,7 +305,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               type="button"
               onClick={() => onDownloadMovie(movie)}
               data-testid="download-movie-btn"
-              className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[48px] py-3.5 px-3 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               <span>Download Movie</span>
@@ -317,7 +317,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               type="button"
               onClick={() => onToggleMyList(movie.id)}
               data-testid="movie-mylist-btn"
-              className={`min-h-[44px] px-3 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`min-h-[48px] py-3.5 px-2.5 rounded-xl border text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                 isInMyList
                   ? 'bg-white text-black border-white'
                   : 'bg-[#1B1B1E] hover:bg-[#25252A] text-white border-white/15'
@@ -340,7 +340,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               type="button"
               onClick={() => onShareTitle({ id: movie.id, title: movie.title })}
               data-testid="movie-share-btn"
-              className="min-h-[44px] px-3 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[48px] py-3.5 px-2.5 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-white text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Share2 className="w-4 h-4" />
               <span>Share</span>
@@ -356,7 +356,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
                 })
               }
               data-testid="movie-report-btn"
-              className="min-h-[44px] px-3 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-neutral-300 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[48px] py-3.5 px-2.5 rounded-xl bg-[#1B1B1E] hover:bg-[#25252A] border border-white/15 text-neutral-300 hover:text-white text-[16px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Flag className="w-4 h-4" />
               <span>Report</span>
@@ -366,8 +366,8 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
 
         {/* Overview */}
         <section className="space-y-1.5">
-          <h2 className="font-display text-base font-bold text-white">Overview</h2>
-          <p className="text-sm text-neutral-300 leading-relaxed max-w-3xl">
+          <h2 className="font-display text-[19px] font-bold text-white">Overview</h2>
+          <p className="text-[15px] text-neutral-300 leading-relaxed">
             {resolvedOverview || 'Full-length feature presentation.'}
           </p>
         </section>

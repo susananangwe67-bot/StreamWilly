@@ -23,6 +23,14 @@ import {
 import { getFallbackPosterForCategory } from '../utils/posterFallback';
 import { extractTopCastFromCredits, type RawTmdbCredit } from '../utils/tmdbParser';
 
+import {
+  CURATED_TMDB_MOVIE_IDS,
+  TMDB_INVALID_KEY_MESSAGE,
+  TMDB_MISSING_KEY_MESSAGE,
+  mapTmdbGenresToCategory,
+} from '../utils/tmdbLookup';
+import { formatDuration } from '../utils/youtubeFilter';
+
 export interface TmdbLookupResult {
   tmdbId: number | null;
   title: string | null;
@@ -32,6 +40,9 @@ export interface TmdbLookupResult {
   overview: string | null;
   year: number | null;
   rating: number | null;
+  runtimeMinutes?: number | null;
+  originCountries?: string[];
+  suggestedCategory?: Exclude<CategoryKey, 'All'>;
   trailerYoutubeId: string | null;
   genres: string[];
 }
@@ -45,6 +56,9 @@ const EMPTY_RESULT: TmdbLookupResult = {
   overview: null,
   year: null,
   rating: null,
+  runtimeMinutes: null,
+  originCountries: [],
+  suggestedCategory: 'Hollywood Action',
   trailerYoutubeId: null,
   genres: [],
 };
@@ -168,9 +182,10 @@ async function fetchTmdbVideosYoutubeKey(
 
 export async function fetchTmdbById(
   tmdbId: number,
-  kind: 'movie' | 'tv'
+  kind: 'movie' | 'tv',
+  apiKeyOverride?: string
 ): Promise<TmdbLookupResult> {
-  const apiKey = (process.env.TMDB_API_KEY || '').trim();
+  const apiKey = (apiKeyOverride || process.env.TMDB_API_KEY || '').trim();
   if (!apiKey || !tmdbId) return EMPTY_RESULT;
 
   try {
@@ -184,9 +199,14 @@ export async function fetchTmdbById(
     );
     const resp = await fetch(req.url, {
       headers: req.headers,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(6000),
     });
-    if (!resp.ok) return EMPTY_RESULT;
+    if (!resp.ok) {
+      if (resp.status !== 404) {
+        console.error(`[TMDB] fetchTmdbById(${kind}/${tmdbId}) failed: HTTP ${resp.status}`);
+      }
+      return EMPTY_RESULT;
+    }
     const data = (await resp.json()) as {
       id?: number;
       title?: string;
@@ -197,6 +217,10 @@ export async function fetchTmdbById(
       release_date?: string;
       first_air_date?: string;
       vote_average?: number;
+      runtime?: number;
+      episode_run_time?: number[];
+      origin_country?: string[];
+      production_countries?: Array<{ iso_3166_1?: string }>;
       genres?: Array<{ id: number; name: string }>;
       credits?: { cast?: RawTmdbCredit[] };
       videos?: {
@@ -215,6 +239,20 @@ export async function fetchTmdbById(
     const rawDate = data.release_date || data.first_air_date || '';
     const parsedYear = Number(rawDate.slice(0, 4));
     const genres = (data.genres || []).map((g) => g.name).slice(0, 3);
+    const runtimeMinutes =
+      typeof data.runtime === 'number' && data.runtime > 0
+        ? data.runtime
+        : Array.isArray(data.episode_run_time) && data.episode_run_time[0] > 0
+          ? data.episode_run_time[0]
+          : null;
+    const originCountries = Array.from(
+      new Set([
+        ...(data.origin_country || []),
+        ...((data.production_countries || [])
+          .map((c) => c.iso_3166_1 || '')
+          .filter(Boolean)),
+      ])
+    );
 
     return {
       tmdbId: data.id || tmdbId,
@@ -227,15 +265,19 @@ export async function fetchTmdbById(
         ? `https://image.tmdb.org/t/p/w780${data.backdrop_path}`
         : null,
       overview: data.overview?.trim() || null,
-      year: parsedYear >= 1950 && parsedYear <= 2035 ? parsedYear : null,
+      year: parsedYear >= 1915 && parsedYear <= 2035 ? parsedYear : null,
       rating:
         typeof data.vote_average === 'number' && data.vote_average > 0
           ? Number(data.vote_average.toFixed(1))
           : null,
+      runtimeMinutes,
+      originCountries,
+      suggestedCategory: mapTmdbGenresToCategory(genres, originCountries),
       trailerYoutubeId,
       genres,
     };
-  } catch {
+  } catch (err) {
+    console.error(`[TMDB] fetchTmdbById(${kind}/${tmdbId}) exception:`, err);
     return EMPTY_RESULT;
   }
 }
@@ -246,9 +288,10 @@ export async function fetchTmdbById(
  */
 export async function fetchTmdbCastAndDetails(
   rawTitle: string,
-  kind: 'movie' | 'tv'
+  kind: 'movie' | 'tv',
+  apiKeyOverride?: string
 ): Promise<TmdbLookupResult> {
-  const apiKey = (process.env.TMDB_API_KEY || '').trim();
+  const apiKey = (apiKeyOverride || process.env.TMDB_API_KEY || '').trim();
   const cleanTitle = rawTitle
     .replace(/\s*[-|]\s*full\s+(movie|episode|series).*/i, '')
     .trim();
@@ -267,9 +310,10 @@ export async function fetchTmdbCastAndDetails(
 
     const searchResp = await fetch(searchReq.url, {
       headers: searchReq.headers,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(6000),
     });
     if (!searchResp.ok) {
+      console.error(`[TMDB] search(${cleanTitle}) failed: HTTP ${searchResp.status}`);
       return EMPTY_RESULT;
     }
 
@@ -302,21 +346,10 @@ export async function fetchTmdbCastAndDetails(
       return EMPTY_RESULT;
     }
 
-    const creditsPath =
-      kind === 'movie' ? `/movie/${topMatch.id}/credits` : `/tv/${topMatch.id}/credits`;
-    const creditsReq = buildTmdbFetchConfig(creditsPath, {}, apiKey);
-    const [creditsResp, trailerYoutubeId] = await Promise.all([
-      fetch(creditsReq.url, {
-        headers: creditsReq.headers,
-        signal: AbortSignal.timeout(5000),
-      }),
-      fetchTmdbVideosYoutubeKey(topMatch.id, kind, apiKey),
-    ]);
-
-    let cast: CastMember[] = [];
-    if (creditsResp.ok) {
-      const creditsJson = (await creditsResp.json()) as { cast?: RawTmdbCredit[] };
-      cast = extractTopCastFromCredits(creditsJson.cast, 5);
+    // Fetch full details (for runtime + countries + credits + videos)
+    const fullDetails = await fetchTmdbById(topMatch.id, kind, apiKey);
+    if (fullDetails.tmdbId) {
+      return fullDetails;
     }
 
     const rawDate = topMatch.release_date || topMatch.first_air_date || '';
@@ -329,7 +362,7 @@ export async function fetchTmdbCastAndDetails(
     return {
       tmdbId: topMatch.id,
       title: (topMatch.title || topMatch.name || '').trim() || null,
-      cast,
+      cast: [],
       posterUrl: topMatch.poster_path
         ? `https://image.tmdb.org/t/p/w500${topMatch.poster_path}`
         : null,
@@ -337,17 +370,210 @@ export async function fetchTmdbCastAndDetails(
         ? `https://image.tmdb.org/t/p/w780${topMatch.backdrop_path}`
         : null,
       overview: topMatch.overview?.trim() || null,
-      year: parsedYear >= 1950 && parsedYear <= 2035 ? parsedYear : null,
+      year: parsedYear >= 1915 && parsedYear <= 2035 ? parsedYear : null,
       rating:
         typeof topMatch.vote_average === 'number' && topMatch.vote_average > 0
           ? Number(topMatch.vote_average.toFixed(1))
           : null,
-      trailerYoutubeId,
+      runtimeMinutes: null,
+      originCountries: [],
+      suggestedCategory: mapTmdbGenresToCategory(genres, []),
+      trailerYoutubeId: null,
       genres,
     };
-  } catch {
+  } catch (err) {
+    console.error(`[TMDB] fetchTmdbCastAndDetails(${cleanTitle}) exception:`, err);
     return EMPTY_RESULT;
   }
+}
+
+export async function lookupTmdbWithDiagnostics(params: {
+  tmdbId?: number | null;
+  title?: string;
+  kind?: 'movie' | 'tv';
+  apiKeyOverride?: string;
+}): Promise<{
+  found: boolean;
+  missingKey: boolean;
+  invalidKey: boolean;
+  statusCode: number;
+  error?: string;
+  result: TmdbLookupResult;
+}> {
+  const apiKey = (params.apiKeyOverride || process.env.TMDB_API_KEY || '').trim();
+  const kind = params.kind === 'tv' ? 'tv' : 'movie';
+
+  if (!apiKey) {
+    return {
+      found: false,
+      missingKey: true,
+      invalidKey: false,
+      statusCode: 400,
+      error: TMDB_MISSING_KEY_MESSAGE,
+      result: EMPTY_RESULT,
+    };
+  }
+
+  try {
+    // Direct probe first so 401/403 invalid key errors are reported accurately
+    const probePath = params.tmdbId
+      ? `/${kind}/${params.tmdbId}`
+      : `/search/${kind}`;
+    const probeParams: Record<string, string> = params.tmdbId
+      ? {}
+      : { query: String(params.title || '').trim(), page: '1' };
+    const probeReq = buildTmdbFetchConfig(probePath, probeParams, apiKey);
+    const probeResp = await fetch(probeReq.url, {
+      headers: probeReq.headers,
+      signal: AbortSignal.timeout(6000),
+    });
+
+    if (probeResp.status === 401 || probeResp.status === 403) {
+      console.error(`[TMDB] Invalid API key HTTP ${probeResp.status}`);
+      return {
+        found: false,
+        missingKey: false,
+        invalidKey: true,
+        statusCode: probeResp.status,
+        error: TMDB_INVALID_KEY_MESSAGE,
+        result: EMPTY_RESULT,
+      };
+    }
+
+    const result = params.tmdbId
+      ? await fetchTmdbById(params.tmdbId, kind, apiKey)
+      : await fetchTmdbCastAndDetails(String(params.title || ''), kind, apiKey);
+
+    const found = Boolean(result.tmdbId || result.title || result.posterUrl);
+    return {
+      found,
+      missingKey: false,
+      invalidKey: false,
+      statusCode: 200,
+      error: found ? undefined : 'No matching title found on TMDB. Try entering manually.',
+      result,
+    };
+  } catch (err) {
+    console.error('[TMDB] lookupTmdbWithDiagnostics error:', err);
+    return {
+      found: false,
+      missingKey: false,
+      invalidKey: false,
+      statusCode: 502,
+      error: 'Could not reach TMDB right now. You can fill details manually.',
+      result: EMPTY_RESULT,
+    };
+  }
+}
+
+const curatedMovieMetaCache = new Map<number, TmdbLookupResult>();
+
+function resolveKnownTmdbId(movie: MovieItem): number | null {
+  if (typeof movie.tmdbId === 'number' && movie.tmdbId > 0) {
+    return movie.tmdbId;
+  }
+  const t = movie.title.toLowerCase().trim();
+  if (t.includes('journey') && (t.includes('centre') || t.includes('center'))) {
+    return CURATED_TMDB_MOVIE_IDS.journeyToCenter;
+  }
+  if (t.includes('tears of steel') || t.includes('tears of steal')) {
+    return CURATED_TMDB_MOVIE_IDS.tearsOfSteel;
+  }
+  if (t.includes('high speed heist') || t.includes('death train')) {
+    return CURATED_TMDB_MOVIE_IDS.highSpeedHeist;
+  }
+  if (t.includes('dutch kills')) {
+    return CURATED_TMDB_MOVIE_IDS.dutchKills;
+  }
+  if (t.includes('shooter')) {
+    return CURATED_TMDB_MOVIE_IDS.theShooter;
+  }
+  if (t.includes('stone of destiny')) {
+    return CURATED_TMDB_MOVIE_IDS.stoneOfDestiny;
+  }
+  if (t.includes('love on the side')) {
+    return CURATED_TMDB_MOVIE_IDS.loveOnTheSide;
+  }
+  return null;
+}
+
+function isGenericFallbackPoster(posterUrl: string | undefined): boolean {
+  const p = String(posterUrl || '').trim();
+  if (!p) return true;
+  return (
+    p.startsWith('/posters/') ||
+    p.startsWith('/src/assets/images/')
+  );
+}
+
+/**
+ * Enriches movies with unique real TMDB posters, backdrops, ratings, runtime,
+ * and overviews using their exact TMDB IDs (and in-memory cache).
+ */
+export async function enrichMoviesWithUniqueTmdbPosters(
+  movies: MovieItem[],
+  apiKeyOverride?: string
+): Promise<MovieItem[]> {
+  const apiKey = (apiKeyOverride || process.env.TMDB_API_KEY || '').trim();
+  if (movies.length === 0) return movies;
+
+  const updated = await Promise.all(
+    movies.map(async (movie) => {
+      const knownId = resolveKnownTmdbId(movie);
+      if (!knownId) return movie;
+
+      const needsPoster = isGenericFallbackPoster(movie.posterUrl);
+      if (!needsPoster && movie.tmdbId === knownId && movie.cast.length > 0) {
+        return movie;
+      }
+
+      let meta = curatedMovieMetaCache.get(knownId);
+      if (!meta && apiKey) {
+        const fetched = await fetchTmdbById(knownId, 'movie', apiKey);
+        if (fetched.posterUrl || fetched.title) {
+          curatedMovieMetaCache.set(knownId, fetched);
+          meta = fetched;
+        }
+      }
+
+      if (!meta) {
+        return { ...movie, tmdbId: knownId };
+      }
+
+      const runtimeSecs =
+        meta.runtimeMinutes && meta.runtimeMinutes > 0
+          ? meta.runtimeMinutes * 60
+          : movie.durationSeconds;
+
+      return {
+        ...movie,
+        tmdbId: knownId,
+        posterUrl: needsPoster && meta.posterUrl ? meta.posterUrl : movie.posterUrl,
+        backdropUrl:
+          (isGenericFallbackPoster(movie.backdropUrl) || needsPoster) &&
+          (meta.backdropUrl || meta.posterUrl)
+            ? meta.backdropUrl || meta.posterUrl || movie.backdropUrl
+            : movie.backdropUrl,
+        rating: meta.rating || movie.rating,
+        durationSeconds: runtimeSecs,
+        durationLabel: runtimeSecs ? formatDuration(runtimeSecs) : movie.durationLabel,
+        description:
+          meta.overview &&
+          (!movie.description ||
+            movie.description === 'Full-length feature presentation.')
+            ? meta.overview
+            : movie.description,
+        year: meta.year || movie.year,
+        genres:
+          meta.genres.length > 0 && movie.genres.length <= 1
+            ? meta.genres
+            : movie.genres,
+        cast: movie.cast.length > 0 ? movie.cast : meta.cast,
+      };
+    })
+  );
+
+  return updated;
 }
 
 interface TmdbTrendingCache {
