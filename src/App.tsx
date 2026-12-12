@@ -72,6 +72,7 @@ import {
   loadPersistedUserSession,
   savePersistedUserSession,
 } from './utils/authFlow';
+import { resolveTmdbKeyWithSource } from './utils/adminVault';
 import { listOfflineDownloads } from './utils/download';
 import { isFbLiteUserAgent } from './utils/fbLite';
 import { DEFAULT_HERO_BANNER_CONFIG } from './utils/frontPageSelection';
@@ -263,6 +264,11 @@ export default function App() {
   const [series, setSeries] = useState<SeriesItem[]>([]);
   const [tmdbTrendingMovies, setTmdbTrendingMovies] = useState<MovieItem[]>([]);
   const [tmdbTrendingSeries, setTmdbTrendingSeries] = useState<SeriesItem[]>([]);
+  const [tmdbPopularMovies, setTmdbPopularMovies] = useState<MovieItem[]>([]);
+  const [tmdbTopRatedMovies, setTmdbTopRatedMovies] = useState<MovieItem[]>([]);
+  const [tmdbActionMovies, setTmdbActionMovies] = useState<MovieItem[]>([]);
+  const [tmdbComedyMovies, setTmdbComedyMovies] = useState<MovieItem[]>([]);
+  const [tmdbError, setTmdbError] = useState<string | null>(null);
   const [heroBanner, setHeroBanner] = useState<HeroBannerConfig>(
     DEFAULT_HERO_BANNER_CONFIG
   );
@@ -836,6 +842,19 @@ export default function App() {
           setSeries(resolvedSeries);
           setTmdbTrendingMovies(data.tmdbTrending?.movies || []);
           setTmdbTrendingSeries(data.tmdbTrending?.series || []);
+          setTmdbPopularMovies(data.tmdbTrending?.popular || []);
+          setTmdbTopRatedMovies(data.tmdbTrending?.topRated || []);
+          setTmdbActionMovies(data.tmdbTrending?.action || []);
+          setTmdbComedyMovies(data.tmdbTrending?.comedy || []);
+          setTmdbError(data.tmdbError || null);
+          const resolvedSource =
+            data.tmdbKeySource || resolveTmdbKeyWithSource().source;
+          console.log(`TMDB Key loaded from: ${resolvedSource}`);
+          if (data.tmdbError) {
+            console.error(
+              `TMDB Error: ${data.tmdbStatusCode ?? ''} ${data.tmdbError}`.trim()
+            );
+          }
           if (data.heroBanner) setHeroBanner(data.heroBanner);
           if (Array.isArray(data.frontPageIds)) setFrontPageIds(data.frontPageIds);
           if (Array.isArray(data.frontPagePinnedIds)) {
@@ -1720,6 +1739,12 @@ export default function App() {
               series={series}
               tmdbTrendingMovies={tmdbTrendingMovies}
               tmdbTrendingSeries={tmdbTrendingSeries}
+              tmdbPopularMovies={tmdbPopularMovies}
+              tmdbTopRatedMovies={tmdbTopRatedMovies}
+              tmdbActionMovies={tmdbActionMovies}
+              tmdbComedyMovies={tmdbComedyMovies}
+              tmdbError={tmdbError}
+              onRetryCatalog={() => void fetchCatalog()}
               heroBanner={heroBanner}
               frontPageIds={frontPageIds}
               frontPagePinnedIds={frontPagePinnedIds}

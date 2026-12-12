@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import {
   extractTmdbIdFromInput,
   lookupTmdbWithDiagnostics,
+  searchTmdbTitles,
 } from '../src/server/tmdb';
 import {
   TMDB_MISSING_KEY_MESSAGE,
@@ -15,6 +16,7 @@ export default async function handler(
 ): Promise<void> {
   try {
     const reqUrl = new URL(req.url || '/api/tmdb', 'https://streamwilly-app.vercel.app');
+    const mode = String(reqUrl.searchParams.get('mode') || '').trim().toLowerCase();
     const kind = reqUrl.searchParams.get('kind') === 'tv' ? 'tv' : 'movie';
     const rawTmdb = reqUrl.searchParams.get('tmdbId') || reqUrl.searchParams.get('id') || '';
     const title = (reqUrl.searchParams.get('title') || reqUrl.searchParams.get('q') || '').trim();
@@ -31,6 +33,20 @@ export default async function handler(
           configured: false,
           found: false,
           error: TMDB_MISSING_KEY_MESSAGE,
+        })
+      );
+      return;
+    }
+
+    if (mode === 'search') {
+      const searchRes = await searchTmdbTitles(title, apiKey, 5);
+      res.statusCode = searchRes.ok ? 200 : searchRes.statusCode || 400;
+      res.end(
+        JSON.stringify({
+          configured: true,
+          ok: searchRes.ok,
+          results: searchRes.results,
+          error: searchRes.error,
         })
       );
       return;

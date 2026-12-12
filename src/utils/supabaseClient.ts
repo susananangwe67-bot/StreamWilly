@@ -1077,4 +1077,110 @@ export async function fetchAdminAnalyticsFromSupabase(options?: {
   };
 }
 
+export async function fetchVaultKeyFromSupabase(
+  keyName: string,
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{
+  ok: boolean;
+  value: string;
+  tableMissing?: boolean;
+  error?: string;
+}> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  const cleanKey = String(keyName || '').trim();
+  if (!cfg.url || !cfg.publishableKey || !cleanKey) {
+    return { ok: false, value: '', error: 'Missing Supabase config or key name.' };
+  }
 
+  try {
+    const resp = await fetchFn(
+      `${cfg.url}/rest/v1/vault_settings?key=eq.${encodeURIComponent(cleanKey)}&select=key,value&limit=1`,
+      {
+        method: 'GET',
+        headers: buildSupabaseHeaders(cfg.publishableKey),
+      }
+    );
+    if (resp.ok) {
+      const rows = (await resp.json().catch(() => [])) as Array<{
+        key?: string;
+        value?: string | null;
+      }>;
+      const val = String(rows?.[0]?.value || '').trim();
+      return { ok: true, value: val };
+    }
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, value: '', tableMissing: true, error: errBody.message };
+    }
+    return {
+      ok: false,
+      value: '',
+      error: formatSupabaseErrorMessage('vault_settings', resp.status, errBody),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      value: '',
+      error: err instanceof Error ? err.message : 'Network error reading vault_settings.',
+    };
+  }
+}
+
+export async function upsertVaultKeyToSupabase(
+  keyName: string,
+  value: string,
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{
+  ok: boolean;
+  tableMissing?: boolean;
+  error?: string;
+}> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  const cleanKey = String(keyName || '').trim();
+  if (!cfg.url || !cfg.publishableKey || !cleanKey) {
+    return { ok: false, error: 'Missing Supabase config or key name.' };
+  }
+
+  const payload = {
+    key: cleanKey,
+    value: String(value || '').trim(),
+    updated_at: new Date().toISOString(),
+  };
+
+  try {
+    const resp = await fetchFn(
+      `${cfg.url}/rest/v1/vault_settings?on_conflict=key`,
+      {
+        method: 'POST',
+        headers: buildSupabaseHeaders(cfg.publishableKey, {
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        }),
+        body: JSON.stringify(payload),
+      }
+    );
+    if (resp.ok) {
+      return { ok: true };
+    }
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, tableMissing: true, error: errBody.message };
+    }
+    return {
+      ok: false,
+      error: formatSupabaseErrorMessage('vault_settings', resp.status, errBody),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error saving vault_settings.',
+    };
+  }
+}

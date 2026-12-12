@@ -29,6 +29,7 @@ import {
   MessageSquare,
   Pin,
   Plus,
+  Search,
   Send,
   ShieldAlert,
   SlidersHorizontal,
@@ -74,12 +75,17 @@ import {
   fetchAdminAnalyticsFromSupabase,
   fetchMoviesFromSupabase,
   insertMovieToSupabase,
+  upsertVaultKeyToSupabase,
 } from '../utils/supabaseClient';
 import {
+  SUPABASE_VAULT_SETTINGS_SQL,
   TMDB_INVALID_KEY_MESSAGE,
   TMDB_MISSING_KEY_MESSAGE,
+  TMDB_NETWORK_ERROR_MESSAGE,
+  TMDB_NOT_FOUND_404_MESSAGE,
   mapTmdbGenresToCategory,
   stripYouTubeTrackingParams,
+  type TmdbSearchResultItem,
 } from '../utils/tmdbLookup';
 import { buildYouTubeWatchUrl, extractYouTubeVideoId } from '../utils/youtubeFilter';
 import {
@@ -256,10 +262,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [vaultVisible, setVaultVisible] = useState<Record<string, boolean>>({});
   const [vaultCopiedKey, setVaultCopiedKey] = useState<string | null>(null);
   const [vaultTestStatus, setVaultTestStatus] = useState<
-    Record<string, { ok: boolean; message: string } | undefined>
+    Record<
+      string,
+      | {
+          ok: boolean;
+          message: string;
+          testMovie?: {
+            tmdbId: number;
+            title: string;
+            year: number | null;
+            posterUrl: string | null;
+          } | null;
+        }
+      | undefined
+    >
   >({});
   const [vaultTestingKey, setVaultTestingKey] = useState<string | null>(null);
   const [savingVault, setSavingVault] = useState(false);
+  const [showVaultSql, setShowVaultSql] = useState(false);
+  const [tmdbSearchResults, setTmdbSearchResults] = useState<TmdbSearchResultItem[]>([]);
+  const [searchingTmdb, setSearchingTmdb] = useState(false);
+  const [tmdbSearchError, setTmdbSearchError] = useState<string | null>(null);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -822,6 +845,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
     const nextVault = { ...vaultDraft, [field.key]: val };
     setVaultDraft(nextVault);
+    if (field.key === 'tmdbApiKey') {
+      void upsertVaultKeyToSupabase('tmdb_api_key', val).catch(() => {});
+    }
     void persistVaultToServer(nextVault, `${field.label} saved securely.`);
   };
 
@@ -868,12 +894,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
         [field.key]: {
           ok: Boolean(data?.ok),
           message: String(data?.message || (data?.ok ? 'Connected' : 'Failed')),
+          testMovie: data?.testMovie || null,
         },
       }));
     } catch {
       setVaultTestStatus((prev) => ({
         ...prev,
-        [field.key]: { ok: false, message: 'Network error testing connection' },
+        [field.key]: {
+          ok: false,
+          message: field.testService === 'tmdb' ? TMDB_NETWORK_ERROR_MESSAGE : 'Network error testing connection',
+        },
       }));
     } finally {
       setVaultTestingKey(null);
@@ -1092,7 +1122,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         }
         return;
       }
-      if (resp.status === 401 || /invalid api key/i.test(String(data.error || ''))) {
+      if (resp.status === 401 || /invalid api key|401/i.test(String(data.error || ''))) {
         if (!opts?.silent) {
           flashError(TMDB_INVALID_KEY_MESSAGE);
         }
@@ -1100,7 +1130,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       }
       if (!resp.ok || !data.found) {
         if (!opts?.silent) {
-          flashError(data.error || `No TMDB match found for "${cleanId || cleanTitle}".`);
+          flashError(data.error || TMDB_NOT_FOUND_404_MESSAGE);
         }
         return;
       }
@@ -1141,6 +1171,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (Array.isArray(data.genres) && data.genres.length > 0 && !movieGenresCustomized) {
         setMovieGenres(data.genres);
       }
+      if (data.trailerYoutubeId && !movieYtUrl.trim()) {
+        setMovieYtUrl(buildYouTubeWatchUrl(String(data.trailerYoutubeId)));
+      }
       if (!opts?.silent) {
         flashSuccess(
           `Loaded TMDB metadata for "${data.title || cleanTitle}" (${mappedCategory}).`
@@ -1148,7 +1181,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       }
     } catch {
       if (!opts?.silent) {
-        flashError('Could not connect to TMDB lookup service.');
+        flashError(TMDB_NETWORK_ERROR_MESSAGE);
       }
     } finally {
       setFetchingTmdb(false);
@@ -3176,6 +3209,56 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       />
                       <button
                         type="button"
+                        onClick={async () => {
+                          const q = (movieTitle.trim() || movieTmdbId.trim());
+                          if (!q) {
+                            flashError('Enter a Movie Name in Title first to search TMDB.');
+                            return;
+                          }
+                          const vaultKey = (vaultDraft.tmdbApiKey || loadAdminVault().tmdbApiKey || '').trim();
+                          setSearchingTmdb(true);
+                          setTmdbSearchError(null);
+                          setTmdbSearchResults([]);
+                          try {
+                            const params = new URLSearchParams({ mode: 'search', title: q });
+                            const headers: HeadersInit = {};
+                            if (vaultKey) headers['x-tmdb-key'] = vaultKey;
+                            const resp = await fetch(`/api/tmdb?${params.toString()}`, {
+                              credentials: 'include',
+                              headers,
+                            });
+                            const data = await resp.json().catch(() => null);
+                            if (!data || !resp.ok) {
+                              const errMsg = data?.error || (resp.status === 401 ? TMDB_INVALID_KEY_MESSAGE : TMDB_MISSING_KEY_MESSAGE);
+                              setTmdbSearchError(errMsg);
+                              flashError(errMsg);
+                              return;
+                            }
+                            const list = Array.isArray(data.results) ? (data.results as TmdbSearchResultItem[]) : [];
+                            setTmdbSearchResults(list.slice(0, 5));
+                            if (list.length === 0) {
+                              setTmdbSearchError(TMDB_NOT_FOUND_404_MESSAGE);
+                            }
+                          } catch {
+                            setTmdbSearchError(TMDB_NETWORK_ERROR_MESSAGE);
+                            flashError(TMDB_NETWORK_ERROR_MESSAGE);
+                          } finally {
+                            setSearchingTmdb(false);
+                          }
+                        }}
+                        disabled={searchingTmdb}
+                        data-testid="admin-search-tmdb-btn"
+                        className="min-h-[46px] px-3.5 rounded-xl bg-[#E50914]/20 hover:bg-[#E50914]/30 disabled:opacity-60 border border-[#E50914]/40 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        {searchingTmdb ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Search className="w-3.5 h-3.5 text-[#E50914]" />
+                        )}
+                        <span>{searchingTmdb ? 'Searching...' : 'Search TMDB'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleFetchMovieTmdb()}
                         disabled={fetchingTmdb}
                         data-testid="admin-fetch-tmdb-btn"
@@ -3197,6 +3280,98 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         Fill Manually
                       </button>
                     </div>
+
+                    {tmdbSearchError && (
+                      <p
+                        data-testid="admin-tmdb-search-error"
+                        className="text-xs font-semibold text-red-400"
+                      >
+                        {tmdbSearchError}
+                      </p>
+                    )}
+
+                    {tmdbSearchResults.length > 0 && (
+                      <div
+                        data-testid="admin-tmdb-search-results"
+                        className="rounded-xl bg-[#0A0A0A] border border-white/15 p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between px-1">
+                          <span className="text-xs font-bold text-white">
+                            Tap a TMDB result to auto-fill ({tmdbSearchResults.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setTmdbSearchResults([])}
+                            className="text-[11px] font-semibold text-neutral-400 hover:text-white"
+                          >
+                            Close
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {tmdbSearchResults.map((item) => (
+                            <button
+                              key={`${item.kind}-${item.tmdbId}`}
+                              type="button"
+                              data-testid={`tmdb-result-${item.tmdbId}`}
+                              onClick={async () => {
+                                setMovieTitle(item.title);
+                                setMovieTmdbId(String(item.tmdbId));
+                                if (item.overview) setMovieDescription(item.overview);
+                                if (item.posterUrl) setMovieTmdbPosterUrl(item.posterUrl);
+                                if (item.backdropUrl) setMovieTmdbBackdropUrl(item.backdropUrl);
+                                if (item.year) setMovieTmdbYear(item.year);
+                                if (item.rating) setMovieTmdbRating(item.rating);
+                                if (item.genres.length > 0) {
+                                  setMovieGenres(item.genres);
+                                  setMovieCategory(mapTmdbGenresToCategory(item.genres, []));
+                                }
+                                setTmdbSearchResults([]);
+                                setTmdbSearchError(null);
+                                // Fetch full details (cast, runtime, trailer YouTube key)
+                                const vaultKey = (vaultDraft.tmdbApiKey || loadAdminVault().tmdbApiKey || '').trim();
+                                const headers: HeadersInit = vaultKey ? { 'x-tmdb-key': vaultKey } : {};
+                                const detailResp = await fetch(
+                                  `/api/tmdb?tmdbId=${item.tmdbId}&kind=${item.kind}`,
+                                  { credentials: 'include', headers }
+                                ).catch(() => null);
+                                const detail = detailResp ? await detailResp.json().catch(() => null) : null;
+                                if (detail?.found) {
+                                  if (detail.runtimeMinutes) setMovieRuntimeMinutes(String(detail.runtimeMinutes));
+                                  if (detail.trailerYoutubeId && !movieYtUrl.trim()) {
+                                    setMovieYtUrl(buildYouTubeWatchUrl(String(detail.trailerYoutubeId)));
+                                  }
+                                  if (detail.suggestedCategory) setMovieCategory(detail.suggestedCategory);
+                                  if (detail.backdropUrl) setMovieTmdbBackdropUrl(detail.backdropUrl);
+                                  if (detail.overview) setMovieDescription(detail.overview);
+                                }
+                                flashSuccess(`Auto-filled "${item.title}" (${item.year || 'N/A'}) from TMDB.`);
+                              }}
+                              className="flex items-center gap-2.5 p-2 rounded-lg bg-[#141414] hover:bg-[#1E1E22] border border-white/10 text-left transition-colors"
+                            >
+                              {item.posterUrl ? (
+                                <img
+                                  src={item.posterUrl}
+                                  alt={item.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-10 h-14 rounded object-cover shrink-0 border border-white/15"
+                                />
+                              ) : (
+                                <div className="w-10 h-14 rounded bg-white/5 flex items-center justify-center shrink-0">
+                                  <Film className="w-4 h-4 text-neutral-500" />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold text-white truncate">{item.title}</p>
+                                <p className="text-[11px] text-neutral-400">
+                                  {item.year || 'Unknown year'} • {item.kind === 'tv' ? 'Series' : 'Movie'}
+                                  {item.rating ? ` • ★ ${item.rating}` : ''}
+                                </p>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -4779,6 +4954,73 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {field.key === 'tmdbApiKey' && (
+                        <div className="pt-2 space-y-2 border-t border-white/10">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              data-testid="vault-tmdb-source-badge"
+                              className="text-[11px] font-semibold text-neutral-300"
+                            >
+                              Source:{' '}
+                              <span
+                                className={
+                                  val
+                                    ? 'text-emerald-400 font-bold'
+                                    : import.meta.env.VITE_TMDB_API_KEY
+                                      ? 'text-amber-300 font-bold'
+                                      : 'text-red-400 font-bold'
+                                }
+                              >
+                                {val
+                                  ? 'Vault'
+                                  : import.meta.env.VITE_TMDB_API_KEY
+                                    ? 'Env'
+                                    : 'Missing — Add in Settings'}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowVaultSql((p) => !p)}
+                              className="text-[11px] font-semibold text-neutral-400 hover:text-white underline"
+                            >
+                              {showVaultSql ? 'Hide Supabase SQL' : 'Supabase vault_settings SQL'}
+                            </button>
+                          </div>
+
+                          {testResult?.ok && testResult.testMovie && (
+                            <div
+                              data-testid="vault-tmdb-test-movie"
+                              className="flex items-center gap-3 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30"
+                            >
+                              {testResult.testMovie.posterUrl && (
+                                <img
+                                  src={testResult.testMovie.posterUrl}
+                                  alt={testResult.testMovie.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-10 h-14 rounded object-cover shrink-0 border border-white/20"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-emerald-300 truncate">
+                                  Test Movie: {testResult.testMovie.title}
+                                </p>
+                                {testResult.testMovie.year && (
+                                  <p className="text-[11px] text-neutral-300">
+                                    Trending #1 • {testResult.testMovie.year}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {showVaultSql && (
+                            <pre className="p-2.5 rounded-lg bg-[#141414] border border-white/10 text-[11px] text-neutral-300 overflow-x-auto select-all whitespace-pre-wrap">
+                              {SUPABASE_VAULT_SETTINGS_SQL}
+                            </pre>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

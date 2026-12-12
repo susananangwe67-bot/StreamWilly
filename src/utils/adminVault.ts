@@ -66,12 +66,21 @@ export function deleteVaultKey(
   return saveAdminVault(next);
 }
 
-export function getVaultTmdbApiKey(): string {
+export function resolveTmdbKeyWithSource(): {
+  key: string;
+  source: 'Vault' | 'Env' | 'Missing';
+} {
   const fromVault = loadAdminVault().tmdbApiKey;
-  if (fromVault) return fromVault;
+  if (fromVault) return { key: fromVault, source: 'Vault' };
   const env =
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env as Record<string, string | undefined>)
       : {};
-  return String(env.VITE_TMDB_API_KEY || '').trim();
+  const fromEnv = String(env.VITE_TMDB_API_KEY || '').trim();
+  if (fromEnv) return { key: fromEnv, source: 'Env' };
+  return { key: '', source: 'Missing' };
+}
+
+export function getVaultTmdbApiKey(): string {
+  return resolveTmdbKeyWithSource().key;
 }

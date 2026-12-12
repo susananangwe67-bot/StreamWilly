@@ -38,6 +38,7 @@ import {
   type StoredUserAccount,
 } from './src/server/userAuth';
 import {
+  clearTmdbCaches,
   enrichMoviesWithUniqueTmdbPosters,
   extractTmdbIdFromInput,
   fetchTmdbById,
@@ -46,6 +47,8 @@ import {
   fetchTmdbFunZoneTrailers,
   fetchTmdbTrendingCatalog,
   lookupTmdbWithDiagnostics,
+  searchTmdbTitles,
+  testTmdbConnection,
 } from './src/server/tmdb';
 import type {
   AdminTrailer,
@@ -93,6 +96,8 @@ import { partitionFunZoneTrailers } from './src/utils/trailerPartition';
 import { resolvePosterUrl } from './src/utils/posterFallback';
 import {
   deleteMovieFromSupabase,
+  fetchVaultKeyFromSupabase,
+  upsertVaultKeyToSupabase,
   fetchAdminAnalyticsFromSupabase,
   fetchMoviesFromSupabase,
   insertMovieToSupabase,
@@ -610,8 +615,25 @@ async function startServer() {
       ? store.subscriptions.some((s) => s.userId === viewerId)
       : false;
 
-    const effectiveTmdbKey =
-      store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
+    let vaultTmdbKey = (store.vault?.tmdbApiKey || '').trim();
+    if (!vaultTmdbKey) {
+      const sbVault = await fetchVaultKeyFromSupabase('tmdb_api_key').catch(() => null);
+      if (sbVault?.ok && sbVault.value) {
+        vaultTmdbKey = sbVault.value;
+        store.vault = normalizeAdminVault({
+          ...(store.vault || EMPTY_ADMIN_VAULT),
+          tmdbApiKey: vaultTmdbKey,
+        });
+        syncVaultToRuntimeEnv(store.vault);
+      }
+    }
+    const envTmdbKey = (process.env.TMDB_API_KEY || '').trim();
+    const effectiveTmdbKey = vaultTmdbKey || envTmdbKey;
+    const tmdbKeySource: 'Vault' | 'Env' | 'Missing' = vaultTmdbKey
+      ? 'Vault'
+      : envTmdbKey
+        ? 'Env'
+        : 'Missing';
     const effectiveYtKey =
       store.vault?.youtubeApiKey || process.env.YOUTUBE_API_KEY || '';
 
@@ -638,7 +660,7 @@ async function startServer() {
           ? { ...s, frontPage: frontPageOverrides[s.id] }
           : s
       );
-    const tmdbTrending = await fetchTmdbTrendingCatalog();
+    const tmdbTrending = await fetchTmdbTrendingCatalog(effectiveTmdbKey);
 
     const inAppMovies = [...approvedMovies, ...tmdbTrending.movies];
     const inAppSeries = [...approvedSeries, ...tmdbTrending.series];
@@ -710,6 +732,9 @@ async function startServer() {
       frontPageOverrides: store.frontPageOverrides || {},
       youtubeApiConfigured: Boolean(effectiveYtKey),
       tmdbApiConfigured: Boolean(effectiveTmdbKey),
+      tmdbKeySource,
+      tmdbError: tmdbTrending.error || null,
+      tmdbStatusCode: tmdbTrending.statusCode ?? null,
       subscribersCount,
       subscribedByMe,
     });
@@ -717,11 +742,19 @@ async function startServer() {
 
   // TMDB Trending & On-Demand Playable Trailer / Cast Resolution
   app.get('/api/tmdb/trending', async (_req, res) => {
-    const trending = await fetchTmdbTrendingCatalog();
+    const effectiveTmdbKey =
+      store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
+    const trending = await fetchTmdbTrendingCatalog(effectiveTmdbKey);
     res.json({
-      configured: Boolean(store.vault?.tmdbApiKey || process.env.TMDB_API_KEY),
+      configured: Boolean(effectiveTmdbKey),
       movies: trending.movies,
       series: trending.series,
+      popular: trending.popular || [],
+      topRated: trending.topRated || [],
+      action: trending.action || [],
+      comedy: trending.comedy || [],
+      error: trending.error || null,
+      statusCode: trending.statusCode ?? null,
     });
   });
 
@@ -759,19 +792,38 @@ async function startServer() {
   });
 
   const handleTmdbLookupRequest = async (req: Request, res: Response) => {
+    const mode = String(req.query.mode || '').trim().toLowerCase();
     const kind = req.query.kind === 'tv' ? 'tv' : 'movie';
     const rawTmdbInput = String(req.query.tmdbId || req.query.id || '').trim();
     const parsedTmdbId = extractTmdbIdFromInput(rawTmdbInput);
     const title = String(req.query.title || req.query.q || '').trim();
     const headerKey = String(req.headers['x-tmdb-key'] || '').trim();
     const queryKey = String(req.query.key || '').trim();
-    const apiKey = (
+    let apiKey = (
       headerKey ||
       queryKey ||
       store.vault?.tmdbApiKey ||
-      process.env.TMDB_API_KEY ||
       ''
     ).trim();
+    if (!apiKey) {
+      const sbVault = await fetchVaultKeyFromSupabase('tmdb_api_key').catch(() => null);
+      if (sbVault?.ok && sbVault.value) {
+        apiKey = sbVault.value;
+      } else {
+        apiKey = (process.env.TMDB_API_KEY || '').trim();
+      }
+    }
+
+    if (mode === 'search') {
+      const searchRes = await searchTmdbTitles(title, apiKey, 5);
+      res.status(searchRes.ok ? 200 : searchRes.statusCode || 400).json({
+        configured: Boolean(apiKey),
+        ok: searchRes.ok,
+        results: searchRes.results,
+        error: searchRes.error,
+      });
+      return;
+    }
 
     if (!parsedTmdbId && !title && apiKey) {
       res.status(400).json({
@@ -805,6 +857,7 @@ async function startServer() {
     res.json({
       configured: true,
       found: lookup.found,
+      resolvedKind: lookup.resolvedKind || kind,
       tmdbId: details.tmdbId,
       title: details.title,
       posterUrl: details.posterUrl,
@@ -2035,16 +2088,32 @@ async function startServer() {
   });
 
   // Protected: Admin Vault ("MY APP DOCUMENTS / VAULT")
-  app.get('/api/admin/vault', requireAdminAuth, (_req, res) => {
+  app.get('/api/admin/vault', requireAdminAuth, async (_req, res) => {
+    const current = store.vault || { ...EMPTY_ADMIN_VAULT };
+    const sbVault = await fetchVaultKeyFromSupabase('tmdb_api_key').catch(() => null);
+    let merged = current;
+    if (sbVault?.ok && sbVault.value && !current.tmdbApiKey) {
+      merged = normalizeAdminVault({ ...current, tmdbApiKey: sbVault.value });
+      store.vault = merged;
+      syncVaultToRuntimeEnv(merged);
+    }
+    const tmdbKeySource: 'Vault' | 'Env' | 'Missing' = merged.tmdbApiKey
+      ? 'Vault'
+      : (process.env.TMDB_API_KEY || '').trim()
+        ? 'Env'
+        : 'Missing';
     res.json({
-      vault: store.vault || { ...EMPTY_ADMIN_VAULT },
+      vault: merged,
+      tmdbKeySource,
+      supabaseVaultTableMissing: Boolean(sbVault?.tableMissing),
     });
   });
 
-  app.put('/api/admin/vault', requireAdminAuth, (req, res) => {
+  app.put('/api/admin/vault', requireAdminAuth, async (req, res) => {
     const incoming = req.body?.vault && typeof req.body.vault === 'object'
       ? req.body.vault
       : req.body;
+    const prevKey = (store.vault?.tmdbApiKey || '').trim();
     const nextVault = normalizeAdminVault({
       ...(store.vault || EMPTY_ADMIN_VAULT),
       ...(incoming || {}),
@@ -2052,7 +2121,33 @@ async function startServer() {
     store.vault = nextVault;
     syncVaultToRuntimeEnv(nextVault);
     saveStore(store);
-    res.json({ ok: true, vault: nextVault });
+
+    if (prevKey !== nextVault.tmdbApiKey) {
+      clearTmdbCaches();
+    }
+
+    let supabaseSynced = false;
+    let supabaseTableMissing = false;
+    if (typeof incoming?.tmdbApiKey === 'string') {
+      const sbRes = await upsertVaultKeyToSupabase(
+        'tmdb_api_key',
+        nextVault.tmdbApiKey
+      ).catch(() => ({ ok: false, tableMissing: false }));
+      supabaseSynced = Boolean(sbRes.ok);
+      supabaseTableMissing = Boolean(sbRes.tableMissing);
+    }
+
+    res.json({
+      ok: true,
+      vault: nextVault,
+      supabaseSynced,
+      supabaseTableMissing,
+      tmdbKeySource: nextVault.tmdbApiKey
+        ? 'Vault'
+        : (process.env.TMDB_API_KEY || '').trim()
+          ? 'Env'
+          : 'Missing',
+    });
   });
 
   app.post('/api/admin/vault/test', requireAdminAuth, async (req, res) => {
@@ -2063,18 +2158,12 @@ async function startServer() {
     try {
       if (service === 'tmdb') {
         const key = value || vault.tmdbApiKey || process.env.TMDB_API_KEY || '';
-        if (!key) {
-          res.json({ ok: false, message: 'Missing TMDB API Key' });
-          return;
-        }
-        const diag = await lookupTmdbWithDiagnostics({
-          tmdbId: 10994,
-          kind: 'movie',
-          apiKeyOverride: key,
-        });
+        const testRes = await testTmdbConnection(key);
         res.json({
-          ok: diag.found && !diag.invalidKey,
-          message: diag.found ? 'TMDB Connected' : diag.error || 'Invalid TMDB Key',
+          ok: testRes.ok,
+          statusCode: testRes.statusCode,
+          message: testRes.message,
+          testMovie: testRes.testMovie || null,
         });
         return;
       }

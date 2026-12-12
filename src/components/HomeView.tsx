@@ -44,6 +44,12 @@ interface HomeViewProps {
   series: SeriesItem[];
   tmdbTrendingMovies?: MovieItem[];
   tmdbTrendingSeries?: SeriesItem[];
+  tmdbPopularMovies?: MovieItem[];
+  tmdbTopRatedMovies?: MovieItem[];
+  tmdbActionMovies?: MovieItem[];
+  tmdbComedyMovies?: MovieItem[];
+  tmdbError?: string | null;
+  onRetryCatalog?: () => void;
   heroBanner?: HeroBannerConfig;
   frontPageIds?: string[];
   frontPagePinnedIds?: string[];
@@ -129,6 +135,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   series,
   tmdbTrendingMovies = [],
   tmdbTrendingSeries = [],
+  tmdbPopularMovies = [],
+  tmdbTopRatedMovies = [],
+  tmdbActionMovies = [],
+  tmdbComedyMovies = [],
+  tmdbError = null,
+  onRetryCatalog,
   heroBanner,
   frontPageIds = [],
   frontPagePinnedIds = [],
@@ -695,11 +707,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </section>
       ) : trulyEmpty ? (
-        <LegendaryEmptyState
-          onRequestMovie={onRequestMovie}
-          onExploreFunZone={onOpenFunZone}
-          onBrowseTrendingTmdb={onBrowseTrendingTmdb}
-        />
+        <section
+          data-testid="home-tmdb-retry-state"
+          className="rounded-2xl bg-[#141414] border border-white/10 px-6 py-12 text-center space-y-4"
+        >
+          <p className="font-display text-xl font-bold text-white">
+            Loading movies...
+          </p>
+          {tmdbError && (
+            <p className="text-[15px] text-neutral-400 max-w-md mx-auto">
+              {tmdbError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (onRetryCatalog) onRetryCatalog();
+                else window.location.reload();
+              }}
+              data-testid="home-tmdb-retry-btn"
+              className="min-h-[48px] py-3.5 px-6 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-[16px] font-bold transition-colors"
+            >
+              Retry
+            </button>
+          </div>
+        </section>
       ) : filteredEmpty ? (
         <div className="rounded-2xl bg-[#141414] border border-white/10 p-8 text-center space-y-3">
           <p className="font-display text-lg font-bold text-white">
@@ -783,8 +816,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onSeeAll={onOpenSearch}
               />
 
-              {renderMovieRow('New Releases', newReleases)}
-              {renderMovieRow('Top Rated', topRated)}
+              {renderMovieRow(
+                'Popular Movies',
+                tmdbPopularMovies.length > 0 ? tmdbPopularMovies : newReleases
+              )}
+              {renderMovieRow(
+                'Top Rated',
+                tmdbTopRatedMovies.length > 0 ? tmdbTopRatedMovies : topRated
+              )}
+              {renderMovieRow(
+                'Action Movies',
+                tmdbActionMovies.length > 0
+                  ? tmdbActionMovies
+                  : mergedWithTmdbMovies.filter((m) =>
+                      m.genres.some((g) => /action|adventure|thriller/i.test(g))
+                    )
+              )}
+              {renderMovieRow(
+                'Comedy',
+                tmdbComedyMovies.length > 0
+                  ? tmdbComedyMovies
+                  : mergedWithTmdbMovies.filter((m) =>
+                      m.genres.some((g) => /comedy|family|animation/i.test(g))
+                    )
+              )}
 
               {effectiveSeries.length > 0 && (
                 <section className="space-y-3">

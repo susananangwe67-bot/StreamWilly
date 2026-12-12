@@ -11,9 +11,35 @@ export const CURATED_TMDB_MOVIE_IDS = {
 } as const;
 
 export const TMDB_MISSING_KEY_MESSAGE =
-  'Add TMDB API Key First - Get Free at themoviedb.org/settings/api';
-export const TMDB_INVALID_KEY_MESSAGE =
-  'Invalid API Key - Check Key and Save Again';
+  'TMDB API Key Missing - Add in Settings';
+export const TMDB_INVALID_KEY_401_MESSAGE =
+  'TMDB Key Wrong - 401 - Check Key in Vault - Did you paste v4 Token (eyJ) instead of v3 Key (32 chars)?';
+export const TMDB_INVALID_KEY_MESSAGE = TMDB_INVALID_KEY_401_MESSAGE;
+export const TMDB_NOT_FOUND_404_MESSAGE =
+  'TMDB ID Not Found - Try Search by Name';
+export const TMDB_NETWORK_ERROR_MESSAGE = 'No Internet / TMDB Down';
+
+export type TmdbKeySource = 'Vault' | 'Env' | 'Missing';
+
+export interface TmdbSearchResultItem {
+  tmdbId: number;
+  kind: 'movie' | 'tv';
+  title: string;
+  year: number | null;
+  rating: number | null;
+  overview: string;
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  genres: string[];
+}
+
+export const SUPABASE_VAULT_SETTINGS_SQL = `CREATE TABLE IF NOT EXISTS public.vault_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.vault_settings TO anon, authenticated;`;
 
 /**
  * Extracts a clean 11-character YouTube video ID and returns a stripped clean URL
