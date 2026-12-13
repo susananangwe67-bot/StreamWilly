@@ -1,6 +1,6 @@
 export const AUTO_HIDE_CONTROLS_MS = 3000;
-export const MIN_BRIGHTNESS = 30;
-export const MAX_BRIGHTNESS = 130;
+export const MIN_BRIGHTNESS = 0;
+export const MAX_BRIGHTNESS = 100;
 export const DEFAULT_BRIGHTNESS = 100;
 
 export type ScreenSide = 'left' | 'right';

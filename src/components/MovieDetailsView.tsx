@@ -14,6 +14,7 @@ import {
   getFallbackPosterForCategory,
   resolvePosterUrl,
 } from '../utils/posterFallback';
+import { buildTinySourceCredit } from '../utils/sourceCredit';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
 
@@ -140,6 +141,15 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
     }
     onWatchTrailer(movie, targetTrailerId);
   };
+
+  const sourceCredit = buildTinySourceCredit({
+    videoType: movie.videoType,
+    videoUrl: movie.videoUrl,
+    youtubeId: movie.youtubeId,
+    youtubeUrl: movie.youtubeUrl,
+    channelTitle: movie.channelTitle,
+    legalSource: movie.legalSource,
+  });
 
   return (
     <div className="w-full pb-24">
@@ -408,6 +418,26 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             </div>
           </section>
         )}
+
+        {/* Tiny, discreet legal footer credit (10px grey, after Cast & More Like This) */}
+        <footer
+          data-testid="movie-footer-credit"
+          className="pt-6 pb-2 border-t border-white/5 flex items-center justify-between gap-2 text-[10px] text-neutral-600"
+        >
+          <span>© 2026 StreamWilly</span>
+          {sourceCredit.url ? (
+            <a
+              href={sourceCredit.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[10px] text-neutral-600 hover:text-neutral-400 transition-colors"
+            >
+              {sourceCredit.label}
+            </a>
+          ) : (
+            <span>{sourceCredit.label}</span>
+          )}
+        </footer>
       </div>
     </div>
   );

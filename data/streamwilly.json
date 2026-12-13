@@ -1,6 +1,7 @@
 {
   "adminSessionSecret": "1da350c95a6166b77587dcf31e4e0c59c13bd6d71eaa3fdac7f11ae4c3da90e4",
   "movies": [],
+  "subtitles": [],
   "series": [
     {
       "id": "ser-nightbound",
@@ -295,6 +296,18 @@
   "profiles": [],
   "watchProgress": [
     {
+      "id": "viewer-zcyw4i1j-mxblzzgy:movie:sb-116",
+      "viewerId": "viewer-zcyw4i1j-mxblzzgy",
+      "itemType": "movie",
+      "itemId": "sb-116",
+      "title": "Jack and the Beanstalk",
+      "posterUrl": "https://image.tmdb.org/t/p/w500/kQKwVj1xvWh2jN1GeBsubpVgdFn.jpg",
+      "backdropUrl": "https://image.tmdb.org/t/p/w500/kQKwVj1xvWh2jN1GeBsubpVgdFn.jpg",
+      "positionSeconds": 1231,
+      "durationSeconds": 5669,
+      "updatedAt": 1797152731667
+    },
+    {
       "id": "viewer-zcyw4i1j-mxblzzgy:movie:sb-2",
       "viewerId": "viewer-zcyw4i1j-mxblzzgy",
       "itemType": "movie",
@@ -344,6 +357,26 @@
   "reports": [],
   "contactMessages": [],
   "views": [
+    {
+      "id": "vw-332eeac7-6987-4f0d-bcb5-769d7411b0c3",
+      "movie_id": "sb-116",
+      "user_id": "viewer-zcyw4i1j-mxblzzgy",
+      "created_at": "2026-12-13T09:04:36.531Z",
+      "title": "Jack and the Beanstalk",
+      "category": "Hollywood Action",
+      "poster_url": "https://image.tmdb.org/t/p/w500/kQKwVj1xvWh2jN1GeBsubpVgdFn.jpg",
+      "item_type": "movie"
+    },
+    {
+      "id": "vw-cfb26cd7-abbb-49ff-8614-d3bb7588d2b0",
+      "movie_id": "sb-116",
+      "user_id": "viewer-zcyw4i1j-mxblzzgy",
+      "created_at": "2026-12-13T08:56:10.153Z",
+      "title": "Jack and the Beanstalk",
+      "category": "Hollywood Action",
+      "poster_url": "https://image.tmdb.org/t/p/w500/kQKwVj1xvWh2jN1GeBsubpVgdFn.jpg",
+      "item_type": "movie"
+    },
     {
       "id": "vw-be257da4-daa7-4b89-8a1c-e1011fc53606",
       "movie_id": "fz-tmdb-movie-1860352",
@@ -416,11 +449,49 @@
     }
   ],
   "visitors": [],
-  "dailyStats": [],
+  "dailyStats": [
+    {
+      "date": "2026-12-13",
+      "total_visitors": 0,
+      "new_users": 0,
+      "returning_users": 0,
+      "total_watch_seconds": 0,
+      "top_movie": "Jack and the Beanstalk",
+      "movie_counts": {
+        "Jack and the Beanstalk": 2
+      },
+      "hourly_visitors": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
   "knownVisitorIds": [],
   "visitorAutoCleanEnabled": true,
   "visitorRetentionDays": 7,
-  "visitorLastCleanedAt": "2026-12-12T09:17:34.490Z",
+  "visitorLastCleanedAt": "2026-12-13T09:04:25.939Z",
   "visitorLastDeletedCount": 0,
   "heroBanner": {
     "items": [],
@@ -446,7 +517,7 @@
     "adminPassword": ""
   },
   "stats": {
-    "totalUsers": 56392,
-    "baseViews": 4200000
+    "baseSubscribers": 0,
+    "baseViews": 0
   }
 }

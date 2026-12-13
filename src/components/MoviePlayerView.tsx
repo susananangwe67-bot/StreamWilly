@@ -19,6 +19,7 @@ import type {
   UserAccountPublic,
 } from '../types/streamwilly';
 import { resolvePosterUrl } from '../utils/posterFallback';
+import { buildTinySourceCredit } from '../utils/sourceCredit';
 import { fetchSubtitlesFromSupabase } from '../utils/supabaseClient';
 import { extractYouTubeVideoId } from '../utils/youtubeFilter';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
@@ -103,6 +104,14 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
   const [movieSubtitles, setMovieSubtitles] = useState<MovieSubtitleTrack[]>([]);
   const [showPostMovieGuestPrompt, setShowPostMovieGuestPrompt] = useState(false);
   const lastSavedAtRef = useRef(0);
+  const sourceCredit = buildTinySourceCredit({
+    videoType: movie.videoType,
+    videoUrl: movie.videoUrl,
+    youtubeId: resolvedYoutubeId || movie.youtubeId,
+    youtubeUrl: movie.youtubeUrl,
+    channelTitle: movie.channelTitle,
+    legalSource: movie.legalSource,
+  });
 
   // Load StreamWilly Own .srt / .vtt subtitles for this movie
   useEffect(() => {
@@ -493,6 +502,26 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
               </div>
             </section>
           )}
+
+          {/* Tiny, discreet legal footer credit (10px grey, after Cast & More Like This) */}
+          <footer
+            data-testid="player-footer-credit"
+            className="pt-6 pb-2 border-t border-white/5 flex items-center justify-between gap-2 text-[10px] text-neutral-600"
+          >
+            <span>© 2026 StreamWilly</span>
+            {sourceCredit.url ? (
+              <a
+                href={sourceCredit.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10px] text-neutral-600 hover:text-neutral-400 transition-colors"
+              >
+                {sourceCredit.label}
+              </a>
+            ) : (
+              <span>{sourceCredit.label}</span>
+            )}
+          </footer>
         </div>
       )}
 

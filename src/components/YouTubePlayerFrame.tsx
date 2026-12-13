@@ -42,6 +42,14 @@ import {
 import { formatTimecode } from '../utils/youtubeFilter';
 import { getFallbackPosterForCategory } from '../utils/posterFallback';
 import {
+  computeBrightnessOverlayOpacity,
+  getSystemBrightness,
+  getSystemVolume,
+  setSystemBrightness,
+  setSystemVolume,
+} from '../utils/deviceMediaControls';
+import { buildVimeoEmbedUrl, extractVimeoVideoId } from '../utils/sourceCredit';
+import {
   PRIVACY_EMBED_HOST,
   loadYouTubeIframeAPI,
   type YTPlayerInstance,
@@ -115,9 +123,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
 
+  const vimeoId = extractVimeoVideoId(videoUrl);
   const useDirectVideo =
-    (videoType === 'upload' && Boolean(videoUrl)) ||
-    (Boolean(videoUrl) && !youtubeId);
+    !vimeoId &&
+    ((videoType === 'upload' && Boolean(videoUrl)) ||
+      (Boolean(videoUrl) && !youtubeId));
 
   const [playerReady, setPlayerReady] = useState(false);
   const [isBuffering, setIsBuffering] = useState(true);
@@ -128,10 +138,116 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   const [volume, setVolume] = useState(85);
   const [muted, setMuted] = useState(false);
   const [brightness, setBrightness] = useState(DEFAULT_BRIGHTNESS);
+  const [autoBrightness, setAutoBrightness] = useState(false);
+  const lastNonZeroVolumeRef = useRef(85);
+  const originalSystemBrightnessRef = useRef<number | null>(null);
   const [embedUnavailable, setEmbedUnavailable] = useState(false);
   const [useDirectIframeFallback, setUseDirectIframeFallback] = useState(false);
   const [iframeEmbedHost, setIframeEmbedHost] = useState(PRIVACY_EMBED_HOST);
   const [posterFailed, setPosterFailed] = useState(false);
+
+  // Capture & restore original device brightness on exit; sync initial system volume
+  useEffect(() => {
+    let active = true;
+    void getSystemBrightness().then((orig) => {
+      if (active && orig !== null) {
+        originalSystemBrightnessRef.current = orig;
+      }
+    });
+    void getSystemVolume().then((sysVol) => {
+      if (active && sysVol !== null) {
+        setVolume(sysVol);
+        setMuted(sysVol === 0);
+        if (sysVol > 0) lastNonZeroVolumeRef.current = sysVol;
+      }
+    });
+
+    const handleHardwareKeys = (e: KeyboardEvent) => {
+      if (e.key === 'AudioVolumeUp') {
+        setVolume((prev) => {
+          const next = Math.min(100, prev + 5);
+          if (next > 0) lastNonZeroVolumeRef.current = next;
+          setMuted(false);
+          setSystemVolume(next);
+          if (videoElRef.current) {
+            videoElRef.current.muted = false;
+            videoElRef.current.volume = next / 100;
+          }
+          playerRef.current?.unMute?.();
+          playerRef.current?.setVolume?.(next);
+          setGestureHud({ kind: 'volume', value: next });
+          window.setTimeout(() => setGestureHud(null), 900);
+          return next;
+        });
+      } else if (e.key === 'AudioVolumeDown') {
+        setVolume((prev) => {
+          const next = Math.max(0, prev - 5);
+          if (next > 0) lastNonZeroVolumeRef.current = next;
+          setMuted(next === 0);
+          setSystemVolume(next);
+          if (videoElRef.current) {
+            videoElRef.current.muted = next === 0;
+            videoElRef.current.volume = next / 100;
+          }
+          if (next === 0) {
+            playerRef.current?.mute?.();
+          } else {
+            playerRef.current?.unMute?.();
+            playerRef.current?.setVolume?.(next);
+          }
+          setGestureHud({ kind: 'volume', value: next });
+          window.setTimeout(() => setGestureHud(null), 900);
+          return next;
+        });
+      } else if (e.key === 'AudioVolumeMute') {
+        setMuted((prevMuted) => {
+          const nextMuted = !prevMuted;
+          const targetVol = nextMuted ? 0 : lastNonZeroVolumeRef.current || 85;
+          setVolume(targetVol);
+          setSystemVolume(targetVol);
+          if (videoElRef.current) {
+            videoElRef.current.muted = nextMuted;
+            videoElRef.current.volume = targetVol / 100;
+          }
+          if (nextMuted) playerRef.current?.mute?.();
+          else {
+            playerRef.current?.unMute?.();
+            playerRef.current?.setVolume?.(targetVol);
+          }
+          setGestureHud({ kind: 'volume', value: targetVol });
+          window.setTimeout(() => setGestureHud(null), 900);
+          return nextMuted;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleHardwareKeys);
+
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', handleHardwareKeys);
+      // Restore original device brightness when exiting the player
+      if (originalSystemBrightnessRef.current !== null) {
+        setSystemBrightness(Math.round(originalSystemBrightnessRef.current * 100));
+      } else {
+        setSystemBrightness('auto');
+      }
+    };
+  }, []);
+
+  // Two-way sync when HTML5 <video> volume changes externally
+  useEffect(() => {
+    const vid = videoElRef.current;
+    if (!vid || !useDirectVideo) return;
+    const onVolumeChange = () => {
+      const next = vid.muted ? 0 : Math.round(vid.volume * 100);
+      setVolume(next);
+      setMuted(vid.muted || next === 0);
+      if (next > 0) lastNonZeroVolumeRef.current = next;
+    };
+    vid.addEventListener('volumechange', onVolumeChange);
+    return () => vid.removeEventListener('volumechange', onVolumeChange);
+  }, [useDirectVideo, videoUrl]);
 
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 390,
@@ -667,12 +783,15 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     revealControlsTemporarily();
   };
 
-  const applyVolumeValue = (nextVol: number) => {
+  const applyVolumeValue = (nextVolRaw: number) => {
+    const nextVol = Math.max(0, Math.min(100, Math.round(nextVolRaw)));
     setVolume(nextVol);
     setMuted(nextVol === 0);
+    if (nextVol > 0) lastNonZeroVolumeRef.current = nextVol;
+    setSystemVolume(nextVol);
     if (useDirectVideo && videoElRef.current) {
       videoElRef.current.muted = nextVol === 0;
-      videoElRef.current.volume = Math.max(0, Math.min(1, nextVol / 100));
+      videoElRef.current.volume = nextVol / 100;
       return;
     }
     const p = playerRef.current;
@@ -684,6 +803,37 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         p.setVolume(nextVol);
       }
     }
+  };
+
+  const handleToggleMute = () => {
+    if (muted || volume === 0) {
+      applyVolumeValue(lastNonZeroVolumeRef.current || 85);
+    } else {
+      lastNonZeroVolumeRef.current = volume;
+      applyVolumeValue(0);
+    }
+    revealControlsTemporarily();
+  };
+
+  const applyBrightnessValue = (nextValRaw: number) => {
+    const nextVal = Math.max(0, Math.min(100, Math.round(nextValRaw)));
+    setAutoBrightness(false);
+    setBrightness(nextVal);
+    setSystemBrightness(nextVal);
+  };
+
+  const handleToggleAutoBrightness = () => {
+    setAutoBrightness((prev) => {
+      const next = !prev;
+      if (next) {
+        setSystemBrightness('auto');
+        setBrightness(100);
+      } else {
+        setSystemBrightness(brightness);
+      }
+      return next;
+    });
+    revealControlsTemporarily();
   };
 
   // Portrait & Landscape Touch/Pointer Gesture Handlers
@@ -748,7 +898,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     });
 
     if (result.target === 'brightness') {
-      setBrightness(result.nextBrightness);
+      applyBrightnessValue(result.nextBrightness);
       setGestureHud({ kind: 'brightness', value: result.nextBrightness });
     } else {
       applyVolumeValue(result.nextVolume);
@@ -768,7 +918,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
     }
 
     if (gesture.moved) {
-      window.setTimeout(() => setGestureHud(null), 900);
+      window.setTimeout(() => setGestureHud(null), 2000);
       return;
     }
 
@@ -865,7 +1015,6 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         ref={stageRef}
         onContextMenu={(e) => e.preventDefault()}
         style={{
-          filter: `brightness(${brightness}%)`,
           ...(landscapeActive && cssRotateActive
             ? {
                 position: 'absolute',
@@ -885,6 +1034,14 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             : 'relative w-full aspect-video bg-black overflow-hidden'
         }
       >
+        {/* Real dimming overlay fallback when browser/PWA lacks native screen brightness API */}
+        {!autoBrightness && brightness < 100 && (
+          <div
+            data-testid="brightness-dim-overlay"
+            style={{ opacity: computeBrightnessOverlayOpacity(brightness) }}
+            className="pointer-events-none absolute inset-0 z-[19] bg-black transition-opacity duration-100"
+          />
+        )}
         {(posterUrl || posterFailed) && (
           <img
             src={posterFailed ? getFallbackPosterForCategory() : posterUrl}
@@ -895,8 +1052,18 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           />
         )}
 
-        {/* Priority #1: Direct Admin Uploaded Video OR Priority #2: Hidden IFrame Fallback */}
-        {useDirectVideo ? (
+        {/* Priority #1: Direct Admin Uploaded Video, Vimeo Privacy Embed, OR Hidden YouTube Fallback */}
+        {vimeoId ? (
+          <div className="relative z-10 w-full h-full bg-black overflow-hidden">
+            <iframe
+              src={buildVimeoEmbedUrl(vimeoId)}
+              title={title}
+              allow="autoplay; fullscreen; picture-in-picture"
+              allowFullScreen
+              className="w-full h-full border-0 bg-black"
+            />
+          </div>
+        ) : useDirectVideo ? (
           <div
             style={
               landscapeActive
@@ -962,7 +1129,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         )}
 
         {/* StreamWilly Custom Loading Overlay (hides any native loading spinner) */}
-        {(!playerReady || isBuffering) && !hasEnded && !embedUnavailable && (
+        {!vimeoId && (!playerReady || isBuffering) && !hasEnded && !embedUnavailable && (
           <div className="absolute inset-0 z-[18] bg-black flex flex-col items-center justify-center pointer-events-none">
             {posterUrl && (
               <img
@@ -977,7 +1144,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         )}
 
         {/* Full-Stage Transparent Gesture Shield (Portrait + Landscape — blocks all iframe clicks/hovers) */}
-        {!hasEnded && !embedUnavailable && (
+        {!vimeoId && !hasEnded && !embedUnavailable && (
           <div
             data-testid="landscape-gesture-layer"
             onPointerDown={handleStagePointerDown}
@@ -1016,11 +1183,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                 <div
                   className="h-full bg-[#E50914] transition-all"
                   style={{
-                    width: `${
-                      gestureHud.kind === 'brightness'
-                        ? Math.min(100, Math.max(0, ((gestureHud.value - 30) / 100) * 100))
-                        : gestureHud.value
-                    }%`,
+                    width: `${Math.min(100, Math.max(0, gestureHud.value))}%`,
                   }}
                 />
               </div>
@@ -1143,7 +1306,7 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
         )}
 
         {/* Minimal StreamWilly Controls Overlay (Auto-hides after 3s of no touch; tap once to show/hide) */}
-        {controlsVisible && !hasEnded && !embedUnavailable && (
+        {!vimeoId && controlsVisible && !hasEnded && !embedUnavailable && (
           <div
             data-testid="landscape-controls-overlay"
             onPointerDown={(e) => e.stopPropagation()}

@@ -28,6 +28,7 @@ import { MoviePlayerView } from './components/MoviePlayerView';
 import { MoviesHubView } from './components/MoviesHubView';
 import { CatalogSkeleton } from './components/NetflixUiParts';
 import { PreRollAdPlayer } from './components/PreRollAdPlayer';
+import { SplashScreen } from './components/SplashScreen';
 import { ProfileView } from './components/ProfileView';
 import { SearchView } from './components/SearchView';
 import { SeriesHubView } from './components/SeriesHubView';
@@ -1704,6 +1705,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-white">
+      <SplashScreen />
       {loading && screen.kind !== 'notFound' ? (
         <CatalogSkeleton />
       ) : (
