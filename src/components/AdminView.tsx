@@ -89,6 +89,7 @@ import {
   TMDB_NOT_FOUND_404_MESSAGE,
   extractTmdbIdClient,
   fetchTmdbDirectById,
+  formatRuntimeMinutesLabel,
   formatTmdbDiagnosticError,
   mapTmdbGenresToCategory,
   searchTmdbDirectByName,
@@ -331,12 +332,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [movieTmdbPosterUrl, setMovieTmdbPosterUrl] = useState('');
   const [movieTmdbBackdropUrl, setMovieTmdbBackdropUrl] = useState('');
   const [movieTmdbRating, setMovieTmdbRating] = useState<number | null>(null);
+  const [movieTmdbVoteCount, setMovieTmdbVoteCount] = useState<number | null>(null);
+  const [movieTmdbPopularity, setMovieTmdbPopularity] = useState<number | null>(null);
   const [movieTmdbYear, setMovieTmdbYear] = useState<number | null>(null);
   const [movieTmdbCast, setMovieTmdbCast] = useState<Array<{ tmdbPersonId?: number; name: string; role: string; character?: string; initials: string; profileUrl?: string | null }>>([]);
   const [manualCastName, setManualCastName] = useState('');
   const [manualCastCharacter, setManualCastCharacter] = useState('');
   const [manualCastPhoto, setManualCastPhoto] = useState('');
   const [fixingCasts, setFixingCasts] = useState(false);
+  const [resyncingTmdb, setResyncingTmdb] = useState(false);
   const [sortMoviesByViews, setSortMoviesByViews] = useState(false);
   const [movieRuntimeMinutes, setMovieRuntimeMinutes] = useState<string>('');
   const [showManualMovieFields, setShowManualMovieFields] = useState(false);
@@ -1130,6 +1134,72 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleResyncAllFromTmdb = async () => {
+    const withTmdb = movies.filter((m) => Number(m.tmdbId) > 0);
+    if (withTmdb.length === 0) {
+      flashError('No movies have a TMDB ID to re-sync.');
+      return;
+    }
+    const vaultKey = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key;
+    if (!vaultKey) {
+      flashError('Save a TMDB API Key in Vault first to re-sync movies.');
+      return;
+    }
+    setResyncingTmdb(true);
+    let updated = 0;
+    try {
+      for (const m of withTmdb) {
+        const numericId = Number(m.tmdbId);
+        if (!Number.isFinite(numericId) || numericId <= 0) continue;
+        const result = await fetchTmdbDirectById(numericId, vaultKey, 'movie');
+        if (!result.ok || !result.data) continue;
+        const d = result.data;
+        const formattedDur = d.runtimeMinutes ? formatRuntimeMinutesLabel(d.runtimeMinutes) : '';
+        const durationSeconds = d.runtimeMinutes ? Math.round(d.runtimeMinutes * 60) : undefined;
+        const castPayload = Array.isArray(d.cast) ? d.cast.slice(0, 10) : [];
+        const patchBody = {
+          rating: typeof d.rating === 'number' && d.rating > 0 ? Number(d.rating.toFixed(1)) : undefined,
+          voteCount: typeof d.voteCount === 'number' ? d.voteCount : undefined,
+          popularity: typeof d.popularity === 'number' ? d.popularity : undefined,
+          year: typeof d.year === 'number' && d.year > 1900 ? d.year : undefined,
+          durationSeconds,
+          durationLabel: formattedDur || undefined,
+          posterUrl: d.posterUrl || undefined,
+          backdropUrl: d.backdropUrl || undefined,
+          description: d.overview || undefined,
+          trailerYoutubeId: d.trailerYoutubeId || undefined,
+          genres: Array.isArray(d.genres) && d.genres.length > 0 ? d.genres : undefined,
+          cast: castPayload,
+          casts: castPayload,
+        };
+        const resp = await fetch(`/api/admin/movies/${encodeURIComponent(m.id)}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify(patchBody),
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => null);
+          const nextMovie = data?.movie || {
+            ...m,
+            ...patchBody,
+            cast: castPayload.length > 0 ? castPayload : m.cast,
+          };
+          setMovies((prev) => prev.map((item) => (item.id === m.id ? nextMovie : item)));
+          updated += 1;
+        }
+      }
+      if (updated > 0) {
+        flashSuccess(`Re-synced ${updated} movie${updated === 1 ? '' : 's'} from TMDB (rating, runtime, votes & casts).`);
+        onCatalogMutated();
+      } else {
+        flashError('Could not re-sync movies from TMDB. Check your TMDB key.');
+      }
+    } finally {
+      setResyncingTmdb(false);
+    }
+  };
+
   const handleDeleteMovie = async (movie: MovieItem) => {
     try {
       const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
@@ -1273,6 +1343,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
         posterUrl?: string | null;
         backdropUrl?: string | null;
         rating?: number | null;
+        voteCount?: number | null;
+        popularity?: number | null;
         year?: number | null;
         runtimeMinutes?: number | null;
         trailerYoutubeId?: string | null;
@@ -1411,13 +1483,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setMovieTmdbBackdropUrl(data.backdropUrl);
       }
       setMovieTmdbRating(
-        typeof data.rating === 'number' && data.rating > 0 ? data.rating : null
+        typeof data.rating === 'number' && data.rating > 0
+          ? Number(data.rating.toFixed(1))
+          : null
+      );
+      setMovieTmdbVoteCount(
+        typeof data.voteCount === 'number' && data.voteCount >= 0
+          ? Math.round(data.voteCount)
+          : null
+      );
+      setMovieTmdbPopularity(
+        typeof data.popularity === 'number' && data.popularity >= 0
+          ? Number(data.popularity.toFixed(2))
+          : null
       );
       setMovieTmdbYear(
         typeof data.year === 'number' && data.year > 1900 ? data.year : null
       );
       if (typeof data.runtimeMinutes === 'number' && data.runtimeMinutes > 0) {
-        setMovieRuntimeMinutes(String(data.runtimeMinutes));
+        setMovieRuntimeMinutes(formatRuntimeMinutesLabel(data.runtimeMinutes));
       }
       if (Array.isArray(data.genres) && data.genres.length > 0 && !movieGenresCustomized) {
         setMovieGenres(data.genres);
@@ -1452,6 +1536,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMovieTmdbPosterUrl('');
     setMovieTmdbBackdropUrl('');
     setMovieTmdbRating(null);
+    setMovieTmdbVoteCount(null);
+    setMovieTmdbPopularity(null);
     setMovieTmdbYear(null);
     setMovieTmdbCast([]);
     setManualCastName('');
@@ -1483,6 +1569,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const parsedDurationSeconds = parseDurationLabelToSeconds(movieRuntimeMinutes);
     const computedDurationSeconds =
       parsedDurationSeconds > 0 ? parsedDurationSeconds : undefined;
+    const computedDurationLabel = computedDurationSeconds
+      ? formatRuntimeMinutesLabel(Math.round(computedDurationSeconds / 60))
+      : movieRuntimeMinutes.trim();
 
     if (movieSourceMode === 'upload') {
       if (!movieTitle.trim()) {
@@ -1490,6 +1579,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setMovieUploadError(msg);
         flashError(msg);
         return;
+      }
+      if (!movieTmdbId.trim()) {
+        if (!movieTmdbRating || movieTmdbRating <= 0 || !computedDurationLabel || !movieTmdbYear || movieTmdbYear < 1900) {
+          const msg = 'For manual uploads without TMDB, Rating, Duration, and Year are required.';
+          setMovieUploadError(msg);
+          flashError(msg);
+          return;
+        }
       }
       if (!movieUploadedUrl && !movieVideoFile) {
         const msg = 'Please select an MP4/WebM/MOV video file to upload.';
@@ -1541,9 +1638,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
               poster_url: finalPosterUrl || movieTmdbPosterUrl || undefined,
               backdropUrl: movieTmdbBackdropUrl || undefined,
               description: movieDescription.trim() || undefined,
-              rating: movieTmdbRating && movieTmdbRating > 0 ? movieTmdbRating : undefined,
+              rating: movieTmdbRating && movieTmdbRating > 0 ? Number(movieTmdbRating.toFixed(1)) : undefined,
+              voteCount: movieTmdbVoteCount && movieTmdbVoteCount > 0 ? movieTmdbVoteCount : undefined,
+              popularity: movieTmdbPopularity && movieTmdbPopularity > 0 ? movieTmdbPopularity : undefined,
               year: movieTmdbYear && movieTmdbYear > 0 ? movieTmdbYear : undefined,
               durationSeconds: computedDurationSeconds,
+              durationLabel: computedDurationLabel || undefined,
               tmdbId: movieTmdbId.trim() || undefined,
               category: movieCategory,
               legalSource:
@@ -1572,6 +1672,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               setMovieUploadError(msg);
               return;
             }
+            console.log('Saved:', data!.movie.rating, data!.movie.cast);
             setMovies((prev) => [data!.movie, ...prev]);
             if (data.createdTrailer) {
               setTrailers((prev) => [
@@ -1663,9 +1764,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
             description: movieDescription.trim() || undefined,
             posterUrl: movieTmdbPosterUrl || undefined,
             backdropUrl: movieTmdbBackdropUrl || undefined,
-            rating: movieTmdbRating && movieTmdbRating > 0 ? movieTmdbRating : undefined,
+            rating: movieTmdbRating && movieTmdbRating > 0 ? Number(movieTmdbRating.toFixed(1)) : undefined,
+            voteCount: movieTmdbVoteCount && movieTmdbVoteCount > 0 ? movieTmdbVoteCount : undefined,
+            popularity: movieTmdbPopularity && movieTmdbPopularity > 0 ? movieTmdbPopularity : undefined,
             year: movieTmdbYear && movieTmdbYear > 0 ? movieTmdbYear : undefined,
             durationSeconds: computedDurationSeconds,
+            durationLabel: computedDurationLabel || undefined,
             category: movieCategory,
             legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
             genres: movieGenres,
@@ -1692,6 +1796,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             setMovieUploadError(msg);
             return;
           }
+          console.log('Saved:', data!.movie.rating, data!.movie.cast);
           setMovies((prev) => [data!.movie, ...prev]);
           if (data.createdTrailer) {
             setTrailers((prev) => [
@@ -3712,28 +3817,47 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 const vaultKey = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key;
                                 if (vaultKey) {
                                   const directDetail = await fetchTmdbDirectById(item.tmdbId, vaultKey, item.kind);
-                                  if (directDetail.ok && directDetail.data) {
-                                    if (directDetail.data.runtimeMinutes) {
-                                      setMovieRuntimeMinutes(String(directDetail.data.runtimeMinutes));
+                                if (directDetail.ok && directDetail.data) {
+                                    const d = directDetail.data;
+                                    if (typeof d.rating === 'number' && d.rating > 0) {
+                                      setMovieTmdbRating(Number(d.rating.toFixed(1)));
                                     }
-                                    if (directDetail.data.trailerYoutubeId && !movieYtUrl.trim()) {
-                                      setMovieYtUrl(buildYouTubeWatchUrl(String(directDetail.data.trailerYoutubeId)));
+                                    if (typeof d.voteCount === 'number' && d.voteCount >= 0) {
+                                      setMovieTmdbVoteCount(Math.round(d.voteCount));
                                     }
-                                    if (directDetail.data.suggestedCategory) {
-                                      setMovieCategory(directDetail.data.suggestedCategory);
+                                    if (typeof d.popularity === 'number' && d.popularity >= 0) {
+                                      setMovieTmdbPopularity(Number(d.popularity.toFixed(2)));
                                     }
-                                    if (directDetail.data.backdropUrl) {
-                                      setMovieTmdbBackdropUrl(directDetail.data.backdropUrl);
+                                    if (typeof d.year === 'number' && d.year > 1900) {
+                                      setMovieTmdbYear(d.year);
                                     }
-                                    if (directDetail.data.overview) {
-                                      setMovieDescription(directDetail.data.overview);
+                                    if (d.runtimeMinutes) {
+                                      setMovieRuntimeMinutes(formatRuntimeMinutesLabel(d.runtimeMinutes));
                                     }
-                                    if (Array.isArray(directDetail.data.cast) && directDetail.data.cast.length > 0) {
-                                      setMovieTmdbCast(directDetail.data.cast.slice(0, 10));
+                                    if (d.trailerYoutubeId && !movieYtUrl.trim()) {
+                                      setMovieYtUrl(buildYouTubeWatchUrl(String(d.trailerYoutubeId)));
+                                    }
+                                    if (d.suggestedCategory) {
+                                      setMovieCategory(d.suggestedCategory);
+                                    }
+                                    if (d.posterUrl) {
+                                      setMovieTmdbPosterUrl(d.posterUrl);
+                                    }
+                                    if (d.backdropUrl) {
+                                      setMovieTmdbBackdropUrl(d.backdropUrl);
+                                    }
+                                    if (d.overview) {
+                                      setMovieDescription(d.overview);
+                                    }
+                                    if (Array.isArray(d.genres) && d.genres.length > 0) {
+                                      setMovieGenres(d.genres);
+                                    }
+                                    if (Array.isArray(d.cast) && d.cast.length > 0) {
+                                      setMovieTmdbCast(d.cast.slice(0, 10));
                                     } else {
                                       setMovieTmdbCast([]);
                                     }
-                                    flashSuccess(`Auto-filled "${item.title}" (${item.year || 'N/A'}) from TMDB.`);
+                                    flashSuccess(`Auto-filled "${item.title}" (${d.year || item.year || 'N/A'}) · ⭐ ${d.rating ? d.rating.toFixed(1) : 'N/A'} from TMDB.`);
                                     return;
                                   }
                                 }
@@ -3744,7 +3868,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 ).catch(() => null);
                                 const detail = detailResp ? await detailResp.json().catch(() => null) : null;
                                 if (detail?.found) {
-                                  if (detail.runtimeMinutes) setMovieRuntimeMinutes(String(detail.runtimeMinutes));
+                                  if (typeof detail.rating === 'number' && detail.rating > 0) {
+                                    setMovieTmdbRating(Number(detail.rating.toFixed(1)));
+                                  }
+                                  if (detail.runtimeMinutes) {
+                                    setMovieRuntimeMinutes(formatRuntimeMinutesLabel(detail.runtimeMinutes));
+                                  }
                                   if (detail.trailerYoutubeId && !movieYtUrl.trim()) {
                                     setMovieYtUrl(buildYouTubeWatchUrl(String(detail.trailerYoutubeId)));
                                   }
@@ -4182,6 +4311,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-semibold"
                   >
                     {fixingCasts ? 'Fixing Casts...' : 'Fix Casts'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resyncingTmdb}
+                    onClick={handleResyncAllFromTmdb}
+                    data-testid="admin-resync-tmdb-btn"
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-[11px] font-semibold"
+                  >
+                    {resyncingTmdb ? 'Re-syncing TMDB...' : 'Re-sync All from TMDB'}
                   </button>
                 </div>
               </div>

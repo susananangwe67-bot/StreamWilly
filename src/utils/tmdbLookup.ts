@@ -28,10 +28,22 @@ export interface TmdbSearchResultItem {
   title: string;
   year: number | null;
   rating: number | null;
+  voteCount?: number | null;
+  popularity?: number | null;
   overview: string;
   posterUrl: string | null;
   backdropUrl: string | null;
   genres: string[];
+}
+
+export function formatRuntimeMinutesLabel(minutes?: number | null): string {
+  const mins = typeof minutes === 'number' && Number.isFinite(minutes) ? Math.round(minutes) : 0;
+  if (mins <= 0) return '';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
 }
 
 export const SUPABASE_VAULT_SETTINGS_SQL = `CREATE TABLE IF NOT EXISTS public.vault_settings (
@@ -221,6 +233,8 @@ export interface DirectTmdbDetailsPayload {
   overview: string | null;
   year: number | null;
   rating: number | null;
+  voteCount: number | null;
+  popularity: number | null;
   runtimeMinutes: number | null;
   posterUrl: string | null;
   backdropUrl: string | null;
@@ -318,6 +332,8 @@ export async function fetchTmdbDirectById(
         release_date?: string;
         first_air_date?: string;
         vote_average?: number;
+        vote_count?: number;
+        popularity?: number;
         runtime?: number;
         episode_run_time?: number[];
         origin_country?: string[];
@@ -363,10 +379,18 @@ export async function fetchTmdbDirectById(
             typeof raw.vote_average === 'number' && raw.vote_average > 0
               ? Number(raw.vote_average.toFixed(1))
               : null,
+          voteCount:
+            typeof raw.vote_count === 'number' && Number.isFinite(raw.vote_count) && raw.vote_count >= 0
+              ? Math.round(raw.vote_count)
+              : null,
+          popularity:
+            typeof raw.popularity === 'number' && Number.isFinite(raw.popularity) && raw.popularity >= 0
+              ? Number(raw.popularity.toFixed(2))
+              : null,
           runtimeMinutes,
           posterUrl: raw.poster_path ? buildTmdbPosterUrl(raw.poster_path, 'w500') : null,
           backdropUrl: raw.backdrop_path
-            ? buildTmdbPosterUrl(raw.backdrop_path, 'w780')
+            ? buildTmdbPosterUrl(raw.backdrop_path, 'original')
             : null,
           genres,
           originCountries,

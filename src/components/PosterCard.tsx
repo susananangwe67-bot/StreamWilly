@@ -75,6 +75,15 @@ export const PosterCard: React.FC<PosterCardProps> = ({
             </span>
           </div>
         )}
+
+        {/* Top-left black rating badge */}
+        <div
+          data-testid="poster-rating-badge"
+          className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/85 backdrop-blur-sm border border-white/15 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums shadow"
+        >
+          <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+          <span>{typeof rating === 'number' && rating > 0 ? rating.toFixed(1) : 'N/A'}</span>
+        </div>
       </div>
 
       {/* Clean Card Info Below Poster: Movie Title >= 18px */}
@@ -83,23 +92,32 @@ export const PosterCard: React.FC<PosterCardProps> = ({
           {title}
         </h3>
 
-        <div className="flex items-center gap-1.5 text-[13px] text-neutral-400 tabular-nums min-w-0">
-          {typeof rating === 'number' && rating > 0 && (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-neutral-400 tabular-nums min-w-0">
+          <span className="inline-flex items-center gap-0.5 text-amber-400 font-bold shrink-0">
+            <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+            <span>{typeof rating === 'number' && rating > 0 ? rating.toFixed(1) : 'N/A'}</span>
+          </span>
+
+          {typeof year === 'number' && year > 0 && (
             <>
-              <span className="inline-flex items-center gap-0.5 text-amber-400 font-bold shrink-0">
-                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                <span>{rating.toFixed(1)}</span>
-              </span>
               <span aria-hidden="true" className="text-neutral-600 shrink-0">
                 •
               </span>
+              <span className="text-neutral-300 shrink-0">{year}</span>
             </>
           )}
 
-          <span className="inline-flex items-center gap-1 text-neutral-300 shrink-0">
-            <Clock className="w-3.5 h-3.5 text-neutral-400" />
-            <span>{durationOrSeasons}</span>
-          </span>
+          {durationOrSeasons && durationOrSeasons.trim() !== '' && (
+            <>
+              <span aria-hidden="true" className="text-neutral-600 shrink-0">
+                •
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-neutral-300 shrink-0">
+                <Clock className="w-3 h-3 text-neutral-400" />
+                <span>{durationOrSeasons}</span>
+              </span>
+            </>
+          )}
 
           {genre && (
             <>

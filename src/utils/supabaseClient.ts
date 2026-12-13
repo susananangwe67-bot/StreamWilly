@@ -106,6 +106,12 @@ export interface SupabaseMovieRow {
   poster_url?: string | null;
   video_url?: string | null;
   rating?: number | string | null;
+  vote_count?: number | string | null;
+  popularity?: number | string | null;
+  duration?: string | null;
+  duration_seconds?: number | string | null;
+  casts?: unknown;
+  cast?: unknown;
   year?: number | string | null;
   tmdb_id?: number | string | null;
 }
@@ -248,6 +254,10 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     Number.isFinite(parsedRating) && parsedRating > 0
       ? Number(parsedRating.toFixed(1))
       : 0;
+  const parsedVoteCount = Number((row as unknown as Record<string, unknown>).vote_count ?? (row as unknown as Record<string, unknown>).voteCount ?? 0);
+  const voteCount = Number.isFinite(parsedVoteCount) && parsedVoteCount > 0 ? Math.round(parsedVoteCount) : 0;
+  const parsedPopularity = Number((row as unknown as Record<string, unknown>).popularity ?? 0);
+  const popularity = Number.isFinite(parsedPopularity) && parsedPopularity > 0 ? Number(parsedPopularity.toFixed(2)) : 0;
   const parsedYear = Number(row.year);
   const year =
     Number.isFinite(parsedYear) && parsedYear >= 1915 && parsedYear <= 2035
@@ -319,6 +329,8 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     durationSeconds,
     durationLabel,
     rating,
+    voteCount,
+    popularity,
     ageRating: normalizeAgeRating(row.age_rating),
     genres: normalizeGenresField(row.genres, category),
     category,
@@ -449,6 +461,12 @@ export interface SupabaseMovieInsertInput {
   tmdb_id?: number;
   type?: 'Movie' | 'Series';
   year?: number;
+  rating?: number;
+  vote_count?: number;
+  popularity?: number;
+  duration?: string;
+  duration_seconds?: number;
+  casts?: unknown[];
 }
 
 export interface SupabaseInsertResult {
@@ -494,6 +512,24 @@ export async function insertMovieToSupabase(
   }
   if (typeof input.year === 'number' && input.year >= 1915) {
     basePayload.year = input.year;
+  }
+  if (typeof input.rating === 'number' && Number.isFinite(input.rating) && input.rating > 0) {
+    basePayload.rating = Number(input.rating.toFixed(1));
+  }
+  if (typeof input.vote_count === 'number' && Number.isFinite(input.vote_count) && input.vote_count > 0) {
+    basePayload.vote_count = Math.round(input.vote_count);
+  }
+  if (typeof input.popularity === 'number' && Number.isFinite(input.popularity) && input.popularity > 0) {
+    basePayload.popularity = Number(input.popularity.toFixed(2));
+  }
+  if (typeof input.duration === 'string' && input.duration.trim()) {
+    basePayload.duration = input.duration.trim();
+  }
+  if (typeof input.duration_seconds === 'number' && Number.isFinite(input.duration_seconds) && input.duration_seconds > 0) {
+    basePayload.duration_seconds = Math.round(input.duration_seconds);
+  }
+  if (Array.isArray(input.casts) && input.casts.length > 0) {
+    basePayload.casts = input.casts.slice(0, 10);
   }
 
   const attemptInsert = async (

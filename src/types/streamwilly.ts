@@ -90,6 +90,8 @@ export interface MovieItem {
   durationSeconds: number;
   durationLabel: string;
   rating: number;
+  voteCount?: number;
+  popularity?: number;
   ageRating?: AgeRating;
   genres: string[];
   category: Exclude<CategoryKey, 'All'>;

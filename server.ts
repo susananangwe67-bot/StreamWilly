@@ -2755,6 +2755,29 @@ async function startServer() {
         ? buildYouTubeWatchUrl(youtubeId)
         : '';
 
+    const resolvedVoteCount =
+      typeof req.body?.voteCount === 'number' && Number.isFinite(req.body.voteCount) && req.body.voteCount >= 0
+        ? Math.round(req.body.voteCount)
+        : 0;
+    const resolvedPopularity =
+      typeof req.body?.popularity === 'number' && Number.isFinite(req.body.popularity) && req.body.popularity >= 0
+        ? Number(req.body.popularity.toFixed(2))
+        : 0;
+    const resolvedDurationLabel =
+      typeof req.body?.durationLabel === 'string' && req.body.durationLabel.trim()
+        ? req.body.durationLabel.trim()
+        : durationSeconds > 0
+          ? formatDuration(durationSeconds)
+          : '';
+    const resolvedCast =
+      Array.isArray(req.body?.cast) && req.body.cast.length > 0
+        ? req.body.cast.slice(0, 10)
+        : Array.isArray(req.body?.casts) && req.body.casts.length > 0
+          ? req.body.casts.slice(0, 10)
+          : Array.isArray(tmdb.cast)
+            ? tmdb.cast.slice(0, 10)
+            : [];
+
     const sbInsert = await insertMovieToSupabase({
       title: cleanTitle,
       category,
@@ -2764,6 +2787,14 @@ async function startServer() {
       description: movieDescription,
       poster_url: resolvedPosterUrl,
       video_url: hasUploadedVideo ? rawVideoUrl : undefined,
+      rating: resolvedRating > 0 ? resolvedRating : undefined,
+      vote_count: resolvedVoteCount > 0 ? resolvedVoteCount : undefined,
+      popularity: resolvedPopularity > 0 ? resolvedPopularity : undefined,
+      year: resolvedYear > 0 ? resolvedYear : undefined,
+      tmdb_id: tmdb.tmdbId || parsedTmdbId || undefined,
+      duration: resolvedDurationLabel || undefined,
+      duration_seconds: durationSeconds > 0 ? durationSeconds : undefined,
+      casts: resolvedCast.length > 0 ? resolvedCast : undefined,
     }).catch(() => ({ ok: false, movie: undefined, table: undefined, error: 'Offline fallback' }));
 
     const newMovie: MovieItem = {
@@ -2779,8 +2810,10 @@ async function startServer() {
       youtubeTitle,
       year: resolvedYear,
       durationSeconds,
-      durationLabel: formatDuration(durationSeconds),
+      durationLabel: resolvedDurationLabel,
       rating: resolvedRating,
+      voteCount: resolvedVoteCount,
+      popularity: resolvedPopularity,
       ageRating,
       genres: movieGenres,
       category,
@@ -2794,14 +2827,10 @@ async function startServer() {
       createdAt: new Date().toISOString(),
       views: 0,
       uploadedAt: 'Just now',
-      cast:
-        Array.isArray(req.body?.cast) && req.body.cast.length > 0
-          ? req.body.cast.slice(0, 10)
-          : Array.isArray(tmdb.cast)
-            ? tmdb.cast.slice(0, 10)
-            : [],
+      cast: resolvedCast,
     };
 
+    console.log('Saved:', newMovie.rating, newMovie.cast);
     store.movies.unshift(newMovie);
 
     let createdTrailer: AdminTrailer | null = null;
@@ -2916,7 +2945,13 @@ async function startServer() {
         movie.cast = incomingCast.slice(0, 10);
       }
       if (typeof req.body?.rating === 'number' && Number.isFinite(req.body.rating)) {
-        movie.rating = Math.max(0, Math.min(10, req.body.rating));
+        movie.rating = Number(Math.max(0, Math.min(10, req.body.rating)).toFixed(1));
+      }
+      if (typeof req.body?.voteCount === 'number' && Number.isFinite(req.body.voteCount) && req.body.voteCount >= 0) {
+        movie.voteCount = Math.round(req.body.voteCount);
+      }
+      if (typeof req.body?.popularity === 'number' && Number.isFinite(req.body.popularity) && req.body.popularity >= 0) {
+        movie.popularity = Number(req.body.popularity.toFixed(2));
       }
       if (typeof req.body?.year === 'number' && Number.isFinite(req.body.year)) {
         movie.year = Math.round(req.body.year);
@@ -2930,6 +2965,18 @@ async function startServer() {
       }
       if (typeof req.body?.durationLabel === 'string') {
         movie.durationLabel = req.body.durationLabel.trim();
+      }
+      if (typeof req.body?.posterUrl === 'string' && req.body.posterUrl.trim()) {
+        movie.posterUrl = req.body.posterUrl.trim();
+      }
+      if (typeof req.body?.backdropUrl === 'string' && req.body.backdropUrl.trim()) {
+        movie.backdropUrl = req.body.backdropUrl.trim();
+      }
+      if (typeof req.body?.description === 'string' && req.body.description.trim()) {
+        movie.description = req.body.description.trim();
+      }
+      if (typeof req.body?.trailerYoutubeId === 'string' && req.body.trailerYoutubeId.trim()) {
+        movie.trailerYoutubeId = req.body.trailerYoutubeId.trim();
       }
       saveStore(store);
       res.json({

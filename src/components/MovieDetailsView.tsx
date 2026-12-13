@@ -255,9 +255,14 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             </h1>
 
             <div className="flex flex-wrap items-center gap-2 text-[13px] text-neutral-300 tabular-nums">
-              <span className="inline-flex items-center gap-1 text-amber-400 font-bold">
-                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                {movie.rating > 0 ? movie.rating.toFixed(1) : 'N/A'}
+              <span className="inline-flex items-center gap-1 text-amber-400 font-extrabold text-[15px]">
+                <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                <span>{movie.rating > 0 ? movie.rating.toFixed(1) : 'N/A'}</span>
+                {typeof movie.voteCount === 'number' && movie.voteCount > 0 && (
+                  <span className="text-[12px] font-medium text-neutral-400">
+                    ({movie.voteCount.toLocaleString()} votes)
+                  </span>
+                )}
               </span>
               {movie.year > 0 && (
                 <>

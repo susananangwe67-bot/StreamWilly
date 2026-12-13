@@ -299,11 +299,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const top10Movies = [...filteredMovies]
     .sort((a, b) => b.views - a.views)
     .slice(0, 10);
-  const newReleases = [...filteredMovies]
-    .sort((a, b) => b.year - a.year)
+  const popularMovies = [...filteredMovies]
+    .sort(
+      (a, b) =>
+        (b.voteCount || 0) +
+        (b.popularity || 0) * 10 +
+        (b.views || 0) -
+        ((a.voteCount || 0) + (a.popularity || 0) * 10 + (a.views || 0))
+    )
     .slice(0, 12);
   const topRated = [...filteredMovies]
-    .sort((a, b) => b.rating - a.rating)
+    .sort((a, b) => {
+      const rDiff = (b.rating || 0) - (a.rating || 0);
+      if (rDiff !== 0) return rDiff;
+      return (b.voteCount || 0) - (a.voteCount || 0);
+    })
     .slice(0, 12);
 
   const hollywoodMovies = mergedWithTmdbMovies.filter(
@@ -818,11 +828,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               {renderMovieRow(
                 'Popular Movies',
-                tmdbPopularMovies.length > 0 ? tmdbPopularMovies : newReleases
+                popularMovies.length > 0 ? popularMovies : tmdbPopularMovies
               )}
               {renderMovieRow(
                 'Top Rated',
-                tmdbTopRatedMovies.length > 0 ? tmdbTopRatedMovies : topRated
+                topRated.some((m) => (m.rating || 0) > 0)
+                  ? topRated
+                  : tmdbTopRatedMovies.length > 0
+                    ? [...tmdbTopRatedMovies].sort((a, b) => (b.rating || 0) - (a.rating || 0))
+                    : topRated
               )}
               {renderMovieRow(
                 'Action Movies',
