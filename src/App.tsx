@@ -29,6 +29,7 @@ import { MoviesHubView } from './components/MoviesHubView';
 import { CatalogSkeleton } from './components/NetflixUiParts';
 import { PreRollAdPlayer } from './components/PreRollAdPlayer';
 import { SplashScreen } from './components/SplashScreen';
+import { getLocalMyList, toggleLocalMyList } from './utils/localEngagement';
 import { ProfileView } from './components/ProfileView';
 import { SearchView } from './components/SearchView';
 import { SeriesHubView } from './components/SeriesHubView';
@@ -455,10 +456,15 @@ export default function App() {
     return combined;
   }, [series, tmdbTrendingSeries]);
 
+  const [localMyListIds, setLocalMyListIds] = useState<string[]>(() => getLocalMyList());
+
   const myListIds = useMemo(() => {
-    if (!user) return [];
-    return myList.map((item) => item.contentId);
-  }, [user, myList]);
+    const merged = new Set<string>(localMyListIds);
+    if (user) {
+      for (const item of myList) merged.add(item.contentId);
+    }
+    return Array.from(merged);
+  }, [user, myList, localMyListIds]);
 
   const followSeriesIds = useMemo(
     () => follows.map((f) => f.seriesId),
@@ -643,10 +649,13 @@ export default function App() {
     contentId: string,
     contentType: 'movie' | 'series' = 'movie'
   ) => {
-    if (!user || !authToken) {
-      showToast('Create account to save');
-      return;
-    }
+    // 1. Always update localStorage immediately (no login required!)
+    const localRes = toggleLocalMyList(contentId);
+    setLocalMyListIds(localRes.list);
+    showToast(localRes.added ? 'Added to My List' : 'Removed from My List');
+
+    // 2. If logged in, also sync to backend account My List
+    if (!user || !authToken) return;
     try {
       const resp = await fetch('/api/my-list/toggle', {
         method: 'POST',
@@ -657,15 +666,12 @@ export default function App() {
         },
         body: JSON.stringify({ contentId, contentType }),
       });
-      if (!resp.ok) {
-        showToast('Could not update My List');
-        return;
+      if (resp.ok) {
+        const data = await resp.json();
+        setMyList(data.items || []);
       }
-      const data = await resp.json();
-      setMyList(data.items || []);
-      showToast(data.saved ? 'Added to My List' : 'Removed from My List');
     } catch {
-      showToast('Network error updating My List');
+      // keep localStorage state
     }
   };
 

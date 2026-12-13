@@ -852,7 +852,7 @@ async function startServer() {
 
     const details = lookup.result;
     const runtimeMinutes = details.runtimeMinutes || null;
-    const durationSeconds = runtimeMinutes ? runtimeMinutes * 60 : 5700;
+    const durationSeconds = runtimeMinutes ? runtimeMinutes * 60 : 0;
 
     res.json({
       configured: true,
@@ -2656,7 +2656,7 @@ async function startServer() {
     }
 
     // Optional YouTube API metadata lookup when duration is omitted
-    let durationSeconds = rawDurationMins > 0 ? Math.round(rawDurationMins * 60) : 5700;
+    let durationSeconds = rawDurationMins > 0 ? Math.round(rawDurationMins * 60) : 0;
     let ytThumb: string | null = null;
     let ytDesc: string | null = null;
     const ytKey = (store.vault?.youtubeApiKey || process.env.YOUTUBE_API_KEY || '').trim();
@@ -2748,7 +2748,7 @@ async function startServer() {
     const resolvedRating =
       typeof req.body?.rating === 'number' && req.body.rating > 0
         ? Number(Number(req.body.rating).toFixed(1))
-        : tmdb.rating || 7.8;
+        : tmdb.rating || 0;
     const resolvedYoutubeUrl = youtubeInput
       ? buildYouTubeWatchUrl(youtubeInput)
       : youtubeId
@@ -2906,6 +2906,30 @@ async function startServer() {
       }
       if (req.body?.ageRating !== undefined) {
         movie.ageRating = normalizeAgeRating(req.body.ageRating);
+      }
+      const incomingCast = Array.isArray(req.body?.cast)
+        ? req.body.cast
+        : Array.isArray(req.body?.casts)
+          ? req.body.casts
+          : undefined;
+      if (incomingCast) {
+        movie.cast = incomingCast.slice(0, 10);
+      }
+      if (typeof req.body?.rating === 'number' && Number.isFinite(req.body.rating)) {
+        movie.rating = Math.max(0, Math.min(10, req.body.rating));
+      }
+      if (typeof req.body?.year === 'number' && Number.isFinite(req.body.year)) {
+        movie.year = Math.round(req.body.year);
+      }
+      if (
+        typeof req.body?.durationSeconds === 'number' &&
+        Number.isFinite(req.body.durationSeconds) &&
+        req.body.durationSeconds >= 0
+      ) {
+        movie.durationSeconds = Math.round(req.body.durationSeconds);
+      }
+      if (typeof req.body?.durationLabel === 'string') {
+        movie.durationLabel = req.body.durationLabel.trim();
       }
       saveStore(store);
       res.json({

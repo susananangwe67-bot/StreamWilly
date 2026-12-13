@@ -18,7 +18,7 @@ test('extractTopCastFromCredits returns top cast sorted by billing order with TM
   assert.equal(top5[0].name, 'Actor A');
   assert.equal(top5[0].character, 'Hero');
   assert.equal(top5[0].role, 'Hero');
-  assert.equal(top5[0].profileUrl, 'https://image.tmdb.org/t/p/w200/a.jpg');
+  assert.equal(top5[0].profileUrl, 'https://image.tmdb.org/t/p/w185/a.jpg');
   assert.equal(top5[1].profileUrl, null);
   assert.equal(top5[1].initials, 'AC');
 

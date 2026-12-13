@@ -257,12 +257,20 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-[13px] text-neutral-300 tabular-nums">
               <span className="inline-flex items-center gap-1 text-amber-400 font-bold">
                 <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                {movie.rating.toFixed(1)}
+                {movie.rating > 0 ? movie.rating.toFixed(1) : 'N/A'}
               </span>
-              <span>·</span>
-              <span>{movie.year}</span>
-              <span>·</span>
-              <span>{movie.durationLabel}</span>
+              {movie.year > 0 && (
+                <>
+                  <span>·</span>
+                  <span>{movie.year}</span>
+                </>
+              )}
+              {movie.durationLabel && (
+                <>
+                  <span>·</span>
+                  <span>{movie.durationLabel}</span>
+                </>
+              )}
             </div>
 
             {/* Clickable Genre Filter Tags */}
@@ -329,13 +337,13 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
               data-testid="movie-mylist-btn"
               className={`min-h-[44px] py-2.5 px-2.5 rounded-xl border text-[14px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                 isInMyList
-                  ? 'bg-white text-black border-white'
+                  ? 'bg-[#E50914] text-white border-[#E50914]'
                   : 'bg-[#1B1B1E] hover:bg-[#25252A] text-white border-white/15'
               }`}
             >
               {isInMyList ? (
                 <>
-                  <Check className="w-4 h-4 text-[#E50914]" />
+                  <Check className="w-4 h-4 text-white" />
                   <span>In My List</span>
                 </>
               ) : (

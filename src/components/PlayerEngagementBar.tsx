@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Eye, Heart, Lock, MessageSquare, Plus, Send, Star } from 'lucide-react';
+import { Check, Eye, Heart, MessageSquare, Plus, Send, Star, X } from 'lucide-react';
 import { syncCommentToFirestore, syncLikeToFirestore } from '../firebase';
 import type { CastMember, TitleComment, UserAccountPublic } from '../types/streamwilly';
+import {
+  addLocalComment,
+  formatCompactViews,
+  getLocalComments,
+  getLocalLikesCount,
+  getLocalUserRating,
+  getLocalViews,
+  isMovieLikedLocally,
+  setLocalUserRating,
+  toggleLocalLike,
+} from '../utils/localEngagement';
 
 interface PlayerEngagementBarProps {
   targetType: 'movie' | 'series';
@@ -18,13 +29,6 @@ interface PlayerEngagementBarProps {
   onShowToast?: (msg: string) => void;
 }
 
-function formatCompactCount(num: number): string {
-  const safe = Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
-  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(1)}M`;
-  if (safe >= 1_000) return `${(safe / 1_000).toFixed(1)}K`;
-  return String(safe);
-}
-
 export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
   targetType,
   targetId,
@@ -36,20 +40,63 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
   authToken = null,
   isInMyList = false,
   onToggleMyList,
-  onRequireLogin,
   onShowToast,
 }) => {
-  const [likesCount, setLikesCount] = useState(0);
-  const [likedByMe, setLikedByMe] = useState(false);
-  const [comments, setComments] = useState<TitleComment[]>([]);
-  const [averageRating, setAverageRating] = useState<number | null>(null);
-  const [ratingsCount, setRatingsCount] = useState(0);
-
+  const [likesCount, setLikesCount] = useState<number>(() => getLocalLikesCount(targetId));
+  const [likedByMe, setLikedByMe] = useState<boolean>(() => isMovieLikedLocally(targetId));
+  const [comments, setComments] = useState<TitleComment[]>(() =>
+    getLocalComments(targetId).map((c) => ({
+      id: c.id,
+      targetId,
+      targetType,
+      userId: 'local',
+      authorName: c.name,
+      text: c.text,
+      rating: c.rating,
+      createdAt: c.date,
+    }))
+  );
+  const [displayViews, setDisplayViews] = useState<number>(() =>
+    Math.max(Number(views) || 0, getLocalViews(targetId))
+  );
+  const [selectedStarRating, setSelectedStarRating] = useState<number>(() =>
+    getLocalUserRating(targetId)
+  );
   const [commentText, setCommentText] = useState('');
-  const [selectedStarRating, setSelectedStarRating] = useState<number>(5);
   const [commentAuthor, setCommentAuthor] = useState(user?.name || viewerName || '');
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [commentError, setCommentError] = useState<string | null>(null);
+  const [selectedActor, setSelectedActor] = useState<CastMember | null>(null);
+
+  // Sync local state whenever targetId changes
+  useEffect(() => {
+    setLikesCount(getLocalLikesCount(targetId));
+    setLikedByMe(isMovieLikedLocally(targetId));
+    setSelectedStarRating(getLocalUserRating(targetId));
+    setDisplayViews(Math.max(Number(views) || 0, getLocalViews(targetId)));
+    const localCmts = getLocalComments(targetId).map((c) => ({
+      id: c.id,
+      targetId,
+      targetType,
+      userId: 'local',
+      authorName: c.name,
+      text: c.text,
+      rating: c.rating,
+      createdAt: c.date,
+    }));
+    setComments(localCmts);
+  }, [targetId, targetType, views]);
+
+  // Listen for live view updates from MoviePlayerView after >10s watch
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ movieId?: string; views?: number }>).detail;
+      if (detail?.movieId === targetId && typeof detail.views === 'number') {
+        setDisplayViews(Math.max(Number(views) || 0, detail.views));
+      }
+    };
+    window.addEventListener('streamwilly:views-updated', handler);
+    return () => window.removeEventListener('streamwilly:views-updated', handler);
+  }, [targetId, views]);
 
   useEffect(() => {
     const preferred = user?.name || viewerName;
@@ -58,33 +105,39 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
     }
   }, [user?.name, viewerName, commentAuthor]);
 
+  // Merge remote engagement counts gently without overwriting localStorage state
   const loadEngagement = useCallback(async () => {
     try {
-      const [engResp, cmtResp] = await Promise.all([
-        fetch(
-          `/api/engagement/${targetType}/${encodeURIComponent(targetId)}?viewerId=${encodeURIComponent(viewerId)}`
-        ),
-        fetch(
-          `/api/comments?targetType=${targetType}&targetId=${encodeURIComponent(targetId)}`
-        ),
-      ]);
-      if (engResp.ok) {
-        const data = await engResp.json();
-        setLikesCount(Number(data.likesCount || 0));
-        setLikedByMe(Boolean(data.likedByMe));
-        setComments(Array.isArray(data.comments) ? data.comments : []);
-      }
-      if (cmtResp.ok) {
-        const cData = await cmtResp.json();
-        if (typeof cData.averageRating === 'number') {
-          setAverageRating(cData.averageRating);
-        } else {
-          setAverageRating(null);
-        }
-        setRatingsCount(Number(cData.ratingsCount || 0));
-      }
+      const engResp = await fetch(
+        `/api/engagement/${targetType}/${encodeURIComponent(targetId)}?viewerId=${encodeURIComponent(viewerId)}`
+      );
+      if (!engResp.ok) return;
+      const data = await engResp.json();
+      const localLiked = isMovieLikedLocally(targetId);
+      const localCount = getLocalLikesCount(targetId);
+      const serverCount = Number(data.likesCount || 0);
+      setLikedByMe(localLiked || Boolean(data.likedByMe));
+      setLikesCount(Math.max(localCount, serverCount));
+
+      const localCmts: TitleComment[] = getLocalComments(targetId).map((c) => ({
+        id: c.id,
+        targetId,
+        targetType,
+        userId: 'local',
+        authorName: c.name,
+        text: c.text,
+        rating: c.rating,
+        createdAt: c.date,
+      }));
+      const serverCmts: TitleComment[] = Array.isArray(data.comments) ? data.comments : [];
+      const seen = new Set(localCmts.map((c) => `${c.authorName}:${c.text}`));
+      const merged = [
+        ...localCmts,
+        ...serverCmts.filter((sc) => !seen.has(`${sc.authorName}:${sc.text}`)),
+      ];
+      setComments(merged);
     } catch {
-      // ignore transient network error
+      // localStorage already loaded — offline safe
     }
   }, [targetType, targetId, viewerId]);
 
@@ -93,36 +146,66 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
   }, [loadEngagement]);
 
   const handleToggleLike = async () => {
+    // 1. Update localStorage immediately (no login required)
+    const next = toggleLocalLike(targetId, likesCount);
+    setLikedByMe(next.liked);
+    setLikesCount(next.count);
+
+    // 2. Best-effort sync to server & Firestore
     try {
-      const resp = await fetch('/api/likes/toggle', {
+      await fetch('/api/likes/toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ targetType, targetId, viewerId }),
       });
-      if (!resp.ok) return;
-      const data = await resp.json();
-      setLikesCount(Number(data.likesCount || 0));
-      setLikedByMe(Boolean(data.likedByMe));
       void syncLikeToFirestore({
         targetType,
         targetId,
-        liked: Boolean(data.likedByMe),
+        liked: next.liked,
       }).catch(() => {});
     } catch {
-      onShowToast?.('Could not update like right now.');
+      // keep local state
     }
+  };
+
+  const handleRateStar = (star: number) => {
+    const saved = setLocalUserRating(targetId, star);
+    setSelectedStarRating(saved);
+    onShowToast?.(`Rated ${saved}/5 stars`);
   };
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCommentError(null);
     const trimmed = commentText.trim();
     if (!trimmed) return;
 
     setSubmittingComment(true);
+    const authorName =
+      user?.name || commentAuthor.trim() || viewerName || 'Viewer';
+    const ratingVal = selectedStarRating >= 1 ? selectedStarRating : undefined;
+
+    // 1. Save immediately to localStorage & prepend to top of Reviews list (no refresh, no login required)
+    const updatedLocal = addLocalComment(targetId, {
+      name: authorName,
+      text: trimmed,
+      rating: ratingVal,
+    });
+    const newTop: TitleComment = {
+      id: updatedLocal[0].id,
+      targetId,
+      targetType,
+      userId: user?.id || viewerId || 'local',
+      authorName,
+      text: trimmed,
+      rating: ratingVal,
+      createdAt: updatedLocal[0].date,
+    };
+    setComments((prev) => [newTop, ...prev]);
+    setCommentText('');
+    onShowToast?.('Comment posted!');
+
+    // 2. Best-effort sync to server & Firestore
     try {
-      const authorName =
-        user?.name || commentAuthor.trim() || viewerName || 'StreamWilly Viewer';
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const resp = await fetch('/api/comments', {
@@ -135,51 +218,47 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
           viewerId: user?.id || viewerId,
           authorName,
           text: trimmed,
-          rating: user ? selectedStarRating : undefined,
+          rating: ratingVal,
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setCommentError(data.error || 'Could not post comment.');
-        return;
-      }
-      const nextComments: TitleComment[] = Array.isArray(data.comments) ? data.comments : [];
-      setComments(nextComments);
-      if (typeof data.averageRating === 'number') {
-        setAverageRating(data.averageRating);
-      }
-      if (typeof data.ratingsCount === 'number') {
-        setRatingsCount(data.ratingsCount);
-      }
-      setCommentText('');
-      onShowToast?.('Comment posted!');
-
-      if (data.comment?.id) {
-        void syncCommentToFirestore({
-          commentId: data.comment.id,
-          targetType,
-          targetId,
-          authorName,
-          text: trimmed,
-        }).catch(() => {});
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.comment?.id) {
+          void syncCommentToFirestore({
+            commentId: data.comment.id,
+            targetType,
+            targetId,
+            authorName,
+            text: trimmed,
+          }).catch(() => {});
+        }
       }
     } catch {
-      setCommentError('Network error posting comment.');
+      // already persisted locally
     } finally {
       setSubmittingComment(false);
     }
   };
 
-  // Top 10 cast from TMDB — hide entire section if empty
+  const ratedComments = comments.filter(
+    (c) => typeof c.rating === 'number' && c.rating >= 1 && c.rating <= 5
+  );
+  const averageRating =
+    ratedComments.length > 0
+      ? Number(
+          (
+            ratedComments.reduce((sum, c) => sum + (c.rating || 0), 0) /
+            ratedComments.length
+          ).toFixed(1)
+        )
+      : null;
+
   const topCast = Array.isArray(cast) ? cast.slice(0, 10) : [];
 
   return (
     <div className="space-y-5">
-      {/* Netflix-style Engagement Row: Like | Comments | Views | My List (NO Subscribe, NO FREE, NO 1.2K) */}
-      <section
-        data-testid="player-channel-meta"
-        className="grid grid-cols-4 gap-2"
-      >
+      {/* Netflix-style Engagement Row: Like | Comments | Views | My List */}
+      <section data-testid="player-channel-meta" className="grid grid-cols-4 gap-2">
         <button
           type="button"
           onClick={handleToggleLike}
@@ -187,7 +266,7 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
           aria-pressed={likedByMe}
           className={`min-h-[58px] px-2 py-2.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors ${
             likedByMe
-              ? 'bg-[#E50914]/15 border-[#E50914] text-[#E50914]'
+              ? 'bg-[#E50914]/20 border-[#E50914] text-[#E50914]'
               : 'bg-[#141414] hover:bg-[#1F1F23] border-white/10 text-neutral-200'
           }`}
         >
@@ -210,7 +289,7 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
         <div className="min-h-[58px] px-2 py-2.5 rounded-xl bg-[#141414] border border-white/10 text-neutral-200 flex flex-col items-center justify-center gap-1">
           <Eye className="w-5 h-5 text-neutral-400" />
           <span className="text-[11px] font-semibold tabular-nums leading-none">
-            <span data-testid="views-count">{formatCompactCount(views)}</span> Views
+            <span data-testid="views-count">{formatCompactViews(displayViews)}</span> Views
           </span>
         </div>
 
@@ -222,42 +301,45 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
           aria-pressed={isInMyList}
           className={`min-h-[58px] px-2 py-2.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors ${
             isInMyList
-              ? 'bg-white text-black border-white'
+              ? 'bg-[#E50914] text-white border-[#E50914]'
               : 'bg-[#141414] hover:bg-[#1F1F23] border-white/10 text-neutral-200'
           } disabled:opacity-60`}
         >
-          {isInMyList ? (
-            <Check className="w-5 h-5 text-[#E50914]" />
-          ) : (
-            <Plus className="w-5 h-5" />
-          )}
+          {isInMyList ? <Check className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
           <span className="text-[11px] font-semibold leading-none">
-            {isInMyList ? 'In List' : 'My List'}
+            {isInMyList ? 'In My List' : 'My List'}
           </span>
         </button>
       </section>
 
-      {/* Real TMDB Top 10 Cast Section — Hidden completely if no cast available */}
-      {topCast.length > 0 && (
-        <section className="space-y-3" data-testid="cast-section">
-          <h2 className="font-display text-lg font-bold text-white">Cast</h2>
+      {/* Cast Section (reads saved movie data, shows "Cast not available" if empty) */}
+      <section className="space-y-3" data-testid="cast-section">
+        <h2 className="font-display text-[16px] font-bold text-white">Cast</h2>
+        {topCast.length === 0 ? (
+          <p className="text-[13px] text-neutral-400 bg-[#141414] border border-white/10 rounded-xl px-4 py-3">
+            Cast not available
+          </p>
+        ) : (
           <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar pb-2">
             {topCast.map((actor) => {
-              const characterName = actor.character || (actor.role !== 'Cast' ? actor.role : '');
+              const characterName =
+                actor.character || (actor.role && actor.role !== 'Cast' ? actor.role : '');
               return (
-                <div
+                <button
                   key={`${actor.tmdbPersonId || actor.name}-${characterName}`}
-                  className="flex flex-col items-center text-center w-[84px] shrink-0 space-y-1.5"
+                  type="button"
+                  onClick={() => setSelectedActor(actor)}
+                  className="flex flex-col items-center text-center w-[84px] shrink-0 space-y-1.5 group"
                 >
                   {actor.profileUrl ? (
                     <img
                       src={actor.profileUrl}
                       alt={actor.name}
                       referrerPolicy="no-referrer"
-                      className="w-16 h-16 rounded-full object-cover border border-white/20 bg-neutral-800"
+                      className="w-16 h-16 rounded-full object-cover border border-white/20 group-hover:border-[#E50914] bg-neutral-800 transition-colors"
                     />
                   ) : (
-                    <div className="w-16 h-16 rounded-full bg-gradient-to-br from-neutral-700 to-neutral-900 border border-white/15 flex items-center justify-center font-display font-bold text-sm text-white">
+                    <div className="w-16 h-16 rounded-full bg-gradient-to-br from-neutral-700 to-neutral-900 border border-white/15 group-hover:border-[#E50914] flex items-center justify-center font-display font-bold text-sm text-white transition-colors">
                       {actor.initials}
                     </div>
                   )}
@@ -267,28 +349,74 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
                     </p>
                     {characterName && (
                       <p className="text-[11px] text-neutral-400 leading-tight line-clamp-2">
-                        as {characterName}
+                        {characterName}
                       </p>
                     )}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
-        </section>
+        )}
+      </section>
+
+      {/* Actor Popup Modal */}
+      {selectedActor && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSelectedActor(null)}
+          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-[#141414] border border-white/15 p-6 text-center space-y-3 relative"
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedActor(null)}
+              aria-label="Close actor details"
+              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            {selectedActor.profileUrl ? (
+              <img
+                src={selectedActor.profileUrl}
+                alt={selectedActor.name}
+                referrerPolicy="no-referrer"
+                className="w-28 h-28 rounded-full object-cover mx-auto border-2 border-[#E50914]/60 bg-neutral-800"
+              />
+            ) : (
+              <div className="w-28 h-28 rounded-full mx-auto bg-gradient-to-br from-neutral-700 to-neutral-900 border-2 border-[#E50914]/60 flex items-center justify-center font-display font-bold text-2xl text-white">
+                {selectedActor.initials}
+              </div>
+            )}
+            <div className="space-y-1">
+              <h3 className="font-display text-lg font-bold text-white">
+                {selectedActor.name}
+              </h3>
+              {(selectedActor.character || selectedActor.role) && (
+                <p className="text-sm text-neutral-400">
+                  as {selectedActor.character || selectedActor.role}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* Persistent Public Comments & Star Ratings */}
+      {/* Reviews & Comments (localStorage — ALWAYS enabled, no login needed!) */}
       <section
         id={`comments-${targetId}`}
         data-testid="comments-section"
         className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-4"
       >
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="font-display text-base font-bold text-white">
+          <h2 className="font-display text-[16px] font-bold text-white">
             Reviews &amp; Comments ({comments.length})
           </h2>
-          {averageRating !== null && ratingsCount > 0 && (
+          {averageRating !== null && ratedComments.length > 0 && (
             <div
               data-testid="average-user-rating"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-xs font-bold text-amber-300 tabular-nums"
@@ -296,100 +424,75 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
               <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
               <span>{averageRating.toFixed(1)}</span>
               <span className="text-neutral-400 font-normal">
-                ({ratingsCount} {ratingsCount === 1 ? 'rating' : 'ratings'})
+                ({ratedComments.length})
               </span>
             </div>
           )}
         </div>
 
-        {!user && onRequireLogin ? (
-          <div
-            data-testid="guest-comment-gate"
-            className="rounded-xl bg-[#0A0A0A] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          >
-            <div className="flex items-center gap-2.5">
-              <Lock className="w-4 h-4 text-[#E50914] shrink-0" />
-              <p className="text-xs sm:text-sm text-neutral-300">
-                Sign in with your free account to rate 1–5 stars and post a comment.
-              </p>
+        <form onSubmit={handlePostComment} className="space-y-3">
+          {/* 1-5 Star Rating (persists in localStorage) */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-neutral-300">
+              Your Rating:
+            </span>
+            <div className="flex items-center gap-1" role="group" aria-label="Rate 1 to 5 stars">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  onClick={() => handleRateStar(star)}
+                  aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                  data-testid={`rate-star-${star}`}
+                  className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+                >
+                  <Star
+                    className={`w-5 h-5 ${
+                      star <= selectedStarRating
+                        ? 'fill-amber-400 text-amber-400'
+                        : 'text-neutral-600'
+                    }`}
+                  />
+                </button>
+              ))}
             </div>
+          </div>
+
+          {!user && (
+            <input
+              type="text"
+              value={commentAuthor}
+              onChange={(e) => setCommentAuthor(e.target.value)}
+              placeholder="Your name (optional)"
+              maxLength={40}
+              className="w-full min-h-[38px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white placeholder:text-neutral-500"
+            />
+          )}
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              required
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder="Write a review or comment..."
+              maxLength={500}
+              aria-label="Add a comment"
+              data-testid="comment-input"
+              className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white placeholder:text-neutral-500"
+            />
             <button
-              type="button"
-              onClick={onRequireLogin}
-              data-testid="login-to-comment-btn"
-              className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold whitespace-nowrap shrink-0"
+              type="submit"
+              disabled={submittingComment || !commentText.trim()}
+              aria-label="Post comment"
+              data-testid="comment-submit-btn"
+              className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
             >
-              Login to comment
+              <Send className="w-3.5 h-3.5" />
+              <span>Post</span>
             </button>
           </div>
-        ) : (
-          <form onSubmit={handlePostComment} className="space-y-3">
-            {/* 1-5 Star Selector */}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-neutral-300">
-                Your Rating:
-              </span>
-              <div className="flex items-center gap-1" role="group" aria-label="Rate 1 to 5 stars">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setSelectedStarRating(star)}
-                    aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
-                    data-testid={`rate-star-${star}`}
-                    className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
-                  >
-                    <Star
-                      className={`w-5 h-5 ${
-                        star <= selectedStarRating
-                          ? 'fill-amber-400 text-amber-400'
-                          : 'text-neutral-600'
-                      }`}
-                    />
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {!user && !viewerName && (
-              <input
-                type="text"
-                value={commentAuthor}
-                onChange={(e) => setCommentAuthor(e.target.value)}
-                placeholder="Your name (optional)"
-                maxLength={40}
-                className="w-full min-h-[38px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white placeholder:text-neutral-500"
-              />
-            )}
-
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                required
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder="Write a review or comment..."
-                maxLength={500}
-                aria-label="Add a comment"
-                className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white placeholder:text-neutral-500"
-              />
-              <button
-                type="submit"
-                disabled={submittingComment || !commentText.trim()}
-                aria-label="Post comment"
-                className="min-h-[44px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Post</span>
-              </button>
-            </div>
-            {commentError && (
-              <p className="text-xs text-red-400" role="alert">
-                {commentError}
-              </p>
-            )}
-          </form>
-        )}
+        </form>
 
         <div className="space-y-3 pt-1">
           {comments.length === 0 ? (

@@ -247,15 +247,61 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
   const rating =
     Number.isFinite(parsedRating) && parsedRating > 0
       ? Number(parsedRating.toFixed(1))
-      : 7.8;
+      : 0;
   const parsedYear = Number(row.year);
   const year =
-    Number.isFinite(parsedYear) && parsedYear >= 1950 && parsedYear <= 2035
+    Number.isFinite(parsedYear) && parsedYear >= 1915 && parsedYear <= 2035
       ? Math.round(parsedYear)
-      : new Date().getFullYear();
+      : 0;
   const parsedTmdb = Number(row.tmdb_id);
   const tmdbId =
     Number.isFinite(parsedTmdb) && parsedTmdb > 0 ? Math.round(parsedTmdb) : undefined;
+
+  const rawAny = row as unknown as Record<string, unknown>;
+  const rawDurSec = Number(rawAny.duration_seconds || rawAny.durationSeconds || 0);
+  const rawDurLabel = String(rawAny.duration_label || rawAny.durationLabel || rawAny.duration || '').trim();
+  const durationSeconds = Number.isFinite(rawDurSec) && rawDurSec > 0 ? Math.round(rawDurSec) : 0;
+  const durationLabel =
+    rawDurLabel ||
+    (durationSeconds > 0
+      ? (() => {
+          const mins = Math.round(durationSeconds / 60);
+          const h = Math.floor(mins / 60);
+          const m = mins % 60;
+          return h > 0 ? `${h}h ${m}m` : `${m}m`;
+        })()
+      : '');
+
+  const rawCastField = rawAny.casts ?? rawAny.cast;
+  let parsedCast: MovieItem['cast'] = [];
+  if (Array.isArray(rawCastField)) {
+    parsedCast = rawCastField
+      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && c.name))
+      .slice(0, 10)
+      .map((c) => {
+        const cleanName = String(c.name || '').trim();
+        const character = String(c.character || c.role || '').trim();
+        const rawPath = String(c.profile_path || c.profileUrl || '').trim();
+        const profileUrl = rawPath
+          ? rawPath.startsWith('http')
+            ? rawPath
+            : `https://image.tmdb.org/t/p/w185${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`
+          : null;
+        const parts = cleanName.split(/\s+/).filter(Boolean);
+        const initials =
+          parts.length >= 2
+            ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+            : cleanName.slice(0, 2).toUpperCase() || 'SW';
+        return {
+          tmdbPersonId: Number(c.tmdb_id || c.tmdbPersonId || c.id) || undefined,
+          name: cleanName,
+          role: character || 'Cast',
+          character: character || undefined,
+          initials,
+          profileUrl,
+        };
+      });
+  }
 
   const rawId = row.id !== undefined && row.id !== null ? String(row.id).trim() : '';
   const id = rawId ? (rawId.startsWith('sb-') || rawId.startsWith('mov-') ? rawId : `sb-${rawId}`) : `sb-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24)}`;
@@ -270,8 +316,8 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     title,
     youtubeTitle: /full\s+movie/i.test(title) ? title : `${title} - Full Movie`,
     year,
-    durationSeconds: 5700,
-    durationLabel: '1h 35m',
+    durationSeconds,
+    durationLabel,
     rating,
     ageRating: normalizeAgeRating(row.age_rating),
     genres: normalizeGenresField(row.genres, category),
@@ -287,7 +333,7 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     createdAt: row.created_at || undefined,
     views: 0,
     uploadedAt: row.created_at || 'StreamWilly',
-    cast: [],
+    cast: parsedCast,
   };
 }
 

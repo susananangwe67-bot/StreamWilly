@@ -99,7 +99,7 @@ export default async function handler(
 
     const details = lookup.result;
     const runtimeMinutes = details.runtimeMinutes || null;
-    const durationSeconds = runtimeMinutes ? runtimeMinutes * 60 : 5700;
+    const durationSeconds = runtimeMinutes ? runtimeMinutes * 60 : 0;
 
     res.statusCode = 200;
     res.end(

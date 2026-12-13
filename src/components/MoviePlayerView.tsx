@@ -19,6 +19,7 @@ import type {
   UserAccountPublic,
 } from '../types/streamwilly';
 import { resolvePosterUrl } from '../utils/posterFallback';
+import { recordMovieViewIfEligible } from '../utils/localEngagement';
 import { buildTinySourceCredit } from '../utils/sourceCredit';
 import { fetchSubtitlesFromSupabase } from '../utils/supabaseClient';
 import { extractYouTubeVideoId } from '../utils/youtubeFilter';
@@ -306,7 +307,18 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
           }
         }}
         onProgress={(cur, dur) => {
-          if (isTrailerMode || !onSaveProgress || cur < 5) return;
+          if (isTrailerMode) return;
+          if (cur > 10) {
+            const viewRes = recordMovieViewIfEligible(movie.id, cur);
+            if (viewRes.counted && typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('streamwilly:views-updated', {
+                  detail: { movieId: movie.id, views: viewRes.views },
+                })
+              );
+            }
+          }
+          if (!onSaveProgress || cur < 5) return;
           const now = Date.now();
           if (now - lastSavedAtRef.current < 4000) return;
           lastSavedAtRef.current = now;

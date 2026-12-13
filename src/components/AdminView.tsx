@@ -96,6 +96,10 @@ import {
   testTmdbDirectConnection,
   type TmdbSearchResultItem,
 } from '../utils/tmdbLookup';
+import {
+  getLocalViews,
+  parseDurationLabelToSeconds,
+} from '../utils/localEngagement';
 import { buildYouTubeWatchUrl, extractYouTubeVideoId } from '../utils/youtubeFilter';
 import {
   LEGAL_FUNZONE_SOURCES,
@@ -329,6 +333,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [movieTmdbRating, setMovieTmdbRating] = useState<number | null>(null);
   const [movieTmdbYear, setMovieTmdbYear] = useState<number | null>(null);
   const [movieTmdbCast, setMovieTmdbCast] = useState<Array<{ tmdbPersonId?: number; name: string; role: string; character?: string; initials: string; profileUrl?: string | null }>>([]);
+  const [manualCastName, setManualCastName] = useState('');
+  const [manualCastCharacter, setManualCastCharacter] = useState('');
+  const [manualCastPhoto, setManualCastPhoto] = useState('');
+  const [fixingCasts, setFixingCasts] = useState(false);
+  const [sortMoviesByViews, setSortMoviesByViews] = useState(false);
   const [movieRuntimeMinutes, setMovieRuntimeMinutes] = useState<string>('');
   const [showManualMovieFields, setShowManualMovieFields] = useState(false);
   const [fetchingTmdb, setFetchingTmdb] = useState(false);
@@ -1072,6 +1081,55 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const handleFixCasts = async () => {
+    const missing = movies.filter(
+      (m) => (!Array.isArray(m.cast) || m.cast.length === 0) && m.tmdbId
+    );
+    if (missing.length === 0) {
+      flashSuccess('All movies with a TMDB ID already have casts.');
+      return;
+    }
+    const resolvedKeyInfo = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey);
+    const vaultKey = resolvedKeyInfo.key;
+    if (!vaultKey) {
+      flashError('Save a TMDB API Key in Vault first to fix missing casts.');
+      return;
+    }
+    setFixingCasts(true);
+    let fixed = 0;
+    try {
+      for (const m of missing) {
+        const numericId = Number(m.tmdbId);
+        if (!Number.isFinite(numericId) || numericId <= 0) continue;
+        const result = await fetchTmdbDirectById(numericId, vaultKey, 'movie');
+        if (!result.ok || !Array.isArray(result.data?.cast) || result.data.cast.length === 0) {
+          continue;
+        }
+        const castPayload = result.data.cast.slice(0, 10);
+        const resp = await fetch(`/api/admin/movies/${encodeURIComponent(m.id)}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({ cast: castPayload, casts: castPayload }),
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => null);
+          const nextMovie = data?.movie || { ...m, cast: castPayload };
+          setMovies((prev) => prev.map((item) => (item.id === m.id ? nextMovie : item)));
+          fixed += 1;
+        }
+      }
+      if (fixed > 0) {
+        flashSuccess(`Fixed casts for ${fixed} movie${fixed === 1 ? '' : 's'}.`);
+        onCatalogMutated();
+      } else {
+        flashError('Could not fetch casts for any missing movie. Check TMDB key.');
+      }
+    } finally {
+      setFixingCasts(false);
+    }
+  };
+
   const handleDeleteMovie = async (movie: MovieItem) => {
     try {
       const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
@@ -1396,6 +1454,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMovieTmdbRating(null);
     setMovieTmdbYear(null);
     setMovieTmdbCast([]);
+    setManualCastName('');
+    setManualCastCharacter('');
+    setManualCastPhoto('');
     setMovieRuntimeMinutes('');
     setShowManualMovieFields(false);
     setMovieCategory('Hollywood Action');
@@ -1419,11 +1480,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const handleCreateMovie = async (e: React.FormEvent) => {
     e.preventDefault();
     setMovieUploadError(null);
-    const parsedRuntimeMins = Number(movieRuntimeMinutes);
+    const parsedDurationSeconds = parseDurationLabelToSeconds(movieRuntimeMinutes);
     const computedDurationSeconds =
-      Number.isFinite(parsedRuntimeMins) && parsedRuntimeMins > 0
-        ? Math.round(parsedRuntimeMins * 60)
-        : undefined;
+      parsedDurationSeconds > 0 ? parsedDurationSeconds : undefined;
 
     if (movieSourceMode === 'upload') {
       if (!movieTitle.trim()) {
@@ -1482,8 +1541,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
               poster_url: finalPosterUrl || movieTmdbPosterUrl || undefined,
               backdropUrl: movieTmdbBackdropUrl || undefined,
               description: movieDescription.trim() || undefined,
-              rating: movieTmdbRating || undefined,
-              year: movieTmdbYear || undefined,
+              rating: movieTmdbRating && movieTmdbRating > 0 ? movieTmdbRating : undefined,
+              year: movieTmdbYear && movieTmdbYear > 0 ? movieTmdbYear : undefined,
               durationSeconds: computedDurationSeconds,
               tmdbId: movieTmdbId.trim() || undefined,
               category: movieCategory,
@@ -1493,6 +1552,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               useTmdbGenres: !movieGenresCustomized,
               ageRating: movieAgeRating,
               cast: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
+              casts: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
               frontPage: true,
             }),
           });
@@ -1603,8 +1663,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
             description: movieDescription.trim() || undefined,
             posterUrl: movieTmdbPosterUrl || undefined,
             backdropUrl: movieTmdbBackdropUrl || undefined,
-            rating: movieTmdbRating || undefined,
-            year: movieTmdbYear || undefined,
+            rating: movieTmdbRating && movieTmdbRating > 0 ? movieTmdbRating : undefined,
+            year: movieTmdbYear && movieTmdbYear > 0 ? movieTmdbYear : undefined,
             durationSeconds: computedDurationSeconds,
             category: movieCategory,
             legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
@@ -1612,6 +1672,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             useTmdbGenres: !movieGenresCustomized,
             ageRating: movieAgeRating,
             cast: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
+            casts: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
             frontPage: true,
           }),
         });
@@ -3919,20 +3980,166 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 )}
 
-                {movieTmdbCast.length > 0 && (
-                  <div
-                    data-testid="admin-tmdb-cast-preview"
-                    className="sm:col-span-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-200"
-                  >
-                    <span className="font-bold">Cast Found: {movieTmdbCast.length}</span>
-                    {' - '}
-                    {movieTmdbCast
-                      .slice(0, 5)
-                      .map((c) => (c.character ? `${c.name} as ${c.character}` : c.name))
-                      .join(', ')}
-                    {movieTmdbCast.length > 5 ? ` +${movieTmdbCast.length - 5} more` : ''}
+                {/* Rating, Year, Duration Inputs */}
+                <div className="sm:col-span-2 grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mb-1">
+                      Rating (0-10)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      step="0.1"
+                      value={movieTmdbRating ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setMovieTmdbRating(v === '' ? null : Number(v));
+                      }}
+                      placeholder="e.g. 7.4"
+                      className="w-full min-h-[38px] rounded-xl bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                    />
                   </div>
-                )}
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mb-1">
+                      Year
+                    </label>
+                    <input
+                      type="number"
+                      min={1900}
+                      max={2035}
+                      value={movieTmdbYear ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setMovieTmdbYear(v === '' ? null : Number(v));
+                      }}
+                      placeholder="e.g. 2009"
+                      className="w-full min-h-[38px] rounded-xl bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mb-1">
+                      Duration
+                    </label>
+                    <input
+                      type="text"
+                      value={movieRuntimeMinutes}
+                      onChange={(e) => setMovieRuntimeMinutes(e.target.value)}
+                      placeholder="e.g. 1h 52m"
+                      className="w-full min-h-[38px] rounded-xl bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                </div>
+
+                {/* Editable Cast List + Manual Add Cast */}
+                <div
+                  data-testid="admin-tmdb-cast-preview"
+                  className="sm:col-span-2 rounded-xl bg-white/[0.03] border border-white/10 p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">
+                      Cast ({movieTmdbCast.length})
+                    </span>
+                    {movieTmdbCast.length > 0 && (
+                      <span className="text-[11px] font-semibold text-emerald-300">
+                        Saved with movie
+                      </span>
+                    )}
+                  </div>
+
+                  {movieTmdbCast.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {movieTmdbCast.map((member, idx) => (
+                        <span
+                          key={`${member.name}-${idx}`}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 pl-1 pr-2 py-0.5 text-[11px] text-emerald-100"
+                        >
+                          {member.profileUrl ? (
+                            <img
+                              src={member.profileUrl}
+                              alt={member.name}
+                              referrerPolicy="no-referrer"
+                              className="w-5 h-5 rounded-full object-cover bg-neutral-900"
+                            />
+                          ) : (
+                            <span className="w-5 h-5 rounded-full bg-neutral-800 text-[9px] font-bold flex items-center justify-center">
+                              {member.initials}
+                            </span>
+                          )}
+                          <span className="max-w-[140px] truncate">
+                            {member.name}
+                            {member.character ? ` · ${member.character}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMovieTmdbCast((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            aria-label={`Remove ${member.name}`}
+                            className="text-red-300 hover:text-red-200 font-bold leading-none ml-0.5"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      value={manualCastName}
+                      onChange={(e) => setManualCastName(e.target.value)}
+                      placeholder="Actor Name"
+                      className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                    />
+                    <input
+                      type="text"
+                      value={manualCastCharacter}
+                      onChange={(e) => setManualCastCharacter(e.target.value)}
+                      placeholder="Character"
+                      className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                    />
+                    <input
+                      type="url"
+                      value={manualCastPhoto}
+                      onChange={(e) => setManualCastPhoto(e.target.value)}
+                      placeholder="Photo URL (optional)"
+                      className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const name = manualCastName.trim();
+                        if (!name) return;
+                        const character = manualCastCharacter.trim();
+                        const initials = name
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((p) => p[0]?.toUpperCase() || '')
+                          .join('') || 'SW';
+                        setMovieTmdbCast((prev) => [
+                          ...prev,
+                          {
+                            name,
+                            role: character || 'Cast',
+                            character: character || undefined,
+                            initials,
+                            profileUrl: manualCastPhoto.trim() || null,
+                          },
+                        ]);
+                        setManualCastName('');
+                        setManualCastCharacter('');
+                        setManualCastPhoto('');
+                      }}
+                      className="min-h-[34px] rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
+                    >
+                      + Add Cast
+                    </button>
+                  </div>
+                </div>
 
                 <button
                   type="submit"
@@ -3952,10 +4159,42 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </section>
 
             <section className="space-y-2.5">
-              <h2 className="font-display text-base font-bold text-white">
-                All Movies ({movies.length})
-              </h2>
-              {movies.map((movie) => (
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h2 className="font-display text-base font-bold text-white">
+                  All Movies ({movies.length})
+                </h2>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSortMoviesByViews((v) => !v)}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      sortMoviesByViews
+                        ? 'bg-[#E50914] text-white border-[#E50914]'
+                        : 'bg-white/5 text-neutral-300 border-white/15 hover:bg-white/10'
+                    }`}
+                  >
+                    {sortMoviesByViews ? 'Sorted by Views' : 'Sort by Views'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fixingCasts}
+                    onClick={handleFixCasts}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-semibold"
+                  >
+                    {fixingCasts ? 'Fixing Casts...' : 'Fix Casts'}
+                  </button>
+                </div>
+              </div>
+              {(sortMoviesByViews
+                ? [...movies].sort(
+                    (a, b) =>
+                      Math.max(b.views || 0, getLocalViews(b.id)) -
+                      Math.max(a.views || 0, getLocalViews(a.id))
+                  )
+                : movies
+              ).map((movie) => {
+                const realViews = Math.max(movie.views || 0, getLocalViews(movie.id));
+                return (
                 <div
                   key={movie.id}
                   className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -3976,7 +4215,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           {movie.videoType === 'upload' ? 'UPLOAD' : 'YOUTUBE/TMDB'}
                         </span>
                         <span className="text-[11px] text-neutral-400 tabular-nums">
-                          {movie.category} · {movie.durationLabel}
+                          {movie.category}
+                          {movie.durationLabel ? ` · ${movie.durationLabel}` : ''}
+                          {` · ${formatCompactViews(realViews)} views`}
+                          {Array.isArray(movie.cast) && movie.cast.length > 0
+                            ? ` · ${movie.cast.length} cast`
+                            : ' · No cast'}
                         </span>
                       </div>
                     </div>
@@ -4000,7 +4244,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </section>
 
             {/* Subtitles / Captions (StreamWilly Own .srt / .vtt) */}

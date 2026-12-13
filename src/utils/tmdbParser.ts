@@ -40,7 +40,7 @@ export function extractTopCastFromCredits(
         : '';
     const profilePath =
       typeof person.profile_path === 'string' && person.profile_path.startsWith('/')
-        ? `https://image.tmdb.org/t/p/w200${person.profile_path}`
+        ? `https://image.tmdb.org/t/p/w185${person.profile_path}`
         : null;
     return {
       tmdbPersonId: typeof person.id === 'number' && person.id > 0 ? person.id : undefined,
