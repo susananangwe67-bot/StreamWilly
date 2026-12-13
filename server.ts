@@ -1137,6 +1137,66 @@ async function startServer() {
     res.status(201).json({ profile });
   });
 
+  // StreamWilly Own Subtitles (.srt / .vtt)
+  app.get('/api/subtitles', (req, res) => {
+    const movieId = String(req.query.movieId || '').trim();
+    const all = Array.isArray(store.subtitles) ? store.subtitles : [];
+    const filtered = movieId ? all.filter((s) => s.movieId === movieId) : all;
+    res.json({ subtitles: filtered });
+  });
+
+  app.get('/api/subtitles/:movieId', (req, res) => {
+    const movieId = String(req.params.movieId || '').trim();
+    const all = Array.isArray(store.subtitles) ? store.subtitles : [];
+    res.json({ subtitles: all.filter((s) => s.movieId === movieId) });
+  });
+
+  app.post('/api/admin/subtitles', requireAdminAuth, (req, res) => {
+    const movieId = String(req.body?.movieId || '').trim();
+    const language = String(req.body?.language || 'English').trim();
+    const fileName = String(req.body?.fileName || `${language}.srt`).trim();
+    const srtContent = String(req.body?.srtContent || '').trim();
+    const fileUrl = req.body?.fileUrl ? String(req.body.fileUrl).trim() : undefined;
+
+    if (!movieId || !srtContent) {
+      res.status(400).json({ error: 'movieId and srtContent are required.' });
+      return;
+    }
+
+    if (!Array.isArray(store.subtitles)) store.subtitles = [];
+
+    // Replace existing track for same movie + language
+    store.subtitles = store.subtitles.filter(
+      (s) => !(s.movieId === movieId && s.language.toLowerCase() === language.toLowerCase())
+    );
+
+    const track = {
+      id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      movieId,
+      language,
+      fileName,
+      fileUrl,
+      srtContent,
+      createdAt: new Date().toISOString(),
+    };
+    store.subtitles.unshift(track);
+    saveStore(store);
+    res.status(201).json({ subtitle: track });
+  });
+
+  app.delete('/api/admin/subtitles/:id', requireAdminAuth, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!Array.isArray(store.subtitles)) store.subtitles = [];
+    const before = store.subtitles.length;
+    store.subtitles = store.subtitles.filter((s) => s.id !== id);
+    if (store.subtitles.length === before) {
+      res.status(404).json({ error: 'Subtitle track not found.' });
+      return;
+    }
+    saveStore(store);
+    res.json({ ok: true, id });
+  });
+
   app.get('/api/engagement/:targetType/:targetId', (req, res) => {
     const targetType = normalizeEngagementTargetType(req.params.targetType);
     const targetId = String(req.params.targetId || '').trim();
@@ -2640,7 +2700,7 @@ async function startServer() {
     }
 
     const resolvedYear =
-      rawYear >= 1915 && rawYear <= 2035 ? rawYear : tmdb.year || 2025;
+      rawYear >= 1915 && rawYear <= 2035 ? rawYear : tmdb.year || new Date().getFullYear();
 
     const useTmdbGenres =
       req.body?.useTmdbGenres === true || !Array.isArray(req.body?.genres) || req.body.genres.length === 0;
@@ -2734,7 +2794,12 @@ async function startServer() {
       createdAt: new Date().toISOString(),
       views: 0,
       uploadedAt: 'Just now',
-      cast: tmdb.cast,
+      cast:
+        Array.isArray(req.body?.cast) && req.body.cast.length > 0
+          ? req.body.cast.slice(0, 10)
+          : Array.isArray(tmdb.cast)
+            ? tmdb.cast.slice(0, 10)
+            : [],
     };
 
     store.movies.unshift(newMovie);

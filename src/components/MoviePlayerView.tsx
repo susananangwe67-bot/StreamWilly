@@ -14,10 +14,12 @@ import {
 import type {
   AdConfig,
   MovieItem,
+  MovieSubtitleTrack,
   StreamWillySettings,
   UserAccountPublic,
 } from '../types/streamwilly';
 import { resolvePosterUrl } from '../utils/posterFallback';
+import { fetchSubtitlesFromSupabase } from '../utils/supabaseClient';
 import { extractYouTubeVideoId } from '../utils/youtubeFilter';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
@@ -98,8 +100,42 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
     initialTrailerYoutubeId || movie.trailerYoutubeId || ''
   );
   const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
+  const [movieSubtitles, setMovieSubtitles] = useState<MovieSubtitleTrack[]>([]);
   const [showPostMovieGuestPrompt, setShowPostMovieGuestPrompt] = useState(false);
   const lastSavedAtRef = useRef(0);
+
+  // Load StreamWilly Own .srt / .vtt subtitles for this movie
+  useEffect(() => {
+    let active = true;
+    setMovieSubtitles([]);
+    fetch(`/api/subtitles/${encodeURIComponent(movie.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const apiTracks = Array.isArray(data?.subtitles) ? data.subtitles : [];
+        if (apiTracks.length > 0) {
+          setMovieSubtitles(apiTracks);
+          return;
+        }
+        return fetchSubtitlesFromSupabase(movie.id).then((sbRes) => {
+          if (active && sbRes.ok && sbRes.subtitles.length > 0) {
+            setMovieSubtitles(sbRes.subtitles);
+          }
+        });
+      })
+      .catch(() => {
+        fetchSubtitlesFromSupabase(movie.id)
+          .then((sbRes) => {
+            if (active && sbRes.ok && sbRes.subtitles.length > 0) {
+              setMovieSubtitles(sbRes.subtitles);
+            }
+          })
+          .catch(() => {});
+      });
+    return () => {
+      active = false;
+    };
+  }, [movie.id]);
 
   useEffect(() => {
     const baseYoutubeId =
@@ -240,14 +276,15 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         title={isTrailerMode ? `${movie.title} — Trailer` : movie.title}
         posterUrl={resolvePosterUrl(movie.backdropUrl || movie.posterUrl, movie.category)}
         subtitleKey={`movie:${movie.id}`}
-        subtitleOverview={movie.description}
+        subtitles={movieSubtitles}
         initialStartSeconds={isTrailerMode ? 0 : initialStartSeconds}
         fallbackDurationSeconds={isTrailerMode ? 150 : movie.durationSeconds}
         skipSeconds={settings.skipJumpsSeconds}
         initialPlaybackRate={settings.startingSpeed}
         autoSubtitles={settings.subtitlesOnAuto}
         replayLabel={isTrailerMode ? 'Replay Trailer' : 'Replay'}
-        nextLabel={isTrailerMode ? 'Play Full Movie' : 'Next Movie from StreamWilly'}
+        nextLabel={isTrailerMode ? 'Play Full Movie' : 'Next Movie'}
+        onBackToBrowse={onBack}
         onNextItem={() => {
           if (isTrailerMode) {
             handleSwitchToFullMovie();
@@ -418,7 +455,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             </button>
           </div>
 
-          {/* @StreamWilly, Subscribe pill (FREE), Views, Likes, Cast, Reviews */}
+          {/* Netflix-style Engagement Row: Likes, Comments, Views, My List & Real TMDB Cast */}
           <PlayerEngagementBar
             targetType="movie"
             targetId={movie.id}
@@ -428,6 +465,8 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
             viewerName={viewerName}
             user={user}
             authToken={authToken}
+            isInMyList={isInWatchLater}
+            onToggleMyList={() => onToggleWatchLater(movie.id)}
             onRequireLogin={onRequireLogin}
             onShowToast={onShowToast}
           />

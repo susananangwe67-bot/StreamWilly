@@ -48,10 +48,29 @@ export const LEGAL_FUNZONE_SOURCES: readonly LegalFunZoneSource[] = [
 export type VideoSourceType = 'upload' | 'youtube';
 
 export interface CastMember {
+  tmdbPersonId?: number;
   name: string;
   role: string;
+  character?: string;
   initials: string;
   profileUrl?: string | null;
+}
+
+export type SubtitleTrackLanguage =
+  | 'English'
+  | 'Kiswahili'
+  | 'Arabic'
+  | 'French'
+  | 'Spanish';
+
+export interface MovieSubtitleTrack {
+  id: string;
+  movieId: string;
+  language: SubtitleTrackLanguage | string;
+  fileName: string;
+  fileUrl?: string;
+  srtContent: string;
+  createdAt: string;
 }
 
 export interface MovieItem {

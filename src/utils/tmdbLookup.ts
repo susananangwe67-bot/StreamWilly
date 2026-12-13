@@ -1,4 +1,5 @@
-import type { CategoryKey } from '../types/streamwilly';
+import type { CastMember, CategoryKey } from '../types/streamwilly';
+import { extractTopCastFromCredits, type RawTmdbCredit } from './tmdbParser';
 
 export const CURATED_TMDB_MOVIE_IDS = {
   journeyToCenter: 10994,
@@ -227,6 +228,7 @@ export interface DirectTmdbDetailsPayload {
   originCountries: string[];
   suggestedCategory: Exclude<CategoryKey, 'All'>;
   trailerYoutubeId: string | null;
+  cast?: CastMember[];
 }
 
 export async function fetchTmdbDirectById(
@@ -321,6 +323,7 @@ export async function fetchTmdbDirectById(
         origin_country?: string[];
         production_countries?: Array<{ iso_3166_1?: string }>;
         genres?: Array<{ id?: number; name?: string }>;
+        credits?: { cast?: RawTmdbCredit[] };
         videos?: {
           results?: Array<{ key?: string; site?: string; type?: string; official?: boolean }>;
         };
@@ -369,6 +372,7 @@ export async function fetchTmdbDirectById(
           originCountries,
           suggestedCategory: mapTmdbGenresToCategory(genres, originCountries),
           trailerYoutubeId: pickDirectTrailerYoutubeKey(raw.videos?.results),
+          cast: extractTopCastFromCredits(raw.credits?.cast, 10),
         },
       };
     } catch (err) {

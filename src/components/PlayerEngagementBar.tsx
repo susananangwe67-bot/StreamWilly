@@ -1,10 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Eye, Lock, MessageSquare, Send, Star, ThumbsUp } from 'lucide-react';
-import {
-  syncCommentToFirestore,
-  syncLikeToFirestore,
-  syncSubscriptionToFirestore,
-} from '../firebase';
+import { Check, Eye, Heart, Lock, MessageSquare, Plus, Send, Star } from 'lucide-react';
+import { syncCommentToFirestore, syncLikeToFirestore } from '../firebase';
 import type { CastMember, TitleComment, UserAccountPublic } from '../types/streamwilly';
 
 interface PlayerEngagementBarProps {
@@ -16,14 +12,17 @@ interface PlayerEngagementBarProps {
   viewerName: string;
   user?: UserAccountPublic | null;
   authToken?: string | null;
+  isInMyList?: boolean;
+  onToggleMyList?: () => void;
   onRequireLogin?: () => void;
   onShowToast?: (msg: string) => void;
 }
 
 function formatCompactCount(num: number): string {
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
-  return String(num);
+  const safe = Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
+  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(1)}M`;
+  if (safe >= 1_000) return `${(safe / 1_000).toFixed(1)}K`;
+  return String(safe);
 }
 
 export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
@@ -35,6 +34,8 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
   viewerName,
   user = null,
   authToken = null,
+  isInMyList = false,
+  onToggleMyList,
   onRequireLogin,
   onShowToast,
 }) => {
@@ -43,8 +44,6 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
   const [comments, setComments] = useState<TitleComment[]>([]);
   const [averageRating, setAverageRating] = useState<number | null>(null);
   const [ratingsCount, setRatingsCount] = useState(0);
-  const [subscribersCount, setSubscribersCount] = useState(1240);
-  const [subscribedByMe, setSubscribedByMe] = useState(false);
 
   const [commentText, setCommentText] = useState('');
   const [selectedStarRating, setSelectedStarRating] = useState<number>(5);
@@ -74,8 +73,6 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
         setLikesCount(Number(data.likesCount || 0));
         setLikedByMe(Boolean(data.likedByMe));
         setComments(Array.isArray(data.comments) ? data.comments : []);
-        setSubscribersCount(Number(data.subscribersCount || 1240));
-        setSubscribedByMe(Boolean(data.subscribedByMe));
       }
       if (cmtResp.ok) {
         const cData = await cmtResp.json();
@@ -113,28 +110,6 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
       }).catch(() => {});
     } catch {
       onShowToast?.('Could not update like right now.');
-    }
-  };
-
-  const handleToggleSubscribe = async () => {
-    try {
-      const resp = await fetch('/api/subscriptions/toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ viewerId }),
-      });
-      if (!resp.ok) return;
-      const data = await resp.json();
-      setSubscribersCount(Number(data.subscribersCount || 1240));
-      setSubscribedByMe(Boolean(data.subscribedByMe));
-      onShowToast?.(
-        data.subscribedByMe
-          ? 'Subscribed to @StreamWilly!'
-          : 'Unsubscribed from @StreamWilly'
-      );
-      void syncSubscriptionToFirestore(Boolean(data.subscribedByMe)).catch(() => {});
-    } catch {
-      onShowToast?.('Could not update subscription.');
     }
   };
 
@@ -177,7 +152,7 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
         setRatingsCount(data.ratingsCount);
       }
       setCommentText('');
-      onShowToast?.('Review posted!');
+      onShowToast?.('Comment posted!');
 
       if (data.comment?.id) {
         void syncCommentToFirestore({
@@ -195,129 +170,113 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
     }
   };
 
-  const topCast = cast ? cast.slice(0, 5) : [];
+  // Top 10 cast from TMDB — hide entire section if empty
+  const topCast = Array.isArray(cast) ? cast.slice(0, 10) : [];
 
   return (
     <div className="space-y-5">
-      {/* Channel Strip (@StreamWilly + Views + Likes + Comments) & Left White Subscribe Pill */}
+      {/* Netflix-style Engagement Row: Like | Comments | Views | My List (NO Subscribe, NO FREE, NO 1.2K) */}
       <section
         data-testid="player-channel-meta"
-        className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+        className="grid grid-cols-4 gap-2"
       >
-        <div className="flex items-start justify-between gap-3 flex-wrap">
-          {/* Left: @StreamWilly + Subscribe pill directly under it */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span className="w-9 h-9 rounded-full bg-[#E50914] flex items-center justify-center font-display font-extrabold text-sm text-white shrink-0">
-                S
-              </span>
-              <div>
-                <p className="font-display text-sm font-bold text-white leading-tight">
-                  @StreamWilly
-                </p>
-                <p className="text-[11px] text-neutral-400 tabular-nums">
-                  {formatCompactCount(subscribersCount)} subscribers
-                </p>
-              </div>
-            </div>
+        <button
+          type="button"
+          onClick={handleToggleLike}
+          data-testid="like-toggle-btn"
+          aria-pressed={likedByMe}
+          className={`min-h-[58px] px-2 py-2.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors ${
+            likedByMe
+              ? 'bg-[#E50914]/15 border-[#E50914] text-[#E50914]'
+              : 'bg-[#141414] hover:bg-[#1F1F23] border-white/10 text-neutral-200'
+          }`}
+        >
+          <Heart className={`w-5 h-5 ${likedByMe ? 'fill-[#E50914] text-[#E50914]' : ''}`} />
+          <span className="text-[11px] font-semibold tabular-nums leading-none">
+            <span data-testid="likes-count">{likesCount}</span> Like{likesCount === 1 ? '' : 's'}
+          </span>
+        </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleToggleSubscribe}
-                data-testid="subscribe-pill-btn"
-                aria-pressed={subscribedByMe}
-                className={`min-h-[34px] px-4 rounded-full text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                  subscribedByMe
-                    ? 'bg-neutral-800 text-white border border-white/25 hover:bg-neutral-700'
-                    : 'bg-white text-black hover:bg-neutral-200'
-                }`}
-              >
-                {subscribedByMe ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Subscribed</span>
-                  </>
-                ) : (
-                  <span>Subscribe</span>
-                )}
-              </button>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                FREE
-              </span>
-            </div>
-          </div>
+        <a
+          href={`#comments-${targetId}`}
+          className="min-h-[58px] px-2 py-2.5 rounded-xl bg-[#141414] hover:bg-[#1F1F23] border border-white/10 text-neutral-200 flex flex-col items-center justify-center gap-1 transition-colors"
+        >
+          <MessageSquare className="w-5 h-5" />
+          <span className="text-[11px] font-semibold tabular-nums leading-none">
+            <span data-testid="comments-count">{comments.length}</span> Comments
+          </span>
+        </a>
 
-          {/* Right: Views, Likes, Comments real counts */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="min-h-[38px] px-3 rounded-full bg-[#1E1E22] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1.5 tabular-nums">
-              <Eye className="w-3.5 h-3.5 text-neutral-400" />
-              <span data-testid="views-count">{formatCompactCount(views)}</span>
-              <span className="text-neutral-400">Views</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleToggleLike}
-              data-testid="like-toggle-btn"
-              aria-pressed={likedByMe}
-              className={`min-h-[38px] px-3.5 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 tabular-nums transition-colors ${
-                likedByMe
-                  ? 'bg-[#E50914] border-[#E50914] text-white'
-                  : 'bg-[#1E1E22] hover:bg-[#2A2A2F] border-white/10 text-white'
-              }`}
-            >
-              <ThumbsUp className={`w-3.5 h-3.5 ${likedByMe ? 'fill-current' : ''}`} />
-              <span data-testid="likes-count">{likesCount}</span>
-              <span>Likes</span>
-            </button>
-
-            <a
-              href={`#comments-${targetId}`}
-              className="min-h-[38px] px-3 rounded-full bg-[#1E1E22] hover:bg-[#2A2A2F] border border-white/10 text-xs font-semibold text-white inline-flex items-center gap-1.5 tabular-nums"
-            >
-              <MessageSquare className="w-3.5 h-3.5 text-neutral-300" />
-              <span data-testid="comments-count">{comments.length}</span>
-              <span>Comments</span>
-            </a>
-          </div>
+        <div className="min-h-[58px] px-2 py-2.5 rounded-xl bg-[#141414] border border-white/10 text-neutral-200 flex flex-col items-center justify-center gap-1">
+          <Eye className="w-5 h-5 text-neutral-400" />
+          <span className="text-[11px] font-semibold tabular-nums leading-none">
+            <span data-testid="views-count">{formatCompactCount(views)}</span> Views
+          </span>
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleMyList}
+          disabled={!onToggleMyList}
+          data-testid="engagement-mylist-btn"
+          aria-pressed={isInMyList}
+          className={`min-h-[58px] px-2 py-2.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors ${
+            isInMyList
+              ? 'bg-white text-black border-white'
+              : 'bg-[#141414] hover:bg-[#1F1F23] border-white/10 text-neutral-200'
+          } disabled:opacity-60`}
+        >
+          {isInMyList ? (
+            <Check className="w-5 h-5 text-[#E50914]" />
+          ) : (
+            <Plus className="w-5 h-5" />
+          )}
+          <span className="text-[11px] font-semibold leading-none">
+            {isInMyList ? 'In List' : 'My List'}
+          </span>
+        </button>
       </section>
 
-      {/* Auto TMDB Top 5 Cast Section */}
-      <section className="space-y-3" data-testid="cast-section">
-        <h2 className="font-display text-lg font-bold text-white">Cast</h2>
-        {topCast.length === 0 ? (
-          <p className="text-xs sm:text-sm text-neutral-400 bg-[#141414] border border-white/10 rounded-xl px-4 py-3">
-            Cast: Not Available
-          </p>
-        ) : (
-          <div className="flex items-start gap-4 overflow-x-auto no-scrollbar pb-1">
-            {topCast.map((actor) => (
-              <div
-                key={actor.name}
-                className="flex flex-col items-center text-center w-20 shrink-0 space-y-1.5"
-              >
-                {actor.profileUrl ? (
-                  <img
-                    src={actor.profileUrl}
-                    alt={actor.name}
-                    referrerPolicy="no-referrer"
-                    className="w-16 h-16 rounded-full object-cover border border-white/20 bg-neutral-800"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-neutral-700 to-neutral-900 border border-white/15 flex items-center justify-center font-display font-bold text-sm text-white">
-                    {actor.initials}
+      {/* Real TMDB Top 10 Cast Section — Hidden completely if no cast available */}
+      {topCast.length > 0 && (
+        <section className="space-y-3" data-testid="cast-section">
+          <h2 className="font-display text-lg font-bold text-white">Cast</h2>
+          <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar pb-2">
+            {topCast.map((actor) => {
+              const characterName = actor.character || (actor.role !== 'Cast' ? actor.role : '');
+              return (
+                <div
+                  key={`${actor.tmdbPersonId || actor.name}-${characterName}`}
+                  className="flex flex-col items-center text-center w-[84px] shrink-0 space-y-1.5"
+                >
+                  {actor.profileUrl ? (
+                    <img
+                      src={actor.profileUrl}
+                      alt={actor.name}
+                      referrerPolicy="no-referrer"
+                      className="w-16 h-16 rounded-full object-cover border border-white/20 bg-neutral-800"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-full bg-gradient-to-br from-neutral-700 to-neutral-900 border border-white/15 flex items-center justify-center font-display font-bold text-sm text-white">
+                      {actor.initials}
+                    </div>
+                  )}
+                  <div className="w-full space-y-0.5">
+                    <p className="text-xs font-bold text-white leading-tight line-clamp-2">
+                      {actor.name}
+                    </p>
+                    {characterName && (
+                      <p className="text-[11px] text-neutral-400 leading-tight line-clamp-2">
+                        as {characterName}
+                      </p>
+                    )}
                   </div>
-                )}
-                <p className="text-xs font-medium text-neutral-200 leading-tight line-clamp-2">
-                  {actor.name}
-                </p>
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* Persistent Public Comments & Star Ratings */}
       <section
@@ -435,7 +394,7 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
         <div className="space-y-3 pt-1">
           {comments.length === 0 ? (
             <p className="text-xs text-neutral-400">
-              No comments yet. Be the first to share a review!
+              No comments yet. Be the first to share a comment!
             </p>
           ) : (
             comments.map((cmt) => (

@@ -67,7 +67,7 @@ export default async function handler(
         frontPageOverrides: {},
         youtubeApiConfigured: Boolean(process.env.YOUTUBE_API_KEY),
         tmdbApiConfigured: Boolean(process.env.TMDB_API_KEY),
-        subscribersCount: 1240,
+        subscribersCount: 0,
         subscribedByMe: false,
       })
     );

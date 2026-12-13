@@ -237,7 +237,7 @@ export async function fetchTmdbById(
       };
     };
 
-    const cast = extractTopCastFromCredits(data.credits?.cast, 5);
+    const cast = extractTopCastFromCredits(data.credits?.cast, 10);
     const trailerYoutubeId = pickBestYoutubeTrailerKey(data.videos?.results, false);
 
     const rawDate = data.release_date || data.first_air_date || '';

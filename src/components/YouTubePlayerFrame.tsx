@@ -32,10 +32,10 @@ import {
   type ScreenSide,
 } from '../utils/playerGestures';
 import {
-  SUBTITLE_LANGUAGES,
   SUBTITLE_SHORT_CODE,
-  getActiveSubtitleCue,
+  getActiveParsedCue,
   loadSubtitlePreference,
+  parseSrtOrVtt,
   saveSubtitlePreference,
   type SubtitleLanguage,
 } from '../utils/subtitles';
@@ -47,7 +47,11 @@ import {
   type YTPlayerInstance,
 } from '../utils/ytApiLoader';
 
-import type { PlaybackSpeedRate, SkipJumpSeconds } from '../types/streamwilly';
+import type {
+  MovieSubtitleTrack,
+  PlaybackSpeedRate,
+  SkipJumpSeconds,
+} from '../types/streamwilly';
 
 interface YouTubePlayerFrameProps {
   youtubeId: string;
@@ -56,7 +60,7 @@ interface YouTubePlayerFrameProps {
   title: string;
   posterUrl?: string;
   subtitleKey?: string;
-  subtitleOverview?: string;
+  subtitles?: MovieSubtitleTrack[];
   initialStartSeconds?: number;
   fallbackDurationSeconds?: number;
   skipSeconds?: SkipJumpSeconds;
@@ -64,6 +68,7 @@ interface YouTubePlayerFrameProps {
   autoSubtitles?: boolean;
   replayLabel?: string;
   nextLabel?: string;
+  onBackToBrowse?: () => void;
   onNextItem?: () => void;
   onProgress?: (currentSeconds: number, durationSeconds: number) => void;
   onEnded?: () => void;
@@ -88,14 +93,15 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   title,
   posterUrl,
   subtitleKey,
-  subtitleOverview,
+  subtitles = [],
   initialStartSeconds = 0,
   fallbackDurationSeconds = 5400,
   skipSeconds = 10,
   initialPlaybackRate = 1,
   autoSubtitles = false,
   replayLabel = 'Replay',
-  nextLabel = 'Next Movie from StreamWilly',
+  nextLabel = 'Next Movie',
+  onBackToBrowse,
   onNextItem,
   onProgress,
   onEnded,
@@ -141,9 +147,8 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const effectiveSubtitleKey = subtitleKey || title;
-  const fallbackSubtitle: SubtitleLanguage = autoSubtitles ? 'English' : 'Off';
   const [subtitleLang, setSubtitleLang] = useState<SubtitleLanguage>(() =>
-    loadSubtitlePreference(effectiveSubtitleKey, undefined, fallbackSubtitle)
+    loadSubtitlePreference(effectiveSubtitleKey)
   );
   const [showCcMenu, setShowCcMenu] = useState(false);
   const [gestureHud, setGestureHud] = useState<{
@@ -156,11 +161,9 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    setSubtitleLang(
-      loadSubtitlePreference(effectiveSubtitleKey, undefined, fallbackSubtitle)
-    );
+    setSubtitleLang(loadSubtitlePreference(effectiveSubtitleKey));
     setShowCcMenu(false);
-  }, [effectiveSubtitleKey, fallbackSubtitle]);
+  }, [effectiveSubtitleKey]);
 
   const hideTimerRef = useRef<number | null>(null);
   const tapTimerRef = useRef<number | null>(null);
@@ -423,19 +426,20 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
       playerRef.current = new window.YT.Player(playerDomId, {
         host: PRIVACY_EMBED_HOST,
         videoId: youtubeId,
-        playerVars: {
-          autoplay: 1,
-          playsinline: 1,
-          rel: 0,
-          modestbranding: 1,
-          controls: 0,
-          cc_load_policy: 0,
-          iv_load_policy: 3,
-          disablekb: 1,
-          fs: 0,
-          enablejsapi: 1,
-          start: Math.floor(initialStartSeconds),
-        },
+          playerVars: {
+            autoplay: 1,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            controls: 0,
+            showinfo: 0,
+            cc_load_policy: 0,
+            iv_load_policy: 3,
+            disablekb: 1,
+            fs: 0,
+            enablejsapi: 1,
+            start: Math.floor(initialStartSeconds),
+          },
         events: {
           onReady: (ev) => {
             if (!active) return;
@@ -481,12 +485,12 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           onError: (ev?: { data?: number }) => {
             if (!active) return;
             const errCode = ev?.data;
-            if (errCode === 100) {
+            if (errCode === 100 || errCode === 101 || errCode === 150) {
               setIsBuffering(false);
               setEmbedUnavailable(true);
               return;
             }
-            // Retry with direct iframe using privacy-enhanced youtube-nocookie.com host
+            // Retry with background privacy-enhanced iframe (pointer-events-none, controls=0, zero YouTube chrome)
             setIframeEmbedHost(PRIVACY_EMBED_HOST);
             setUseDirectIframeFallback(true);
             setPlayerReady(true);
@@ -800,12 +804,24 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
   };
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-  const activeSubtitleCue = getActiveSubtitleCue({
-    lang: subtitleLang,
-    title,
-    description: subtitleOverview,
-    currentTime,
-  });
+
+  // StreamWilly Own Subtitles ONLY — never use movie description or YouTube captions
+  const availableTracks = Array.isArray(subtitles)
+    ? subtitles.filter((t) => t && t.srtContent && t.srtContent.trim().length > 0)
+    : [];
+  const selectedTrack =
+    subtitleLang === 'Off'
+      ? null
+      : availableTracks.find(
+          (t) => t.language.toLowerCase() === subtitleLang.toLowerCase()
+        ) || null;
+  const parsedTrackCues = React.useMemo(
+    () => (selectedTrack ? parseSrtOrVtt(selectedTrack.srtContent) : []),
+    [selectedTrack]
+  );
+  const activeSubtitleCue = selectedTrack
+    ? getActiveParsedCue(parsedTrackCues, currentTime, selectedTrack.language)
+    : null;
 
   const handleSelectSubtitleLang = (lang: SubtitleLanguage) => {
     setSubtitleLang(lang);
@@ -935,11 +951,11 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
             />
             {useDirectIframeFallback && (
               <iframe
-                src={`${iframeEmbedHost}/embed/${encodeURIComponent(youtubeId)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&controls=0&iv_load_policy=3&start=${Math.floor(initialStartSeconds)}`}
+                src={`${iframeEmbedHost}/embed/${encodeURIComponent(youtubeId)}?autoplay=1&playsinline=1&rel=0&modestbranding=1&controls=0&showinfo=0&cc_load_policy=0&iv_load_policy=3&disablekb=1&fs=0&start=${Math.floor(initialStartSeconds)}`}
                 title={title}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-                className="w-full h-full border-0 pointer-events-none"
+                tabIndex={-1}
+                className="w-full h-full border-0 pointer-events-none select-none"
               />
             )}
           </div>
@@ -1034,16 +1050,16 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
           </div>
         )}
 
-        {/* Subtle Bottom CC / Subtitles Overlay (never covers center video) */}
+        {/* Netflix-style bottom-center CC / Subtitles Overlay (1-2 lines, real .srt/.vtt only) */}
         {activeSubtitleCue && !hasEnded && !embedUnavailable && (
           <div
             data-testid="player-cc-caption"
             dir={activeSubtitleCue.isRtl ? 'rtl' : 'ltr'}
             className={`pointer-events-none absolute inset-x-3 z-[31] flex justify-center transition-all duration-200 ${
-              controlsVisible ? 'bottom-[62px] sm:bottom-[68px]' : 'bottom-3'
+              controlsVisible ? 'bottom-[68px] sm:bottom-[74px]' : 'bottom-4'
             }`}
           >
-            <span className="max-w-[92%] px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-md bg-black/85 text-white text-[11px] sm:text-sm font-medium text-center leading-snug shadow-md">
+            <span className="max-w-[92%] px-3 py-1 rounded-md bg-black/80 text-white text-[13px] sm:text-[15px] font-medium text-center leading-snug whitespace-pre-line shadow-md">
               {activeSubtitleCue.text}
             </span>
           </div>
@@ -1095,6 +1111,17 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                 <RotateCcw className="w-4 h-4" />
                 <span>{replayLabel}</span>
               </button>
+
+              {onBackToBrowse && (
+                <button
+                  type="button"
+                  onClick={onBackToBrowse}
+                  data-testid="end-screen-back-btn"
+                  className="min-h-[46px] px-5 rounded-xl bg-[#1B1B1E] hover:bg-[#2A2A2E] border border-white/20 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <span>Back to Browse</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1160,31 +1187,52 @@ export const YouTubePlayerFrame: React.FC<YouTubePlayerFrameProps> = ({
                   role="dialog"
                   aria-label="Subtitles language"
                   data-testid="player-cc-menu"
-                  className="pointer-events-auto w-56 rounded-2xl bg-[#141416]/95 border border-white/20 backdrop-blur-md p-2 shadow-2xl space-y-1"
+                  className="pointer-events-auto w-60 rounded-2xl bg-[#141416]/95 border border-white/20 backdrop-blur-md p-2.5 shadow-2xl space-y-1.5"
                 >
-                  <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                  <p className="px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
                     Subtitles / CC
                   </p>
-                  <div className="grid grid-cols-2 gap-1">
-                    {SUBTITLE_LANGUAGES.map((lang) => {
-                      const selected = subtitleLang === lang;
-                      return (
-                        <button
-                          key={lang}
-                          type="button"
-                          onClick={() => handleSelectSubtitleLang(lang)}
-                          data-testid={`player-cc-option-${lang}`}
-                          className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors ${
-                            selected
-                              ? 'bg-[#E50914] text-white'
-                              : 'bg-white/5 hover:bg-white/15 text-neutral-200'
-                          }`}
-                        >
-                          <span>{lang}</span>
-                          {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSubtitleLang('Off')}
+                      data-testid="player-cc-option-Off"
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors ${
+                        subtitleLang === 'Off'
+                          ? 'bg-[#E50914] text-white'
+                          : 'bg-white/5 hover:bg-white/15 text-neutral-200'
+                      }`}
+                    >
+                      <span>Off</span>
+                      {subtitleLang === 'Off' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                    {availableTracks.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-neutral-400 italic">
+                        No subtitles available
+                      </p>
+                    ) : (
+                      availableTracks.map((track) => {
+                        const lang = track.language as SubtitleLanguage;
+                        const selected =
+                          subtitleLang.toLowerCase() === track.language.toLowerCase();
+                        return (
+                          <button
+                            key={track.id}
+                            type="button"
+                            onClick={() => handleSelectSubtitleLang(lang)}
+                            data-testid={`player-cc-option-${track.language}`}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors ${
+                              selected
+                                ? 'bg-[#E50914] text-white'
+                                : 'bg-white/5 hover:bg-white/15 text-neutral-200'
+                            }`}
+                          >
+                            <span>{track.language}</span>
+                            {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )}

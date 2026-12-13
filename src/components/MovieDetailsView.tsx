@@ -372,7 +372,7 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           </p>
         </section>
 
-        {/* Cast, Likes, Subscribe, Reviews */}
+        {/* Netflix-style Engagement Row & Real TMDB Cast */}
         <PlayerEngagementBar
           targetType="movie"
           targetId={movie.id}
@@ -382,6 +382,8 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
           viewerName={viewerName}
           user={user}
           authToken={authToken}
+          isInMyList={isInMyList}
+          onToggleMyList={() => onToggleMyList(movie.id)}
           onRequireLogin={onRequireLogin}
           onShowToast={onShowToast}
         />

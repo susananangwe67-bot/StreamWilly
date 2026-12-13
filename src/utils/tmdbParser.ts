@@ -1,6 +1,7 @@
 import type { CastMember } from '../types/streamwilly';
 
 export interface RawTmdbCredit {
+  id?: number;
   name?: string;
   character?: string;
   profile_path?: string | null;
@@ -17,7 +18,7 @@ export function buildInitials(name: string): string {
 
 export function extractTopCastFromCredits(
   rawCast: RawTmdbCredit[] | undefined | null,
-  maxCast = 5
+  maxCast = 10
 ): CastMember[] {
   if (!Array.isArray(rawCast) || rawCast.length === 0) return [];
 
@@ -33,15 +34,19 @@ export function extractTopCastFromCredits(
 
   return sorted.map((person) => {
     const cleanName = String(person.name).trim();
+    const characterName =
+      typeof person.character === 'string' && person.character.trim()
+        ? person.character.trim()
+        : '';
     const profilePath =
       typeof person.profile_path === 'string' && person.profile_path.startsWith('/')
-        ? `https://image.tmdb.org/t/p/w185${person.profile_path}`
+        ? `https://image.tmdb.org/t/p/w200${person.profile_path}`
         : null;
     return {
+      tmdbPersonId: typeof person.id === 'number' && person.id > 0 ? person.id : undefined,
       name: cleanName,
-      role: typeof person.character === 'string' && person.character.trim()
-        ? person.character.trim()
-        : 'Cast',
+      role: characterName || 'Cast',
+      character: characterName || undefined,
       initials: buildInitials(cleanName),
       profileUrl: profilePath,
     };

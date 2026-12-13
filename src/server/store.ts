@@ -17,6 +17,7 @@ import type {
   LocalAd,
   MovieItem,
   MovieRequestEntry,
+  MovieSubtitleTrack,
   MyListItem,
   NotificationItem,
   ReportItem,
@@ -81,6 +82,7 @@ export interface PersistentStore {
   frontPageIds?: string[];
   frontPageOverrides?: Record<string, boolean>;
   vault?: AdminVaultConfig;
+  subtitles?: MovieSubtitleTrack[];
   stats: {
     baseSubscribers: number;
     baseViews: number;
@@ -357,10 +359,11 @@ function createSeedStore(): PersistentStore {
     frontPageIds: [],
     frontPageOverrides: {},
     vault: { ...EMPTY_ADMIN_VAULT },
+    subtitles: [],
     adminSessionSecret: crypto.randomBytes(32).toString('hex'),
     stats: {
-      baseSubscribers: 1240,
-      baseViews: 4200000,
+      baseSubscribers: 0,
+      baseViews: 0,
     },
   };
 }
@@ -399,11 +402,12 @@ export function loadStore(): PersistentStore {
     const loaded: PersistentStore = {
       adminSessionSecret: resolvedSecret,
       movies: Array.isArray(parsed.movies) ? parsed.movies : [],
+      subtitles: Array.isArray(parsed.subtitles) ? parsed.subtitles : [],
       series:
         Array.isArray(parsed.series) && parsed.series.length > 0
           ? parsed.series.map((s) => ({
               ...s,
-              views: typeof s.views === 'number' ? s.views : 120000,
+              views: typeof s.views === 'number' ? s.views : 0,
               cast: Array.isArray(s.cast) ? s.cast : [],
             }))
           : seeded.series,
@@ -495,7 +499,16 @@ export function loadStore(): PersistentStore {
           ? parsed.frontPageOverrides
           : {},
       vault,
-      stats: parsed.stats || seeded.stats,
+      stats: {
+        baseSubscribers:
+          parsed.stats?.baseSubscribers === 1240
+            ? 0
+            : Number(parsed.stats?.baseSubscribers) || 0,
+        baseViews:
+          parsed.stats?.baseViews === 4200000
+            ? 0
+            : Number(parsed.stats?.baseViews) || 0,
+      },
     };
     syncVaultToRuntimeEnv(vault);
     const hadBlockedTrailer =

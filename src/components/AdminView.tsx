@@ -42,6 +42,7 @@ import {
   Video,
   Youtube,
 } from 'lucide-react';
+import { AdminSubtitlesSection } from './AdminSubtitlesSection';
 import {
   SUPABASE_ANALYTICS_SQL,
   buildAdminAnalyticsPayload,
@@ -327,6 +328,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [movieTmdbBackdropUrl, setMovieTmdbBackdropUrl] = useState('');
   const [movieTmdbRating, setMovieTmdbRating] = useState<number | null>(null);
   const [movieTmdbYear, setMovieTmdbYear] = useState<number | null>(null);
+  const [movieTmdbCast, setMovieTmdbCast] = useState<Array<{ tmdbPersonId?: number; name: string; role: string; character?: string; initials: string; profileUrl?: string | null }>>([]);
   const [movieRuntimeMinutes, setMovieRuntimeMinutes] = useState<string>('');
   const [showManualMovieFields, setShowManualMovieFields] = useState(false);
   const [fetchingTmdb, setFetchingTmdb] = useState(false);
@@ -1216,6 +1218,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
         year?: number | null;
         runtimeMinutes?: number | null;
         trailerYoutubeId?: string | null;
+        cast?: Array<{
+          tmdbPersonId?: number;
+          name: string;
+          role: string;
+          character?: string;
+          initials: string;
+          profileUrl?: string | null;
+        }>;
       } | null = null;
       let shouldFallbackToProxy = false;
 
@@ -1357,6 +1367,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (data.trailerYoutubeId && !movieYtUrl.trim()) {
         setMovieYtUrl(buildYouTubeWatchUrl(String(data.trailerYoutubeId)));
       }
+      if (Array.isArray(data.cast) && data.cast.length > 0) {
+        setMovieTmdbCast(data.cast.slice(0, 10));
+      } else {
+        setMovieTmdbCast([]);
+      }
       if (!opts?.silent) {
         flashSuccess(
           `Loaded TMDB metadata for "${data.title || cleanTitle}" (${mappedCategory}).`
@@ -1380,6 +1395,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMovieTmdbBackdropUrl('');
     setMovieTmdbRating(null);
     setMovieTmdbYear(null);
+    setMovieTmdbCast([]);
     setMovieRuntimeMinutes('');
     setShowManualMovieFields(false);
     setMovieCategory('Hollywood Action');
@@ -1476,6 +1492,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               genres: movieGenres,
               useTmdbGenres: !movieGenresCustomized,
               ageRating: movieAgeRating,
+              cast: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
               frontPage: true,
             }),
           });
@@ -1594,6 +1611,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             genres: movieGenres,
             useTmdbGenres: !movieGenresCustomized,
             ageRating: movieAgeRating,
+            cast: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
             frontPage: true,
           }),
         });
@@ -3649,6 +3667,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     if (directDetail.data.overview) {
                                       setMovieDescription(directDetail.data.overview);
                                     }
+                                    if (Array.isArray(directDetail.data.cast) && directDetail.data.cast.length > 0) {
+                                      setMovieTmdbCast(directDetail.data.cast.slice(0, 10));
+                                    } else {
+                                      setMovieTmdbCast([]);
+                                    }
                                     flashSuccess(`Auto-filled "${item.title}" (${item.year || 'N/A'}) from TMDB.`);
                                     return;
                                   }
@@ -3896,6 +3919,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 )}
 
+                {movieTmdbCast.length > 0 && (
+                  <div
+                    data-testid="admin-tmdb-cast-preview"
+                    className="sm:col-span-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-200"
+                  >
+                    <span className="font-bold">Cast Found: {movieTmdbCast.length}</span>
+                    {' - '}
+                    {movieTmdbCast
+                      .slice(0, 5)
+                      .map((c) => (c.character ? `${c.name} as ${c.character}` : c.name))
+                      .join(', ')}
+                    {movieTmdbCast.length > 5 ? ` +${movieTmdbCast.length - 5} more` : ''}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={addingMovie}
@@ -3964,6 +4002,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
               ))}
             </section>
+
+            {/* Subtitles / Captions (StreamWilly Own .srt / .vtt) */}
+            <AdminSubtitlesSection
+              movies={movies}
+              onSuccess={flashSuccess}
+              onError={flashError}
+            />
           </div>
         )}
 

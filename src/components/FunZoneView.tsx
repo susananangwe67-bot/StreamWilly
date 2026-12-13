@@ -36,7 +36,6 @@ import {
 import {
   SUBTITLE_LANGUAGES,
   SUBTITLE_SHORT_CODE,
-  getActiveSubtitleCue,
   loadSubtitlePreference,
   saveSubtitlePreference,
   type SubtitleLanguage,
@@ -922,31 +921,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
               {/* Bottom & Right Scrim for high-contrast TikTok legibility */}
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/95 via-black/55 to-transparent z-10" />
 
-              {/* Closed Captions (CC) clean bottom overlay */}
-              {isActiveSlide &&
-                (() => {
-                  const slideLang: SubtitleLanguage =
-                    subtitleByTrailerId[trailer.id] ??
-                    loadSubtitlePreference(`trailer:${trailer.id}`);
-                  const cue = getActiveSubtitleCue({
-                    lang: slideLang,
-                    title: trailer.title,
-                    description: trailer.description,
-                    currentTime: playbackTime,
-                  });
-                  if (!cue) return null;
-                  return (
-                    <div
-                      data-testid="funzone-cc-caption"
-                      dir={cue.isRtl ? 'rtl' : 'ltr'}
-                      className="pointer-events-none absolute left-4 right-24 bottom-[168px] z-20 flex justify-start"
-                    >
-                      <span className="max-w-md px-3 py-1 rounded-md bg-black/80 text-white text-xs sm:text-sm font-medium leading-snug shadow-lg border border-white/10">
-                        {cue.text}
-                      </span>
-                    </div>
-                  );
-                })()}
+              {/* Closed Captions (CC) reserved for uploaded .srt/.vtt tracks only — never show description as captions */}
 
               {/* BOTTOM LEFT: Category / Availability Badge, @StreamWilly, Movie/Series Title (bold), Short Description */}
               <div className="pointer-events-none absolute left-4 right-24 bottom-5 z-20 space-y-1.5 max-w-md">

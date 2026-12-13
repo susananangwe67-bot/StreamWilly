@@ -4,6 +4,7 @@ import type {
   AgeRating,
   CategoryKey,
   MovieItem,
+  MovieSubtitleTrack,
 } from '../types/streamwilly';
 import {
   FUNZONE_ONLY_CATEGORY_SET,
@@ -251,7 +252,7 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
   const year =
     Number.isFinite(parsedYear) && parsedYear >= 1950 && parsedYear <= 2035
       ? Math.round(parsedYear)
-      : 2025;
+      : new Date().getFullYear();
   const parsedTmdb = Number(row.tmdb_id);
   const tmdbId =
     Number.isFinite(parsedTmdb) && parsedTmdb > 0 ? Math.round(parsedTmdb) : undefined;
@@ -1184,3 +1185,164 @@ export async function upsertVaultKeyToSupabase(
     };
   }
 }
+
+// ============================================================================
+// MOVIE SUBTITLES (StreamWilly Own .srt / .vtt — movie_subtitles table)
+// ============================================================================
+
+export async function fetchSubtitlesFromSupabase(
+  movieId?: string,
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{
+  ok: boolean;
+  subtitles: MovieSubtitleTrack[];
+  tableMissing?: boolean;
+  error?: string;
+}> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey) {
+    return { ok: false, subtitles: [], error: 'Missing Supabase config.' };
+  }
+
+  const filter = movieId ? `&movie_id=eq.${encodeURIComponent(movieId)}` : '';
+  try {
+    const resp = await fetchFn(
+      `${cfg.url}/rest/v1/movie_subtitles?select=id,movie_id,language,file_name,file_url,srt_content,created_at&order=created_at.desc${filter}`,
+      {
+        method: 'GET',
+        headers: buildSupabaseHeaders(cfg.publishableKey),
+      }
+    );
+    if (resp.ok) {
+      const rows = (await resp.json().catch(() => [])) as Array<{
+        id?: string;
+        movie_id?: string;
+        language?: string;
+        file_name?: string;
+        file_url?: string;
+        srt_content?: string;
+        created_at?: string;
+      }>;
+      const subtitles: MovieSubtitleTrack[] = Array.isArray(rows)
+        ? rows
+            .filter((r) => r && r.movie_id && r.language)
+            .map((r) => ({
+              id: String(r.id || `sub-${r.movie_id}-${r.language}`),
+              movieId: String(r.movie_id),
+              language: String(r.language),
+              fileName: String(r.file_name || `${r.language}.srt`),
+              fileUrl: r.file_url ? String(r.file_url) : undefined,
+              srtContent: String(r.srt_content || ''),
+              createdAt: String(r.created_at || new Date().toISOString()),
+            }))
+        : [];
+      return { ok: true, subtitles };
+    }
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, subtitles: [], tableMissing: true, error: errBody.message };
+    }
+    return {
+      ok: false,
+      subtitles: [],
+      error: formatSupabaseErrorMessage('movie_subtitles', resp.status, errBody),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      subtitles: [],
+      error: err instanceof Error ? err.message : 'Network error reading movie_subtitles.',
+    };
+  }
+}
+
+export async function upsertSubtitleToSupabase(
+  track: MovieSubtitleTrack,
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{
+  ok: boolean;
+  tableMissing?: boolean;
+  error?: string;
+}> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey) {
+    return { ok: false, error: 'Missing Supabase config.' };
+  }
+  try {
+    const resp = await fetchFn(`${cfg.url}/rest/v1/movie_subtitles`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(cfg.publishableKey, {
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      }),
+      body: JSON.stringify({
+        id: track.id,
+        movie_id: track.movieId,
+        language: track.language,
+        file_name: track.fileName,
+        file_url: track.fileUrl || null,
+        srt_content: track.srtContent,
+        created_at: track.createdAt,
+      }),
+    });
+    if (resp.ok) return { ok: true };
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, tableMissing: true, error: errBody.message };
+    }
+    return {
+      ok: false,
+      error: formatSupabaseErrorMessage('movie_subtitles', resp.status, errBody),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error saving movie_subtitles.',
+    };
+  }
+}
+
+export async function deleteSubtitleFromSupabase(
+  id: string,
+  options?: {
+    config?: Partial<SupabaseRuntimeConfig>;
+    fetchImpl?: FetchLike;
+  }
+): Promise<{ ok: boolean; tableMissing?: boolean; error?: string }> {
+  const cfg = { ...getSupabaseConfig(), ...options?.config };
+  const fetchFn = options?.fetchImpl || fetch;
+  if (!cfg.url || !cfg.publishableKey || !id) {
+    return { ok: false, error: 'Missing Supabase config or subtitle id.' };
+  }
+  try {
+    const resp = await fetchFn(
+      `${cfg.url}/rest/v1/movie_subtitles?id=eq.${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: buildSupabaseHeaders(cfg.publishableKey),
+      }
+    );
+    if (resp.ok) return { ok: true };
+    const errBody = (await resp.json().catch(() => null)) as PostgrestErrorPayload | null;
+    if (errBody?.code === 'PGRST205') {
+      return { ok: false, tableMissing: true, error: errBody.message };
+    }
+    return {
+      ok: false,
+      error: formatSupabaseErrorMessage('movie_subtitles', resp.status, errBody),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error deleting movie_subtitles.',
+    };
+  }
+}
+
