@@ -242,6 +242,15 @@ export interface DirectTmdbDetailsPayload {
   originCountries: string[];
   suggestedCategory: Exclude<CategoryKey, 'All'>;
   trailerYoutubeId: string | null;
+  numberOfSeasons?: number | null;
+  numberOfEpisodes?: number | null;
+  status?: string | null;
+  seasons?: Array<{
+    seasonNumber: number;
+    name: string;
+    episodeCount?: number;
+    posterUrl?: string | null;
+  }>;
   cast?: CastMember[];
 }
 
@@ -336,6 +345,15 @@ export async function fetchTmdbDirectById(
         popularity?: number;
         runtime?: number;
         episode_run_time?: number[];
+        number_of_seasons?: number;
+        number_of_episodes?: number;
+        status?: string;
+        seasons?: Array<{
+          season_number?: number;
+          name?: string;
+          episode_count?: number;
+          poster_path?: string | null;
+        }>;
         origin_country?: string[];
         production_countries?: Array<{ iso_3166_1?: string }>;
         genres?: Array<{ id?: number; name?: string }>;
@@ -396,6 +414,25 @@ export async function fetchTmdbDirectById(
           originCountries,
           suggestedCategory: mapTmdbGenresToCategory(genres, originCountries),
           trailerYoutubeId: pickDirectTrailerYoutubeKey(raw.videos?.results),
+          numberOfSeasons:
+            typeof raw.number_of_seasons === 'number' && raw.number_of_seasons > 0
+              ? Math.round(raw.number_of_seasons)
+              : null,
+          numberOfEpisodes:
+            typeof raw.number_of_episodes === 'number' && raw.number_of_episodes > 0
+              ? Math.round(raw.number_of_episodes)
+              : null,
+          status: typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : null,
+          seasons: Array.isArray(raw.seasons)
+            ? raw.seasons
+                .filter((s) => (s.season_number ?? 0) > 0)
+                .map((s) => ({
+                  seasonNumber: Math.round(s.season_number || 1),
+                  name: String(s.name || `Season ${s.season_number || 1}`).trim(),
+                  episodeCount: typeof s.episode_count === 'number' ? Math.round(s.episode_count) : 0,
+                  posterUrl: s.poster_path ? buildTmdbPosterUrl(s.poster_path, 'w500') : null,
+                }))
+            : undefined,
           cast: extractTopCastFromCredits(raw.credits?.cast, 10),
         },
       };
@@ -426,7 +463,8 @@ export async function fetchTmdbDirectById(
 export async function searchTmdbDirectByName(
   query: string,
   rawKey: string,
-  limit = 5
+  limit = 5,
+  mediaType: 'multi' | 'movie' | 'tv' = 'multi'
 ): Promise<{
   ok: boolean;
   statusCode: number;
@@ -458,8 +496,12 @@ export async function searchTmdbDirectByName(
 
   try {
     const [movResp, tvResp] = await Promise.all([
-      fetch(movReq.url, { method: 'GET', mode: 'cors', headers: movReq.headers }),
-      fetch(tvReq.url, { method: 'GET', mode: 'cors', headers: tvReq.headers }),
+      mediaType === 'tv'
+        ? Promise.resolve(new Response(JSON.stringify({ results: [] }), { status: 200 }))
+        : fetch(movReq.url, { method: 'GET', mode: 'cors', headers: movReq.headers }),
+      mediaType === 'movie'
+        ? Promise.resolve(new Response(JSON.stringify({ results: [] }), { status: 200 }))
+        : fetch(tvReq.url, { method: 'GET', mode: 'cors', headers: tvReq.headers }),
     ]);
 
     if (

@@ -2646,11 +2646,13 @@ async function startServer() {
 
     const effectiveTmdbKey =
       store.vault?.tmdbApiKey || process.env.TMDB_API_KEY || '';
+    const isSeries = String(req.body?.type || '').toLowerCase() === 'series';
+    const tmdbKind: 'movie' | 'tv' = isSeries ? 'tv' : 'movie';
     const tmdb = parsedTmdbId
-      ? await fetchTmdbById(parsedTmdbId, 'movie', effectiveTmdbKey)
-      : await fetchTmdbCastAndDetails(cleanInputTitle, 'movie', effectiveTmdbKey);
+      ? await fetchTmdbById(parsedTmdbId, tmdbKind, effectiveTmdbKey)
+      : await fetchTmdbCastAndDetails(cleanInputTitle, tmdbKind, effectiveTmdbKey);
 
-    const cleanTitle = cleanInputTitle || tmdb.title || 'Untitled Movie';
+    const cleanTitle = cleanInputTitle || tmdb.title || (isSeries ? 'Untitled Series' : 'Untitled Movie');
     if (!hasUploadedVideo && !youtubeId && tmdb.trailerYoutubeId) {
       youtubeId = tmdb.trailerYoutubeId;
     }
@@ -2680,10 +2682,12 @@ async function startServer() {
       }
     }
 
-    const youtubeTitle = /full\s+movie/i.test(cleanTitle)
+    const youtubeTitle = isSeries
       ? cleanTitle
-      : `${cleanTitle} - Full Movie`;
-    if (rawDurationMins > 0 && !hasUploadedVideo && youtubeId && !parsedTmdbId) {
+      : /full\s+movie/i.test(cleanTitle)
+        ? cleanTitle
+        : `${cleanTitle} - Full Movie`;
+    if (!isSeries && rawDurationMins > 0 && !hasUploadedVideo && youtubeId && !parsedTmdbId) {
       const check = classifyAndFilterYouTubeVideo({
         title: youtubeTitle,
         description: rawDescription,
@@ -2778,6 +2782,41 @@ async function startServer() {
             ? tmdb.cast.slice(0, 10)
             : [];
 
+    const resolvedType: 'movie' | 'series' = isSeries ? 'series' : 'movie';
+    const resolvedRuntime =
+      typeof req.body?.runtime === 'number' && Number.isFinite(req.body.runtime) && req.body.runtime > 0
+        ? Math.round(req.body.runtime)
+        : durationSeconds > 0
+          ? Math.round(durationSeconds / 60)
+          : undefined;
+    const resolvedTrailerUrl =
+      typeof req.body?.trailerUrl === 'string' && req.body.trailerUrl.trim()
+        ? req.body.trailerUrl.trim()
+        : tmdb.trailerYoutubeId
+          ? buildYouTubeWatchUrl(tmdb.trailerYoutubeId)
+          : undefined;
+    const resolvedNumberOfSeasons =
+      typeof req.body?.numberOfSeasons === 'number' && Number.isFinite(req.body.numberOfSeasons) && req.body.numberOfSeasons > 0
+        ? Math.round(req.body.numberOfSeasons)
+        : undefined;
+    const resolvedNumberOfEpisodes =
+      typeof req.body?.numberOfEpisodes === 'number' && Number.isFinite(req.body.numberOfEpisodes) && req.body.numberOfEpisodes > 0
+        ? Math.round(req.body.numberOfEpisodes)
+        : undefined;
+    const resolvedSeasons = Array.isArray(req.body?.seasons) ? req.body.seasons : undefined;
+    const resolvedStatus =
+      typeof req.body?.status === 'string' && req.body.status.trim()
+        ? req.body.status.trim()
+        : undefined;
+
+    console.log('Saving to DB:', {
+      type: resolvedType,
+      tmdb_id: tmdb.tmdbId || parsedTmdbId || null,
+      year: resolvedYear || null,
+      duration: resolvedDurationLabel || null,
+      casts: resolvedCast.length,
+    });
+
     const sbInsert = await insertMovieToSupabase({
       title: cleanTitle,
       category,
@@ -2787,13 +2826,19 @@ async function startServer() {
       description: movieDescription,
       poster_url: resolvedPosterUrl,
       video_url: hasUploadedVideo ? rawVideoUrl : undefined,
-      rating: resolvedRating > 0 ? resolvedRating : undefined,
-      vote_count: resolvedVoteCount > 0 ? resolvedVoteCount : undefined,
-      popularity: resolvedPopularity > 0 ? resolvedPopularity : undefined,
+      type: resolvedType,
       year: resolvedYear > 0 ? resolvedYear : undefined,
       tmdb_id: tmdb.tmdbId || parsedTmdbId || undefined,
       duration: resolvedDurationLabel || undefined,
       duration_seconds: durationSeconds > 0 ? durationSeconds : undefined,
+      runtime: resolvedRuntime,
+      backdrop_url: resolvedBackdropUrl || undefined,
+      trailer_url: resolvedTrailerUrl,
+      vote_count: resolvedVoteCount > 0 ? resolvedVoteCount : undefined,
+      number_of_seasons: resolvedNumberOfSeasons,
+      number_of_episodes: resolvedNumberOfEpisodes,
+      seasons: resolvedSeasons,
+      status: resolvedStatus,
       casts: resolvedCast.length > 0 ? resolvedCast : undefined,
     }).catch(() => ({ ok: false, movie: undefined, table: undefined, error: 'Offline fallback' }));
 
@@ -2802,16 +2847,23 @@ async function startServer() {
       youtubeId,
       youtubeUrl: resolvedYoutubeUrl || undefined,
       trailerYoutubeId: tmdb.trailerYoutubeId || undefined,
+      trailerUrl: resolvedTrailerUrl,
       videoType: hasUploadedVideo ? requestedVideoType : 'youtube',
       videoUrl: hasUploadedVideo ? rawVideoUrl : undefined,
       tmdbId: tmdb.tmdbId || parsedTmdbId || undefined,
+      type: resolvedType,
+      runtime: resolvedRuntime,
+      numberOfSeasons: resolvedNumberOfSeasons,
+      numberOfEpisodes: resolvedNumberOfEpisodes,
+      seasons: resolvedSeasons,
+      status: resolvedStatus,
       legalSource: resolvedLegalSource || undefined,
       title: cleanTitle,
       youtubeTitle,
       year: resolvedYear,
       durationSeconds,
       durationLabel: resolvedDurationLabel,
-      rating: resolvedRating,
+      rating: 0,
       voteCount: resolvedVoteCount,
       popularity: resolvedPopularity,
       ageRating,
@@ -2830,7 +2882,6 @@ async function startServer() {
       cast: resolvedCast,
     };
 
-    console.log('Saved:', newMovie.rating, newMovie.cast);
     store.movies.unshift(newMovie);
 
     let createdTrailer: AdminTrailer | null = null;
@@ -2977,6 +3028,27 @@ async function startServer() {
       }
       if (typeof req.body?.trailerYoutubeId === 'string' && req.body.trailerYoutubeId.trim()) {
         movie.trailerYoutubeId = req.body.trailerYoutubeId.trim();
+      }
+      if (typeof req.body?.trailerUrl === 'string' && req.body.trailerUrl.trim()) {
+        movie.trailerUrl = req.body.trailerUrl.trim();
+      }
+      if (req.body?.type === 'movie' || req.body?.type === 'series') {
+        movie.type = req.body.type;
+      }
+      if (typeof req.body?.runtime === 'number' && Number.isFinite(req.body.runtime) && req.body.runtime > 0) {
+        movie.runtime = Math.round(req.body.runtime);
+      }
+      if (typeof req.body?.numberOfSeasons === 'number' && Number.isFinite(req.body.numberOfSeasons) && req.body.numberOfSeasons > 0) {
+        movie.numberOfSeasons = Math.round(req.body.numberOfSeasons);
+      }
+      if (typeof req.body?.numberOfEpisodes === 'number' && Number.isFinite(req.body.numberOfEpisodes) && req.body.numberOfEpisodes > 0) {
+        movie.numberOfEpisodes = Math.round(req.body.numberOfEpisodes);
+      }
+      if (Array.isArray(req.body?.seasons)) {
+        movie.seasons = req.body.seasons;
+      }
+      if (typeof req.body?.status === 'string') {
+        movie.status = req.body.status.trim();
       }
       saveStore(store);
       res.json({

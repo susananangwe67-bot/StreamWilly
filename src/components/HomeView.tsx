@@ -308,12 +308,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ((a.voteCount || 0) + (a.popularity || 0) * 10 + (a.views || 0))
     )
     .slice(0, 12);
-  const topRated = [...filteredMovies]
-    .sort((a, b) => {
-      const rDiff = (b.rating || 0) - (a.rating || 0);
-      if (rDiff !== 0) return rDiff;
-      return (b.voteCount || 0) - (a.voteCount || 0);
-    })
+  const trendingNowSorted = [...filteredMovies]
+    .sort((a, b) => (b.views || 0) - (a.views || 0))
     .slice(0, 12);
 
   const hollywoodMovies = mergedWithTmdbMovies.filter(
@@ -418,8 +414,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
               title={movie.title}
               posterUrl={movie.posterUrl}
               year={movie.year}
-              durationOrSeasons={movie.durationLabel}
-              rating={movie.rating}
+              durationOrSeasons={
+                movie.type === 'series' && movie.numberOfSeasons
+                  ? `${movie.numberOfSeasons} Season${movie.numberOfSeasons === 1 ? '' : 's'}`
+                  : movie.durationLabel
+              }
+              isSeries={movie.type === 'series'}
               genre={movie.genres[0] || movie.category}
               onClick={() => onSelectMovieDetails(movie)}
             />
@@ -831,12 +831,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 popularMovies.length > 0 ? popularMovies : tmdbPopularMovies
               )}
               {renderMovieRow(
-                'Top Rated',
-                topRated.some((m) => (m.rating || 0) > 0)
-                  ? topRated
-                  : tmdbTopRatedMovies.length > 0
-                    ? [...tmdbTopRatedMovies].sort((a, b) => (b.rating || 0) - (a.rating || 0))
-                    : topRated
+                'Trending Now',
+                trendingNowSorted.length > 0 ? trendingNowSorted : trendingMovies
               )}
               {renderMovieRow(
                 'Action Movies',

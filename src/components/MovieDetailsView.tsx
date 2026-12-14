@@ -255,24 +255,35 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             </h1>
 
             <div className="flex flex-wrap items-center gap-2 text-[13px] text-neutral-300 tabular-nums">
-              <span className="inline-flex items-center gap-1 text-amber-400 font-extrabold text-[15px]">
-                <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-                <span>{movie.rating > 0 ? movie.rating.toFixed(1) : 'N/A'}</span>
-                {typeof movie.voteCount === 'number' && movie.voteCount > 0 && (
-                  <span className="text-[12px] font-medium text-neutral-400">
-                    ({movie.voteCount.toLocaleString()} votes)
-                  </span>
-                )}
-              </span>
-              {movie.year > 0 && (
+              {movie.type === 'series' && (
+                <span className="px-2 py-0.5 rounded bg-[#E50914] text-[10px] font-extrabold uppercase tracking-wider text-white">
+                  Series
+                </span>
+              )}
+              {movie.type === 'series' && movie.numberOfSeasons ? (
+                <span>
+                  {movie.numberOfSeasons} Season{movie.numberOfSeasons === 1 ? '' : 's'}
+                </span>
+              ) : null}
+              {movie.type === 'series' && movie.numberOfEpisodes ? (
                 <>
                   <span>·</span>
+                  <span>
+                    {movie.numberOfEpisodes} Episode{movie.numberOfEpisodes === 1 ? '' : 's'}
+                  </span>
+                </>
+              ) : null}
+              {movie.year > 0 && (
+                <>
+                  {movie.type === 'series' && (movie.numberOfSeasons || movie.numberOfEpisodes) ? (
+                    <span>·</span>
+                  ) : null}
                   <span>{movie.year}</span>
                 </>
               )}
-              {movie.durationLabel && (
+              {movie.type !== 'series' && movie.durationLabel && (
                 <>
-                  <span>·</span>
+                  {movie.year > 0 && <span>·</span>}
                   <span>{movie.durationLabel}</span>
                 </>
               )}
@@ -394,6 +405,72 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             {resolvedOverview || 'Full-length feature presentation.'}
           </p>
         </section>
+
+        {/* Series Seasons & Episodes */}
+        {movie.type === 'series' && Array.isArray(movie.seasons) && movie.seasons.length > 0 && (
+          <section className="space-y-2.5" data-testid="series-seasons-section">
+            <h2 className="font-display text-[16px] font-bold text-white">
+              Seasons &amp; Episodes
+            </h2>
+            <div className="space-y-2">
+              {movie.seasons.map((season, sIdx) => {
+                const episodes = Array.isArray(season.episodes) ? season.episodes : [];
+                return (
+                  <details
+                    key={`${season.seasonNumber}-${sIdx}`}
+                    open={sIdx === 0}
+                    className="rounded-xl bg-[#141414] border border-white/10 overflow-hidden"
+                  >
+                    <summary className="px-3.5 py-3 cursor-pointer flex items-center justify-between text-sm font-bold text-white select-none">
+                      <span>
+                        {season.name || `Season ${season.seasonNumber}`}
+                      </span>
+                      <span className="text-xs font-medium text-neutral-400">
+                        {episodes.length || season.episodeCount || 0} Episodes
+                      </span>
+                    </summary>
+                    <div className="border-t border-white/10 divide-y divide-white/5">
+                      {episodes.length > 0 ? (
+                        episodes.map((ep) => (
+                          <button
+                            key={ep.id || `${season.seasonNumber}-${ep.episodeNumber}`}
+                            type="button"
+                            onClick={() =>
+                              onPlayMovie({
+                                ...movie,
+                                title: `${movie.title} · S${season.seasonNumber} E${ep.episodeNumber} - ${ep.title}`,
+                                videoUrl: ep.videoUrl || movie.videoUrl,
+                                videoType: ep.videoUrl ? 'upload' : movie.videoType,
+                                durationLabel: ep.durationLabel || movie.durationLabel,
+                              })
+                            }
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-white/5 transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                S{season.seasonNumber} E{ep.episodeNumber} · {ep.title}
+                              </div>
+                              {ep.durationLabel && (
+                                <div className="text-[11px] text-neutral-400">
+                                  {ep.durationLabel}
+                                </div>
+                              )}
+                            </div>
+                            <Play className="w-4 h-4 text-[#E50914] shrink-0 fill-current" />
+                          </button>
+                        ))
+                      ) : (
+                        <div className="px-3.5 py-2.5 text-xs text-neutral-400">
+                          Episodes coming soon.
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Netflix-style Engagement Row & Real TMDB Cast */}
         <PlayerEngagementBar

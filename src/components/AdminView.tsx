@@ -335,6 +335,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [movieTmdbVoteCount, setMovieTmdbVoteCount] = useState<number | null>(null);
   const [movieTmdbPopularity, setMovieTmdbPopularity] = useState<number | null>(null);
   const [movieTmdbYear, setMovieTmdbYear] = useState<number | null>(null);
+  const [movieContentType, setMovieContentType] = useState<'movie' | 'series'>('movie');
+  const [seriesMetaSeasons, setSeriesMetaSeasons] = useState<number | null>(null);
+  const [seriesMetaEpisodes, setSeriesMetaEpisodes] = useState<number | null>(null);
+  const [seriesMetaStatus, setSeriesMetaStatus] = useState<string>('');
+  const [seriesMetaSeasonsList, setSeriesMetaSeasonsList] = useState<
+    Array<{
+      seasonNumber: number;
+      name: string;
+      episodeCount?: number;
+      posterUrl?: string | null;
+      episodes?: Array<{
+        id: string;
+        episodeNumber: number;
+        title: string;
+        videoUrl: string;
+        durationLabel?: string;
+      }>;
+    }>
+  >([]);
+  const [manualEpSeason, setManualEpSeason] = useState<number>(1);
+  const [manualEpNum, setManualEpNum] = useState<number>(1);
+  const [manualEpTitle, setManualEpTitle] = useState('');
+  const [manualEpUrl, setManualEpUrl] = useState('');
+  const [manualEpDuration, setManualEpDuration] = useState('');
   const [movieTmdbCast, setMovieTmdbCast] = useState<Array<{ tmdbPersonId?: number; name: string; role: string; character?: string; initials: string; profileUrl?: string | null }>>([]);
   const [manualCastName, setManualCastName] = useState('');
   const [manualCastCharacter, setManualCastCharacter] = useState('');
@@ -1539,6 +1563,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setMovieTmdbVoteCount(null);
     setMovieTmdbPopularity(null);
     setMovieTmdbYear(null);
+    setSeriesMetaSeasons(null);
+    setSeriesMetaEpisodes(null);
+    setSeriesMetaStatus('');
+    setSeriesMetaSeasonsList([]);
+    setManualEpTitle('');
+    setManualEpUrl('');
+    setManualEpDuration('');
     setMovieTmdbCast([]);
     setManualCastName('');
     setManualCastCharacter('');
@@ -1575,20 +1606,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
     if (movieSourceMode === 'upload') {
       if (!movieTitle.trim()) {
-        const msg = 'Please enter a Movie Title before uploading.';
+        const msg = `Please enter a ${movieContentType === 'series' ? 'Series' : 'Movie'} Title before uploading.`;
         setMovieUploadError(msg);
         flashError(msg);
         return;
       }
-      if (!movieTmdbId.trim()) {
-        if (!movieTmdbRating || movieTmdbRating <= 0 || !computedDurationLabel || !movieTmdbYear || movieTmdbYear < 1900) {
-          const msg = 'For manual uploads without TMDB, Rating, Duration, and Year are required.';
-          setMovieUploadError(msg);
-          flashError(msg);
-          return;
-        }
-      }
-      if (!movieUploadedUrl && !movieVideoFile) {
+      if (!movieUploadedUrl && !movieVideoFile && movieContentType === 'movie') {
         const msg = 'Please select an MP4/WebM/MOV video file to upload.';
         setMovieUploadError(msg);
         flashError(msg);
@@ -1631,6 +1654,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             headers: buildAuthHeaders(true),
             body: JSON.stringify({
               title: movieTitle.trim(),
+              type: movieContentType,
               videoType: 'upload',
               videoUrl: finalVideoUrl,
               video_url: finalVideoUrl,
@@ -1638,12 +1662,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
               poster_url: finalPosterUrl || movieTmdbPosterUrl || undefined,
               backdropUrl: movieTmdbBackdropUrl || undefined,
               description: movieDescription.trim() || undefined,
-              rating: movieTmdbRating && movieTmdbRating > 0 ? Number(movieTmdbRating.toFixed(1)) : undefined,
               voteCount: movieTmdbVoteCount && movieTmdbVoteCount > 0 ? movieTmdbVoteCount : undefined,
               popularity: movieTmdbPopularity && movieTmdbPopularity > 0 ? movieTmdbPopularity : undefined,
               year: movieTmdbYear && movieTmdbYear > 0 ? movieTmdbYear : undefined,
-              durationSeconds: computedDurationSeconds,
+              durationSeconds: movieContentType === 'movie' ? computedDurationSeconds : undefined,
               durationLabel: computedDurationLabel || undefined,
+              runtime: computedDurationSeconds ? Math.round(computedDurationSeconds / 60) : undefined,
+              numberOfSeasons: movieContentType === 'series' && seriesMetaSeasons ? seriesMetaSeasons : undefined,
+              numberOfEpisodes: movieContentType === 'series' && seriesMetaEpisodes ? seriesMetaEpisodes : undefined,
+              status: movieContentType === 'series' && seriesMetaStatus ? seriesMetaStatus : undefined,
+              seasons: movieContentType === 'series' && seriesMetaSeasonsList.length > 0 ? seriesMetaSeasonsList : undefined,
               tmdbId: movieTmdbId.trim() || undefined,
               category: movieCategory,
               legalSource:
@@ -1758,18 +1786,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
           headers: buildAuthHeaders(true),
           body: JSON.stringify({
             title: cleanTitle,
+            type: movieContentType,
             videoType: 'youtube',
             youtubeUrl: cleanYt,
             tmdbId: cleanTmdb,
             description: movieDescription.trim() || undefined,
             posterUrl: movieTmdbPosterUrl || undefined,
             backdropUrl: movieTmdbBackdropUrl || undefined,
-            rating: movieTmdbRating && movieTmdbRating > 0 ? Number(movieTmdbRating.toFixed(1)) : undefined,
             voteCount: movieTmdbVoteCount && movieTmdbVoteCount > 0 ? movieTmdbVoteCount : undefined,
             popularity: movieTmdbPopularity && movieTmdbPopularity > 0 ? movieTmdbPopularity : undefined,
             year: movieTmdbYear && movieTmdbYear > 0 ? movieTmdbYear : undefined,
-            durationSeconds: computedDurationSeconds,
+            durationSeconds: movieContentType === 'movie' ? computedDurationSeconds : undefined,
             durationLabel: computedDurationLabel || undefined,
+            runtime: computedDurationSeconds ? Math.round(computedDurationSeconds / 60) : undefined,
+            numberOfSeasons: movieContentType === 'series' && seriesMetaSeasons ? seriesMetaSeasons : undefined,
+            numberOfEpisodes: movieContentType === 'series' && seriesMetaEpisodes ? seriesMetaEpisodes : undefined,
+            status: movieContentType === 'series' && seriesMetaStatus ? seriesMetaStatus : undefined,
+            seasons: movieContentType === 'series' && seriesMetaSeasonsList.length > 0 ? seriesMetaSeasonsList : undefined,
             category: movieCategory,
             legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
             genres: movieGenres,
@@ -3406,7 +3439,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-base font-bold text-white">
-                  Add Movie (Upload Video OR YouTube / TMDB)
+                  Add {movieContentType === 'series' ? 'Series' : 'Movie'} (Upload Video OR YouTube / TMDB)
                 </h2>
                 <div className="flex items-center gap-2 text-xs">
                   {(() => {
@@ -3427,6 +3460,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     );
                   })()}
                 </div>
+              </div>
+
+              {/* Type Selector Toggle: [ Movie | Series ] */}
+              <div className="grid grid-cols-2 gap-2" data-testid="admin-content-type-toggle">
+                <button
+                  type="button"
+                  onClick={() => setMovieContentType('movie')}
+                  className={`min-h-[38px] rounded-xl text-xs font-extrabold uppercase tracking-wide border transition-colors ${
+                    movieContentType === 'movie'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-black/40 border-white/15 text-neutral-300 hover:bg-white/10'
+                  }`}
+                >
+                  Movie
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMovieContentType('series')}
+                  className={`min-h-[38px] rounded-xl text-xs font-extrabold uppercase tracking-wide border transition-colors ${
+                    movieContentType === 'series'
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-black/40 border-white/15 text-neutral-300 hover:bg-white/10'
+                  }`}
+                >
+                  Series / TV Show
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -3647,7 +3706,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                   flashError(errMsg);
                                 }
                               } else {
-                                const directSearch = await searchTmdbDirectByName(q, vaultKey, 5);
+                                const directSearch = await searchTmdbDirectByName(
+                                  q,
+                                  vaultKey,
+                                  5,
+                                  movieContentType === 'series' ? 'tv' : 'movie'
+                                );
                                 if (directSearch.ok) {
                                   usedDirect = true;
                                   setTmdbSearchResults(directSearch.results.slice(0, 5));
@@ -3819,8 +3883,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                   const directDetail = await fetchTmdbDirectById(item.tmdbId, vaultKey, item.kind);
                                 if (directDetail.ok && directDetail.data) {
                                     const d = directDetail.data;
-                                    if (typeof d.rating === 'number' && d.rating > 0) {
-                                      setMovieTmdbRating(Number(d.rating.toFixed(1)));
+                                    if (item.kind === 'tv' || d.kind === 'tv') {
+                                      setMovieContentType('series');
+                                      if (d.numberOfSeasons) setSeriesMetaSeasons(d.numberOfSeasons);
+                                      if (d.numberOfEpisodes) setSeriesMetaEpisodes(d.numberOfEpisodes);
+                                      if (d.status) setSeriesMetaStatus(d.status);
+                                      if (Array.isArray(d.seasons) && d.seasons.length > 0) {
+                                        setSeriesMetaSeasonsList(d.seasons.map((s) => ({ ...s, episodes: [] })));
+                                      }
                                     }
                                     if (typeof d.voteCount === 'number' && d.voteCount >= 0) {
                                       setMovieTmdbVoteCount(Math.round(d.voteCount));
@@ -3857,7 +3927,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                     } else {
                                       setMovieTmdbCast([]);
                                     }
-                                    flashSuccess(`Auto-filled "${item.title}" (${d.year || item.year || 'N/A'}) · ⭐ ${d.rating ? d.rating.toFixed(1) : 'N/A'} from TMDB.`);
+                                    flashSuccess(
+                                      `Auto-filled "${item.title}" (${d.year || item.year || 'N/A'})${
+                                        d.numberOfSeasons ? ` · ${d.numberOfSeasons} Seasons` : ''
+                                      } from TMDB.`
+                                    );
                                     return;
                                   }
                                 }
@@ -3938,19 +4012,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         onChange={(e) => setMovieRuntimeMinutes(e.target.value)}
                         placeholder="Runtime (mins)"
                         aria-label="Runtime Minutes"
-                        className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
-                      />
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        max="10"
-                        value={movieTmdbRating ?? ''}
-                        onChange={(e) =>
-                          setMovieTmdbRating(e.target.value ? Number(e.target.value) : null)
-                        }
-                        placeholder="Rating (0-10)"
-                        aria-label="Rating"
                         className="min-h-[42px] px-3 rounded-lg bg-[#141414] border border-white/15 text-xs text-white"
                       />
                       <input
@@ -4109,26 +4170,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 )}
 
-                {/* Rating, Year, Duration Inputs */}
-                <div className="sm:col-span-2 grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mb-1">
-                      Rating (0-10)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={10}
-                      step="0.1"
-                      value={movieTmdbRating ?? ''}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setMovieTmdbRating(v === '' ? null : Number(v));
-                      }}
-                      placeholder="e.g. 7.4"
-                      className="w-full min-h-[38px] rounded-xl bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
-                    />
-                  </div>
+                {/* Year & Duration Inputs (NO Rating field — removed per requirement) */}
+                <div className="sm:col-span-2 grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mb-1">
                       Year
@@ -4142,23 +4185,146 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         const v = e.target.value;
                         setMovieTmdbYear(v === '' ? null : Number(v));
                       }}
-                      placeholder="e.g. 2009"
+                      placeholder="e.g. 2017"
                       className="w-full min-h-[38px] rounded-xl bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-semibold uppercase tracking-wide text-neutral-400 mb-1">
-                      Duration
+                      Duration {movieContentType === 'series' ? '(optional)' : ''}
                     </label>
                     <input
                       type="text"
                       value={movieRuntimeMinutes}
                       onChange={(e) => setMovieRuntimeMinutes(e.target.value)}
-                      placeholder="e.g. 1h 52m"
+                      placeholder={movieContentType === 'series' ? 'Optional for Series' : 'e.g. 1h 52m'}
                       className="w-full min-h-[38px] rounded-xl bg-black/50 border border-white/10 px-2.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
                     />
                   </div>
                 </div>
+
+                {/* Series-only Fields: Seasons, Episodes, Status & Manual Episode Adder */}
+                {movieContentType === 'series' && (
+                  <div className="sm:col-span-2 rounded-xl bg-[#E50914]/5 border border-[#E50914]/25 p-3 space-y-2.5">
+                    <div className="text-xs font-bold text-white">Series Details</div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-neutral-400 mb-1">
+                          Seasons
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={seriesMetaSeasons ?? ''}
+                          onChange={(e) =>
+                            setSeriesMetaSeasons(e.target.value ? Number(e.target.value) : null)
+                          }
+                          placeholder="e.g. 3"
+                          className="w-full min-h-[36px] rounded-lg bg-black/50 border border-white/10 px-2.5 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-neutral-400 mb-1">
+                          Episodes
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={seriesMetaEpisodes ?? ''}
+                          onChange={(e) =>
+                            setSeriesMetaEpisodes(e.target.value ? Number(e.target.value) : null)
+                          }
+                          placeholder="e.g. 24"
+                          className="w-full min-h-[36px] rounded-lg bg-black/50 border border-white/10 px-2.5 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-neutral-400 mb-1">
+                          Status
+                        </label>
+                        <input
+                          type="text"
+                          value={seriesMetaStatus}
+                          onChange={(e) => setSeriesMetaStatus(e.target.value)}
+                          placeholder="e.g. Ended"
+                          className="w-full min-h-[36px] rounded-lg bg-black/50 border border-white/10 px-2.5 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Manual Episode Adder */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
+                      <input
+                        type="number"
+                        min={1}
+                        value={manualEpSeason}
+                        onChange={(e) => setManualEpSeason(Math.max(1, Number(e.target.value) || 1))}
+                        placeholder="S#"
+                        aria-label="Season Number"
+                        className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2 text-xs text-white"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        value={manualEpNum}
+                        onChange={(e) => setManualEpNum(Math.max(1, Number(e.target.value) || 1))}
+                        placeholder="Ep#"
+                        aria-label="Episode Number"
+                        className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2 text-xs text-white"
+                      />
+                      <input
+                        type="text"
+                        value={manualEpTitle}
+                        onChange={(e) => setManualEpTitle(e.target.value)}
+                        placeholder="Episode Title"
+                        className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2 text-xs text-white"
+                      />
+                      <input
+                        type="url"
+                        value={manualEpUrl}
+                        onChange={(e) => setManualEpUrl(e.target.value)}
+                        placeholder="Video URL"
+                        className="min-h-[34px] rounded-lg bg-black/50 border border-white/10 px-2 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!manualEpTitle.trim()) return;
+                          setSeriesMetaSeasonsList((prev) => {
+                            const next = [...prev];
+                            let season = next.find((s) => s.seasonNumber === manualEpSeason);
+                            if (!season) {
+                              season = {
+                                seasonNumber: manualEpSeason,
+                                name: `Season ${manualEpSeason}`,
+                                episodes: [],
+                              };
+                              next.push(season);
+                            }
+                            const eps = Array.isArray(season.episodes) ? [...season.episodes] : [];
+                            eps.push({
+                              id: `ep-${manualEpSeason}-${manualEpNum}-${Date.now()}`,
+                              episodeNumber: manualEpNum,
+                              title: manualEpTitle.trim(),
+                              videoUrl: manualEpUrl.trim(),
+                              durationLabel: manualEpDuration.trim() || undefined,
+                            });
+                            season.episodes = eps;
+                            season.episodeCount = eps.length;
+                            return next.sort((a, b) => a.seasonNumber - b.seasonNumber);
+                          });
+                          setManualEpNum((n) => n + 1);
+                          setManualEpTitle('');
+                          setManualEpUrl('');
+                          setManualEpDuration('');
+                        }}
+                        className="min-h-[34px] rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
+                      >
+                        + Add Ep
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Editable Cast List + Manual Add Cast */}
                 <div

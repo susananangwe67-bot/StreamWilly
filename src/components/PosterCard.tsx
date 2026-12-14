@@ -13,6 +13,7 @@ interface PosterCardProps {
   durationOrSeasons: string;
   rating?: number;
   genre?: string;
+  isSeries?: boolean;
   onClick: () => void;
   className?: string;
 }
@@ -22,8 +23,8 @@ export const PosterCard: React.FC<PosterCardProps> = ({
   posterUrl,
   year,
   durationOrSeasons,
-  rating,
   genre,
+  isSeries = false,
   onClick,
   className = '',
 }) => {
@@ -46,11 +47,11 @@ export const PosterCard: React.FC<PosterCardProps> = ({
     <button
       type="button"
       onClick={onClick}
-      aria-label={`View ${title}${year ? ` (${year}, ${durationOrSeasons})` : ''}`}
+      aria-label={`View ${title}${year ? ` (${year})` : ''}`}
       data-testid="poster-card"
       className={`group flex-shrink-0 w-[166px] sm:w-[196px] md:w-[210px] text-left rounded-xl focus-visible:outline-2 focus-visible:outline-[#E50914] transition-transform active:scale-[0.98] ${className}`}
     >
-      {/* Pure Poster Artwork Only */}
+      {/* Pure Poster Artwork Only (Red SERIES badge only for TV Shows) */}
       <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden bg-[#181818] border border-white/10 shadow-md">
         {!imgFailed && currentSrc ? (
           <img
@@ -76,55 +77,43 @@ export const PosterCard: React.FC<PosterCardProps> = ({
           </div>
         )}
 
-        {/* Top-left black rating badge */}
-        <div
-          data-testid="poster-rating-badge"
-          className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/85 backdrop-blur-sm border border-white/15 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums shadow"
-        >
-          <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
-          <span>{typeof rating === 'number' && rating > 0 ? rating.toFixed(1) : 'N/A'}</span>
-        </div>
+        {isSeries && (
+          <span
+            data-testid="poster-series-badge"
+            className="absolute top-2 right-2 rounded-md bg-[#E50914] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow"
+          >
+            SERIES
+          </span>
+        )}
       </div>
 
-      {/* Clean Card Info Below Poster: Movie Title >= 18px */}
+      {/* Clean Card Info Below Poster: Title + Genre + Year (no ratings, no stars) */}
       <div className="pt-2.5 space-y-1 min-w-0">
         <h3 className="font-display text-[18px] sm:text-[19px] font-bold text-white leading-snug uppercase line-clamp-1 group-hover:text-[#E50914] transition-colors">
           {title}
         </h3>
 
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-neutral-400 tabular-nums min-w-0">
-          <span className="inline-flex items-center gap-0.5 text-amber-400 font-bold shrink-0">
-            <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-            <span>{typeof rating === 'number' && rating > 0 ? rating.toFixed(1) : 'N/A'}</span>
-          </span>
+          {genre && <span className="truncate text-neutral-300">{genre}</span>}
+
+          {genre && typeof year === 'number' && year > 0 && (
+            <span aria-hidden="true" className="text-neutral-600 shrink-0">
+              •
+            </span>
+          )}
 
           {typeof year === 'number' && year > 0 && (
-            <>
-              <span aria-hidden="true" className="text-neutral-600 shrink-0">
-                •
-              </span>
-              <span className="text-neutral-300 shrink-0">{year}</span>
-            </>
+            <span className="text-neutral-400 shrink-0">{year}</span>
           )}
 
-          {durationOrSeasons && durationOrSeasons.trim() !== '' && (
+          {isSeries && durationOrSeasons && (
             <>
-              <span aria-hidden="true" className="text-neutral-600 shrink-0">
-                •
-              </span>
-              <span className="inline-flex items-center gap-0.5 text-neutral-300 shrink-0">
-                <Clock className="w-3 h-3 text-neutral-400" />
-                <span>{durationOrSeasons}</span>
-              </span>
-            </>
-          )}
-
-          {genre && (
-            <>
-              <span aria-hidden="true" className="text-neutral-600 shrink-0">
-                •
-              </span>
-              <span className="truncate text-neutral-400">{genre}</span>
+              {(genre || (typeof year === 'number' && year > 0)) && (
+                <span aria-hidden="true" className="text-neutral-600 shrink-0">
+                  •
+                </span>
+              )}
+              <span className="text-neutral-400 shrink-0">{durationOrSeasons}</span>
             </>
           )}
         </div>

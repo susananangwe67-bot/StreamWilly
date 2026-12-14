@@ -144,7 +144,7 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
     .sort((a, b) => b.views - a.views)
     .slice(0, 10);
   const newReleases = [...visibleMovies].sort((a, b) => b.year - a.year).slice(0, 12);
-  const topRated = [...visibleMovies].sort((a, b) => b.rating - a.rating).slice(0, 12);
+  const trendingSorted = [...visibleMovies].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 12);
 
   const hollywoodMovies = effectiveMovies.filter((m) => m.category === 'Hollywood Action');
   const nollywoodMovies = effectiveMovies.filter((m) => m.category === 'Nollywood');
@@ -184,8 +184,12 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
               title={movie.title}
               posterUrl={movie.posterUrl}
               year={movie.year}
-              durationOrSeasons={movie.durationLabel}
-              rating={movie.rating}
+              durationOrSeasons={
+                movie.type === 'series' && movie.numberOfSeasons
+                  ? `${movie.numberOfSeasons} Season${movie.numberOfSeasons === 1 ? '' : 's'}`
+                  : movie.durationLabel
+              }
+              isSeries={movie.type === 'series'}
               genre={movie.genres[0] || movie.category}
               onClick={() => onSelectMovieDetails(movie)}
             />
@@ -312,7 +316,7 @@ export const MoviesHubView: React.FC<MoviesHubViewProps> = ({
                 onSeeAll={onOpenSearch}
               />
               {renderMovieRow('New Releases', newReleases)}
-              {renderMovieRow('Top Rated', topRated)}
+              {renderMovieRow('Trending Now', trendingSorted)}
             </>
           ) : null}
 

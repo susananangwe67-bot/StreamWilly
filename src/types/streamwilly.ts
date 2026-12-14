@@ -92,6 +92,25 @@ export interface MovieItem {
   rating: number;
   voteCount?: number;
   popularity?: number;
+  type?: 'movie' | 'series';
+  runtime?: number;
+  numberOfSeasons?: number;
+  numberOfEpisodes?: number;
+  seasons?: Array<{
+    seasonNumber: number;
+    name: string;
+    episodeCount?: number;
+    posterUrl?: string | null;
+    episodes?: Array<{
+      id: string;
+      episodeNumber: number;
+      title: string;
+      videoUrl: string;
+      durationLabel?: string;
+    }>;
+  }>;
+  status?: string;
+  trailerUrl?: string;
   ageRating?: AgeRating;
   genres: string[];
   category: Exclude<CategoryKey, 'All'>;

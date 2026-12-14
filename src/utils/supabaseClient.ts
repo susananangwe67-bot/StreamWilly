@@ -110,6 +110,13 @@ export interface SupabaseMovieRow {
   popularity?: number | string | null;
   duration?: string | null;
   duration_seconds?: number | string | null;
+  runtime?: number | string | null;
+  backdrop_url?: string | null;
+  trailer_url?: string | null;
+  number_of_seasons?: number | string | null;
+  number_of_episodes?: number | string | null;
+  seasons?: unknown;
+  status?: string | null;
   casts?: unknown;
   cast?: unknown;
   year?: number | string | null;
@@ -331,6 +338,19 @@ export function mapSupabaseMovieRow(row: SupabaseMovieRow): MovieItem {
     rating,
     voteCount,
     popularity,
+    type: String(rawAny.type || '').toLowerCase() === 'series' ? 'series' : 'movie',
+    runtime: Number(rawAny.runtime || 0) > 0 ? Math.round(Number(rawAny.runtime)) : undefined,
+    numberOfSeasons:
+      Number(rawAny.number_of_seasons || rawAny.numberOfSeasons || 0) > 0
+        ? Math.round(Number(rawAny.number_of_seasons || rawAny.numberOfSeasons))
+        : undefined,
+    numberOfEpisodes:
+      Number(rawAny.number_of_episodes || rawAny.numberOfEpisodes || 0) > 0
+        ? Math.round(Number(rawAny.number_of_episodes || rawAny.numberOfEpisodes))
+        : undefined,
+    seasons: Array.isArray(rawAny.seasons) ? (rawAny.seasons as MovieItem['seasons']) : undefined,
+    status: typeof rawAny.status === 'string' && rawAny.status.trim() ? rawAny.status.trim() : undefined,
+    trailerUrl: typeof rawAny.trailer_url === 'string' && rawAny.trailer_url.trim() ? rawAny.trailer_url.trim() : undefined,
     ageRating: normalizeAgeRating(row.age_rating),
     genres: normalizeGenresField(row.genres, category),
     category,
@@ -459,13 +479,20 @@ export interface SupabaseMovieInsertInput {
   poster_url: string;
   video_url?: string;
   tmdb_id?: number;
-  type?: 'Movie' | 'Series';
+  type?: 'Movie' | 'Series' | 'movie' | 'series';
   year?: number;
   rating?: number;
   vote_count?: number;
   popularity?: number;
   duration?: string;
   duration_seconds?: number;
+  runtime?: number;
+  backdrop_url?: string;
+  trailer_url?: string;
+  number_of_seasons?: number;
+  number_of_episodes?: number;
+  seasons?: unknown[];
+  status?: string;
   casts?: unknown[];
 }
 
@@ -530,6 +557,27 @@ export async function insertMovieToSupabase(
   }
   if (Array.isArray(input.casts) && input.casts.length > 0) {
     basePayload.casts = input.casts.slice(0, 10);
+  }
+  if (typeof input.runtime === 'number' && Number.isFinite(input.runtime) && input.runtime > 0) {
+    basePayload.runtime = Math.round(input.runtime);
+  }
+  if (typeof input.backdrop_url === 'string' && input.backdrop_url.trim()) {
+    basePayload.backdrop_url = input.backdrop_url.trim();
+  }
+  if (typeof input.trailer_url === 'string' && input.trailer_url.trim()) {
+    basePayload.trailer_url = input.trailer_url.trim();
+  }
+  if (typeof input.number_of_seasons === 'number' && Number.isFinite(input.number_of_seasons) && input.number_of_seasons > 0) {
+    basePayload.number_of_seasons = Math.round(input.number_of_seasons);
+  }
+  if (typeof input.number_of_episodes === 'number' && Number.isFinite(input.number_of_episodes) && input.number_of_episodes > 0) {
+    basePayload.number_of_episodes = Math.round(input.number_of_episodes);
+  }
+  if (Array.isArray(input.seasons) && input.seasons.length > 0) {
+    basePayload.seasons = input.seasons;
+  }
+  if (typeof input.status === 'string' && input.status.trim()) {
+    basePayload.status = input.status.trim();
   }
 
   const attemptInsert = async (
