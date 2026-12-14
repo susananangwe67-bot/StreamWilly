@@ -202,20 +202,31 @@ export const HeroBannerCarousel: React.FC<HeroBannerCarouselProps> = ({
 
         {!isAd ? (
           <div className="flex flex-wrap items-center gap-2 text-[15px] text-neutral-200 font-medium">
-            <span className="inline-flex items-center gap-1 text-amber-400 font-bold tabular-nums">
-              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-              {slide.rating.toFixed(1)}
-            </span>
-            <span className="text-neutral-400">·</span>
-            <span className="tabular-nums">{slide.year}</span>
+            {typeof slide.rating === 'number' && slide.rating > 0 && (
+              <>
+                <span className="inline-flex items-center gap-1 text-amber-400 font-bold tabular-nums">
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  {slide.rating.toFixed(1)}
+                </span>
+                <span className="text-neutral-400">·</span>
+              </>
+            )}
+            {slide.year > 0 && (
+              <span className="tabular-nums">{slide.year}</span>
+            )}
             {slide.genres.slice(0, 2).map((genre) => (
               <React.Fragment key={genre}>
                 <span className="text-neutral-400">·</span>
                 <span>{genre}</span>
               </React.Fragment>
             ))}
-            <span className="text-neutral-400">·</span>
-            <span>{slide.durationOrSeasons}</span>
+            {slide.durationOrSeasons &&
+              !/^(0+:0*|0+h\s*0*m?|0+m|0+|n\/a)$/i.test(slide.durationOrSeasons.trim()) && (
+                <>
+                  <span className="text-neutral-400">·</span>
+                  <span>{slide.durationOrSeasons}</span>
+                </>
+              )}
           </div>
         ) : (
           <p className="text-[14px] font-bold uppercase tracking-wider text-amber-300">
@@ -521,8 +532,24 @@ export const Top10Row: React.FC<Top10RowProps> = ({
                 <h3 className="font-display text-[18px] font-bold text-white uppercase line-clamp-1 leading-tight">
                   {item.title}
                 </h3>
-                <p className="text-xs text-neutral-300 mt-0.5 truncate tabular-nums">
-                  {item.year} · {item.durationOrSeasons}
+                <p className="text-xs text-neutral-300 mt-0.5 truncate tabular-nums flex items-center gap-1">
+                  {typeof item.rating === 'number' && item.rating > 0 && (
+                    <span className="inline-flex items-center gap-0.5 text-amber-400 font-bold shrink-0">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      {item.rating.toFixed(1)}
+                    </span>
+                  )}
+                  {typeof item.rating === 'number' &&
+                    item.rating > 0 &&
+                    ((item.durationOrSeasons &&
+                      !/^(0+:0*|0+h\s*0*m?|0+m|0+|n\/a)$/i.test(item.durationOrSeasons.trim())) ||
+                      item.year > 0) && <span>•</span>}
+                  {item.durationOrSeasons &&
+                  !/^(0+:0*|0+h\s*0*m?|0+m|0+|n\/a)$/i.test(item.durationOrSeasons.trim())
+                    ? item.durationOrSeasons
+                    : item.year > 0
+                      ? item.year
+                      : null}
                 </p>
               </div>
             </div>

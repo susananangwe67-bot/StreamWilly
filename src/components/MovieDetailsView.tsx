@@ -15,6 +15,11 @@ import {
   resolvePosterUrl,
 } from '../utils/posterFallback';
 import { buildTinySourceCredit } from '../utils/sourceCredit';
+import {
+  fetchLiveTmdbEnrichment,
+  getCachedTmdbEnrichment,
+  sanitizeDurationLabel,
+} from '../utils/liveTmdbEnricher';
 import { PlayerEngagementBar } from './PlayerEngagementBar';
 import { PosterCard } from './PosterCard';
 
@@ -69,60 +74,131 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
   onRequireLogin,
   onShowToast,
 }) => {
-  const [resolvedCast, setResolvedCast] = useState(movie.cast || []);
+  const initialCached = getCachedTmdbEnrichment(movie);
+  const [resolvedCast, setResolvedCast] = useState(
+    movie.cast?.length ? movie.cast : initialCached?.cast || []
+  );
+  const [resolvedRating, setResolvedRating] = useState<number>(
+    movie.rating > 0 ? movie.rating : initialCached?.rating || 0
+  );
+  const [resolvedVoteCount, setResolvedVoteCount] = useState<number>(
+    (movie.voteCount || 0) > 0 ? movie.voteCount || 0 : initialCached?.voteCount || 0
+  );
+  const [resolvedYear, setResolvedYear] = useState<number>(
+    movie.year > 0 ? movie.year : initialCached?.year || 0
+  );
+  const [resolvedDuration, setResolvedDuration] = useState<string>(
+    sanitizeDurationLabel(movie.durationLabel) || initialCached?.durationLabel || ''
+  );
+  const [castLoading, setCastLoading] = useState<boolean>(
+    !(movie.cast?.length || initialCached?.cast?.length)
+  );
   const [resolvedTrailerId, setResolvedTrailerId] = useState<string>(
     movie.trailerYoutubeId || ''
   );
   const [trailerLoading, setTrailerLoading] = useState(!movie.trailerYoutubeId);
-  const [resolvedOverview, setResolvedOverview] = useState(movie.description);
+  const [resolvedOverview, setResolvedOverview] = useState(
+    movie.description && movie.description !== 'Full-length feature presentation.'
+      ? movie.description
+      : initialCached?.overview || movie.description
+  );
 
   useEffect(() => {
-    setResolvedCast(movie.cast || []);
+    const cached = getCachedTmdbEnrichment(movie);
+    setResolvedCast(movie.cast?.length ? movie.cast : cached?.cast || []);
+    setResolvedRating(movie.rating > 0 ? movie.rating : cached?.rating || 0);
+    setResolvedVoteCount(
+      (movie.voteCount || 0) > 0 ? movie.voteCount || 0 : cached?.voteCount || 0
+    );
+    setResolvedYear(movie.year > 0 ? movie.year : cached?.year || 0);
+    setResolvedDuration(
+      sanitizeDurationLabel(movie.durationLabel) || cached?.durationLabel || ''
+    );
     setResolvedTrailerId(movie.trailerYoutubeId || '');
-    setResolvedOverview(movie.description);
+    setResolvedOverview(
+      movie.description && movie.description !== 'Full-length feature presentation.'
+        ? movie.description
+        : cached?.overview || movie.description
+    );
 
-    const needsTmdbLookup =
-      !movie.id.startsWith('arc-') &&
-      (!movie.trailerYoutubeId || !movie.cast?.length || !movie.description);
-    if (!needsTmdbLookup || (!movie.title && !movie.tmdbId)) {
-      setTrailerLoading(false);
-      return;
+    let active = true;
+    const needsEnrich =
+      !(movie.cast?.length || cached?.cast?.length) ||
+      !(movie.rating > 0 || (cached?.rating || 0) > 0) ||
+      !(sanitizeDurationLabel(movie.durationLabel) || cached?.durationLabel);
+
+    if (needsEnrich && (movie.tmdbId || movie.title)) {
+      setCastLoading(!(movie.cast?.length || cached?.cast?.length));
+      fetchLiveTmdbEnrichment(movie)
+        .then((enriched) => {
+          if (!active || !enriched) return;
+          if (enriched.cast.length > 0 && !movie.cast?.length) {
+            setResolvedCast(enriched.cast);
+          }
+          if (enriched.rating > 0 && !(movie.rating > 0)) {
+            setResolvedRating(enriched.rating);
+          }
+          if (enriched.voteCount > 0 && !((movie.voteCount || 0) > 0)) {
+            setResolvedVoteCount(enriched.voteCount);
+          }
+          if (enriched.year > 0 && !(movie.year > 0)) {
+            setResolvedYear(enriched.year);
+          }
+          if (enriched.durationLabel && !sanitizeDurationLabel(movie.durationLabel)) {
+            setResolvedDuration(enriched.durationLabel);
+          }
+          if (
+            enriched.overview &&
+            (!movie.description || movie.description === 'Full-length feature presentation.')
+          ) {
+            setResolvedOverview(enriched.overview);
+          }
+        })
+        .finally(() => {
+          if (active) setCastLoading(false);
+        });
+    } else {
+      setCastLoading(false);
     }
 
-    setTrailerLoading(!movie.trailerYoutubeId);
-    let active = true;
-    const params = new URLSearchParams({
-      kind: 'movie',
-      title: movie.title,
-    });
-    if (movie.tmdbId) params.set('tmdbId', String(movie.tmdbId));
-
-    fetch(`/api/tmdb/play-info?${params.toString()}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active) return;
-        if (data) {
-          if (Array.isArray(data.cast) && data.cast.length > 0) {
-            setResolvedCast(data.cast);
-          }
-          if (!movie.trailerYoutubeId) {
-            setResolvedTrailerId(data.trailerYoutubeId || movie.youtubeId || '');
-          }
-          if (!movie.description && data.overview) {
-            setResolvedOverview(data.overview);
-          }
-        } else if (!movie.trailerYoutubeId && movie.youtubeId) {
-          setResolvedTrailerId(movie.youtubeId);
-        }
-      })
-      .catch(() => {
-        if (active && !movie.trailerYoutubeId && movie.youtubeId) {
-          setResolvedTrailerId(movie.youtubeId);
-        }
-      })
-      .finally(() => {
-        if (active) setTrailerLoading(false);
+    const needsTrailerLookup = !movie.id.startsWith('arc-') && !movie.trailerYoutubeId;
+    if (!needsTrailerLookup || (!movie.title && !movie.tmdbId)) {
+      setTrailerLoading(false);
+    } else {
+      setTrailerLoading(true);
+      const params = new URLSearchParams({
+        kind: movie.type === 'series' ? 'tv' : 'movie',
+        title: movie.title,
       });
+      if (movie.tmdbId) params.set('tmdbId', String(movie.tmdbId));
+
+      fetch(`/api/tmdb/play-info?${params.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active) return;
+          if (data) {
+            if (Array.isArray(data.cast) && data.cast.length > 0) {
+              setResolvedCast((prev) => (prev.length > 0 ? prev : data.cast));
+            }
+            if (!movie.trailerYoutubeId) {
+              setResolvedTrailerId(data.trailerYoutubeId || movie.youtubeId || '');
+            }
+            if (!movie.description && data.overview) {
+              setResolvedOverview(data.overview);
+            }
+          } else if (!movie.trailerYoutubeId && movie.youtubeId) {
+            setResolvedTrailerId(movie.youtubeId);
+          }
+        })
+        .catch(() => {
+          if (active && !movie.trailerYoutubeId && movie.youtubeId) {
+            setResolvedTrailerId(movie.youtubeId);
+          }
+        })
+        .finally(() => {
+          if (active) setTrailerLoading(false);
+        });
+    }
 
     return () => {
       active = false;
@@ -255,6 +331,17 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
             </h1>
 
             <div className="flex flex-wrap items-center gap-2 text-[13px] text-neutral-300 tabular-nums">
+              {resolvedRating > 0 && (
+                <span className="inline-flex items-center gap-1 text-amber-400 font-extrabold text-[15px]">
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  <span>{resolvedRating.toFixed(1)}</span>
+                  {resolvedVoteCount > 0 && (
+                    <span className="text-[12px] font-medium text-neutral-400">
+                      ({resolvedVoteCount.toLocaleString()} votes)
+                    </span>
+                  )}
+                </span>
+              )}
               {movie.type === 'series' && (
                 <span className="px-2 py-0.5 rounded bg-[#E50914] text-[10px] font-extrabold uppercase tracking-wider text-white">
                   Series
@@ -273,18 +360,18 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
                   </span>
                 </>
               ) : null}
-              {movie.year > 0 && (
+              {resolvedYear > 0 && (
                 <>
-                  {movie.type === 'series' && (movie.numberOfSeasons || movie.numberOfEpisodes) ? (
+                  {(resolvedRating > 0 || (movie.type === 'series' && (movie.numberOfSeasons || movie.numberOfEpisodes))) && (
                     <span>·</span>
-                  ) : null}
-                  <span>{movie.year}</span>
+                  )}
+                  <span>{resolvedYear}</span>
                 </>
               )}
-              {movie.type !== 'series' && movie.durationLabel && (
+              {movie.type !== 'series' && resolvedDuration && (
                 <>
-                  {movie.year > 0 && <span>·</span>}
-                  <span>{movie.durationLabel}</span>
+                  {(resolvedRating > 0 || resolvedYear > 0) && <span>·</span>}
+                  <span>{resolvedDuration}</span>
                 </>
               )}
             </div>
@@ -474,10 +561,11 @@ export const MovieDetailsView: React.FC<MovieDetailsViewProps> = ({
 
         {/* Netflix-style Engagement Row & Real TMDB Cast */}
         <PlayerEngagementBar
-          targetType="movie"
+          targetType={movie.type === 'series' ? 'series' : 'movie'}
           targetId={movie.id}
           views={movie.views}
           cast={resolvedCast}
+          castLoading={castLoading}
           viewerId={viewerId}
           viewerName={viewerName}
           user={user}

@@ -19,6 +19,7 @@ interface PlayerEngagementBarProps {
   targetId: string;
   views: number;
   cast: CastMember[];
+  castLoading?: boolean;
   viewerId: string;
   viewerName: string;
   user?: UserAccountPublic | null;
@@ -34,6 +35,7 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
   targetId,
   views,
   cast,
+  castLoading = false,
   viewerId,
   viewerName,
   user = null,
@@ -317,7 +319,7 @@ export const PlayerEngagementBar: React.FC<PlayerEngagementBarProps> = ({
         <h2 className="font-display text-[16px] font-bold text-white">Cast</h2>
         {topCast.length === 0 ? (
           <p className="text-[13px] text-neutral-400 bg-[#141414] border border-white/10 rounded-xl px-4 py-3">
-            Cast not available
+            {castLoading ? 'Loading cast...' : 'Cast not available'}
           </p>
         ) : (
           <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar pb-2">

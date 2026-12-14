@@ -26,6 +26,12 @@ import {
 } from '../types/streamwilly';
 import { FeedAdCard } from './FeedAdCard';
 import {
+  fetchLiveTmdbEnrichment,
+  getCachedTmdbEnrichment,
+  mergeMovieWithEnrichment,
+  type LiveTmdbEnrichment,
+} from '../utils/liveTmdbEnricher';
+import {
   ContinueWatchingRow,
   HeroBannerCarousel,
   LegendaryEmptyState,
@@ -188,9 +194,53 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const isOnline = useOnlineStatus();
 
+  const [tmdbEnrichMap, setTmdbEnrichMap] = useState<Record<string, LiveTmdbEnrichment>>({});
+
   // Auto-fill with TMDB Trending movies when catalog has zero items
-  const effectiveMovies = movies.length > 0 ? movies : tmdbTrendingMovies;
+  const effectiveMoviesRaw = movies.length > 0 ? movies : tmdbTrendingMovies;
   const effectiveSeries = series.length > 0 ? series : tmdbTrendingSeries;
+
+  // Hydrate cached TMDB metadata immediately & live-fetch missing ones (rating, duration, cast)
+  useEffect(() => {
+    const initial: Record<string, LiveTmdbEnrichment> = {};
+    const toFetch: MovieItem[] = [];
+    for (const m of effectiveMoviesRaw.slice(0, 16)) {
+      const cached = getCachedTmdbEnrichment(m);
+      if (cached) {
+        initial[m.id] = cached;
+      } else if (
+        !(m.rating > 0) ||
+        !m.durationLabel ||
+        /^(0+:0*|0+h\s*0*m?|0+m|0+)$/i.test(m.durationLabel.trim())
+      ) {
+        toFetch.push(m);
+      }
+    }
+    if (Object.keys(initial).length > 0) {
+      setTmdbEnrichMap((prev) => ({ ...initial, ...prev }));
+    }
+    if (toFetch.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const m of toFetch.slice(0, 12)) {
+        if (cancelled) break;
+        const enriched = await fetchLiveTmdbEnrichment(m);
+        if (!cancelled && enriched) {
+          setTmdbEnrichMap((prev) => ({ ...prev, [m.id]: enriched }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveMoviesRaw]);
+
+  const effectiveMovies = useMemo(
+    () => effectiveMoviesRaw.map((m) => mergeMovieWithEnrichment(m, tmdbEnrichMap[m.id])),
+    [effectiveMoviesRaw, tmdbEnrichMap]
+  );
 
   const mergedWithTmdbMovies = useMemo(
     () => [
@@ -419,6 +469,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   ? `${movie.numberOfSeasons} Season${movie.numberOfSeasons === 1 ? '' : 's'}`
                   : movie.durationLabel
               }
+              rating={movie.rating}
               isSeries={movie.type === 'series'}
               genre={movie.genres[0] || movie.category}
               onClick={() => onSelectMovieDetails(movie)}

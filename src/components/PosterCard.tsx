@@ -23,11 +23,18 @@ export const PosterCard: React.FC<PosterCardProps> = ({
   posterUrl,
   year,
   durationOrSeasons,
+  rating,
   genre,
   isSeries = false,
   onClick,
   className = '',
 }) => {
+  const cleanDuration =
+    durationOrSeasons &&
+    !/^(0+:0*|0+h\s*0*m?|0+m|0+|n\/a|—|-)$/i.test(durationOrSeasons.trim())
+      ? durationOrSeasons.trim()
+      : '';
+  const hasRating = typeof rating === 'number' && rating > 0;
   const fallbackPoster = getFallbackPosterForCategory(genre);
   const initialSrc = optimizeCloudinaryImageUrl(
     resolvePosterUrl(posterUrl, genre),
@@ -87,33 +94,46 @@ export const PosterCard: React.FC<PosterCardProps> = ({
         )}
       </div>
 
-      {/* Clean Card Info Below Poster: Title + Genre + Year (no ratings, no stars) */}
+      {/* Clean Card Info Below Poster: ⭐ Rating • Genre • Time/Year */}
       <div className="pt-2.5 space-y-1 min-w-0">
         <h3 className="font-display text-[18px] sm:text-[19px] font-bold text-white leading-snug uppercase line-clamp-1 group-hover:text-[#E50914] transition-colors">
           {title}
         </h3>
 
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-neutral-400 tabular-nums min-w-0">
-          {genre && <span className="truncate text-neutral-300">{genre}</span>}
+          {hasRating && (
+            <span className="inline-flex items-center gap-0.5 text-amber-400 font-bold shrink-0">
+              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+              <span>{rating.toFixed(1)}</span>
+            </span>
+          )}
 
-          {genre && typeof year === 'number' && year > 0 && (
+          {hasRating && genre && (
             <span aria-hidden="true" className="text-neutral-600 shrink-0">
               •
             </span>
           )}
 
-          {typeof year === 'number' && year > 0 && (
-            <span className="text-neutral-400 shrink-0">{year}</span>
+          {genre && <span className="truncate text-neutral-300">{genre}</span>}
+
+          {(hasRating || genre) && cleanDuration && (
+            <span aria-hidden="true" className="text-neutral-600 shrink-0">
+              •
+            </span>
           )}
 
-          {isSeries && durationOrSeasons && (
+          {cleanDuration && (
+            <span className="text-neutral-400 shrink-0">{cleanDuration}</span>
+          )}
+
+          {!cleanDuration && typeof year === 'number' && year > 0 && (
             <>
-              {(genre || (typeof year === 'number' && year > 0)) && (
+              {(hasRating || genre) && (
                 <span aria-hidden="true" className="text-neutral-600 shrink-0">
                   •
                 </span>
               )}
-              <span className="text-neutral-400 shrink-0">{durationOrSeasons}</span>
+              <span className="text-neutral-400 shrink-0">{year}</span>
             </>
           )}
         </div>

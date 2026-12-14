@@ -1158,10 +1158,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleResyncAllFromTmdb = async () => {
-    const withTmdb = movies.filter((m) => Number(m.tmdbId) > 0);
-    if (withTmdb.length === 0) {
-      flashError('No movies have a TMDB ID to re-sync.');
+  const handleResyncAllFromTmdb = async (onlyMissingIds = false) => {
+    const targets = onlyMissingIds
+      ? movies.filter((m) => !(Number(m.tmdbId) > 0) && m.title)
+      : movies.filter((m) => Number(m.tmdbId) > 0 || Boolean(m.title));
+    if (targets.length === 0) {
+      flashError(
+        onlyMissingIds
+          ? 'All movies already have a TMDB ID.'
+          : 'No movies found to re-sync.'
+      );
       return;
     }
     const vaultKey = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key;
@@ -1172,22 +1178,35 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setResyncingTmdb(true);
     let updated = 0;
     try {
-      for (const m of withTmdb) {
-        const numericId = Number(m.tmdbId);
+      for (const m of targets) {
+        let numericId = Number(m.tmdbId) || 0;
+        const kind: 'movie' | 'tv' = m.type === 'series' ? 'tv' : 'movie';
+        if (!numericId && m.title) {
+          const cleanTitle = m.title
+            .replace(/\s*[-|–]\s*full\s+movie.*/i, '')
+            .replace(/\(\d{4}\)/g, '')
+            .trim();
+          const searchRes = await searchTmdbDirectByName(cleanTitle, vaultKey, 1, kind);
+          if (searchRes.ok && searchRes.results.length > 0) {
+            numericId = searchRes.results[0].tmdbId;
+          }
+        }
         if (!Number.isFinite(numericId) || numericId <= 0) continue;
-        const result = await fetchTmdbDirectById(numericId, vaultKey, 'movie');
+        const result = await fetchTmdbDirectById(numericId, vaultKey, kind);
         if (!result.ok || !result.data) continue;
         const d = result.data;
         const formattedDur = d.runtimeMinutes ? formatRuntimeMinutesLabel(d.runtimeMinutes) : '';
         const durationSeconds = d.runtimeMinutes ? Math.round(d.runtimeMinutes * 60) : undefined;
         const castPayload = Array.isArray(d.cast) ? d.cast.slice(0, 10) : [];
         const patchBody = {
+          tmdbId: d.tmdbId || numericId,
           rating: typeof d.rating === 'number' && d.rating > 0 ? Number(d.rating.toFixed(1)) : undefined,
           voteCount: typeof d.voteCount === 'number' ? d.voteCount : undefined,
           popularity: typeof d.popularity === 'number' ? d.popularity : undefined,
           year: typeof d.year === 'number' && d.year > 1900 ? d.year : undefined,
           durationSeconds,
           durationLabel: formattedDur || undefined,
+          runtime: d.runtimeMinutes || undefined,
           posterUrl: d.posterUrl || undefined,
           backdropUrl: d.backdropUrl || undefined,
           description: d.overview || undefined,
@@ -4481,7 +4500,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <button
                     type="button"
                     disabled={resyncingTmdb}
-                    onClick={handleResyncAllFromTmdb}
+                    onClick={() => handleResyncAllFromTmdb(true)}
+                    data-testid="admin-find-tmdb-id-btn"
+                    className="min-h-[32px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-[11px] font-semibold"
+                  >
+                    {resyncingTmdb ? 'Finding...' : 'Find TMDB ID by Title'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resyncingTmdb}
+                    onClick={() => handleResyncAllFromTmdb(false)}
                     data-testid="admin-resync-tmdb-btn"
                     className="min-h-[32px] px-2.5 rounded-lg bg-[#E50914] hover:bg-[#c80812] disabled:opacity-60 text-white text-[11px] font-semibold"
                   >
