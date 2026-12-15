@@ -28,23 +28,153 @@
     <script type="module" src="/src/main.tsx"></script>
     <script>
       (function () {
+        var ZONE = '12496863';
+        var LAST_SHOWN_KEY = 'monetag_last_shown_' + ZONE;
+        var CLOSED_UNTIL_KEY = 'monetag_closed_until_' + ZONE;
+        var FREQ_MS = 60 * 1000;
+        var CLOSE_COOLDOWN_MS = 10 * 60 * 1000;
+        var DELAY_MS = 5000;
+
         function isAdminRoute() {
           var p = (window.location.pathname || '').toLowerCase();
           var h = (window.location.hash || '').toLowerCase();
           return p === '/admin' || p.indexOf('/admin/') === 0 || h.indexOf('#/admin') === 0 || h === '#admin';
         }
-        if (isAdminRoute() || window.__monetagLoaded12496863) return;
+
+        function getNum(key) {
+          try { return Number(localStorage.getItem(key) || '0') || 0; } catch (e) { return 0; }
+        }
+
+        function setNum(key, val) {
+          try { localStorage.setItem(key, String(val)); } catch (e) {}
+        }
+
+        function isBlocked() {
+          var now = Date.now();
+          if (now < getNum(CLOSED_UNTIL_KEY)) return true;
+          var last = getNum(LAST_SHOWN_KEY);
+          if (last && now - last < FREQ_MS) return true;
+          return false;
+        }
+
+        function hideAllAds(nodes) {
+          for (var i = 0; i < nodes.length; i++) {
+            try { nodes[i].style.setProperty('display', 'none', 'important'); } catch (e) {}
+          }
+        }
+
+        function looksLikeMonetagPopup(el) {
+          if (!el || el.nodeType !== 1) return false;
+          if (el.id === 'root') return false;
+          var tag = el.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'NOSCRIPT') return false;
+          if (el.getAttribute('data-streamwilly-ui') === 'true') return false;
+          if (el.getAttribute('data-monetag-managed') === '1') return true;
+          var cs;
+          try { cs = window.getComputedStyle(el); } catch (e) { return false; }
+          if (!cs || cs.position !== 'fixed') return false;
+          var z = parseInt(cs.zIndex, 10);
+          if (isNaN(z) || z < 1000) return false;
+          var rect = el.getBoundingClientRect();
+          if (rect.height <= 0 || rect.height > 260) return false;
+          if (rect.width <= 0) return false;
+          return true;
+        }
+
+        function positionAndBind(el, allPopups) {
+          if (el.getAttribute('data-monetag-managed') === '1') return;
+          el.setAttribute('data-monetag-managed', '1');
+          el.style.setProperty('top', 'auto', 'important');
+          el.style.setProperty('bottom', '72px', 'important');
+          el.style.setProperty('left', '8px', 'important');
+          el.style.setProperty('right', '8px', 'important');
+          el.style.setProperty('width', 'auto', 'important');
+          el.style.setProperty('max-width', '420px', 'important');
+          el.style.setProperty('margin', '0 auto', 'important');
+          el.style.setProperty('z-index', '40', 'important');
+
+          // Ensure a reliable close button exists and enforces the 10-minute cooldown
+          var dismiss = function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            if (ev && ev.preventDefault) ev.preventDefault();
+            setNum(CLOSED_UNTIL_KEY, Date.now() + CLOSE_COOLDOWN_MS);
+            hideAllAds(allPopups());
+          };
+
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('aria-label', 'Close ad');
+          btn.textContent = '×';
+          btn.style.cssText =
+            'position:absolute;top:-10px;right:-6px;width:24px;height:24px;' +
+            'border-radius:9999px;border:1px solid rgba(255,255,255,0.3);' +
+            'background:#111;color:#fff;font-size:16px;line-height:22px;' +
+            'text-align:center;cursor:pointer;z-index:2147483647;padding:0;' +
+            'box-shadow:0 2px 6px rgba(0,0,0,0.6);';
+          btn.addEventListener('click', dismiss, true);
+          el.appendChild(btn);
+
+          // Also hook any native close controls inside the ad
+          var innerBtns = el.querySelectorAll('button, [class*="close" i], [id*="close" i], [aria-label*="close" i]');
+          for (var j = 0; j < innerBtns.length; j++) {
+            if (innerBtns[j] !== btn) {
+              innerBtns[j].addEventListener('click', dismiss, true);
+            }
+          }
+        }
+
+        function startObserver() {
+          var getPopups = function () {
+            var list = [];
+            var kids = document.body ? document.body.children : [];
+            for (var i = 0; i < kids.length; i++) {
+              if (looksLikeMonetagPopup(kids[i])) list.push(kids[i]);
+            }
+            return list;
+          };
+
+          var enforce = function () {
+            var popups = getPopups();
+            if (popups.length === 0) return;
+            if (isAdminRoute() || Date.now() < getNum(CLOSED_UNTIL_KEY)) {
+              hideAllAds(popups);
+              return;
+            }
+            var first = popups[0];
+            positionAndBind(first, getPopups);
+            setNum(LAST_SHOWN_KEY, Date.now());
+            // Keep ONLY 1 ad visible; hide any stacked duplicates
+            for (var k = 1; k < popups.length; k++) {
+              try { popups[k].style.setProperty('display', 'none', 'important'); } catch (e) {}
+            }
+          };
+
+          try {
+            var obs = new MutationObserver(enforce);
+            obs.observe(document.body, { childList: true, subtree: false });
+          } catch (e) {}
+          var ticks = 0;
+          var timer = setInterval(function () {
+            enforce();
+            ticks++;
+            if (ticks > 40) clearInterval(timer);
+          }, 500);
+        }
+
+        if (isAdminRoute() || window.__monetagLoaded12496863 || isBlocked()) return;
+
         window.addEventListener('load', function () {
           setTimeout(function () {
-            if (isAdminRoute() || window.__monetagLoaded12496863) return;
+            if (isAdminRoute() || window.__monetagLoaded12496863 || isBlocked()) return;
             window.__monetagLoaded12496863 = true;
+            startObserver();
             (function (s) {
               s.async = true;
               s.defer = true;
-              s.dataset.zone = '12496863';
+              s.dataset.zone = ZONE;
               s.src = 'https://nap5k.com/tag.min.js';
             })([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')));
-          }, 5000);
+          }, DELAY_MS);
         }, { once: true });
       })();
     </script>
