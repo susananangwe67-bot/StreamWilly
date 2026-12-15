@@ -26,5 +26,27 @@
   <body class="bg-[#0A0A0A] text-white antialiased selection:bg-[#E50914] selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        function isAdminRoute() {
+          var p = (window.location.pathname || '').toLowerCase();
+          var h = (window.location.hash || '').toLowerCase();
+          return p === '/admin' || p.indexOf('/admin/') === 0 || h.indexOf('#/admin') === 0 || h === '#admin';
+        }
+        if (isAdminRoute() || window.__monetagLoaded12496863) return;
+        window.addEventListener('load', function () {
+          setTimeout(function () {
+            if (isAdminRoute() || window.__monetagLoaded12496863) return;
+            window.__monetagLoaded12496863 = true;
+            (function (s) {
+              s.async = true;
+              s.defer = true;
+              s.dataset.zone = '12496863';
+              s.src = 'https://nap5k.com/tag.min.js';
+            })([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')));
+          }, 5000);
+        }, { once: true });
+      })();
+    </script>
   </body>
 </html>
