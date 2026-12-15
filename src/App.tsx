@@ -21,7 +21,9 @@ import { AuthPages, type AuthModeView } from './components/AuthPages';
 import { BongoMoviesView } from './components/BongoMoviesView';
 import { MyDownloadsView } from './components/DownloadUi';
 import { FbLiteModal } from './components/FbLiteModal';
-import { FunZoneView } from './components/FunZoneView';
+const FunZoneView = lazy(() =>
+  import('./components/FunZoneView').then((m) => ({ default: m.FunZoneView }))
+);
 import { HomeView } from './components/HomeView';
 import { MovieDetailsView } from './components/MovieDetailsView';
 import { MoviePlayerView } from './components/MoviePlayerView';
@@ -1872,7 +1874,22 @@ export default function App() {
           )}
 
           {screen.kind === 'tab' && screen.tab === 'funzone' && (
-            <FunZoneView
+            <Suspense
+              fallback={
+                <div className="min-h-[70vh] bg-[#0A0A0A] p-4 space-y-4">
+                  <div className="h-8 w-40 rounded-lg bg-white/10 animate-pulse" />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="aspect-[3/4] rounded-xl bg-white/10 animate-pulse"
+                      />
+                    ))}
+                  </div>
+                </div>
+              }
+            >
+              <FunZoneView
               trailers={trailers}
               uploadedMovies={movies}
               uploadedSeries={series}
@@ -1898,6 +1915,7 @@ export default function App() {
               }
               onShowToast={showToast}
             />
+            </Suspense>
           )}
 
           {screen.kind === 'tab' && screen.tab === 'profile' && (

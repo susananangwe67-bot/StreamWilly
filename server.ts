@@ -3050,6 +3050,9 @@ async function startServer() {
       if (typeof req.body?.status === 'string') {
         movie.status = req.body.status.trim();
       }
+      if (typeof req.body?.views === 'number' && Number.isFinite(req.body.views) && req.body.views >= 0) {
+        movie.views = Math.floor(req.body.views);
+      }
       saveStore(store);
       res.json({
         movie,
@@ -3074,6 +3077,26 @@ async function startServer() {
       frontPageOverrides: store.frontPageOverrides || {},
       stats: computeAdminStats(store),
     });
+  });
+
+  // Public: Increment real view count after >30s playback
+  app.post('/api/movies/:id/view', (req, res) => {
+    const movieId = String(req.params.id || '').trim();
+    const movie = store.movies.find((m) => m.id === movieId);
+    if (movie) {
+      movie.views = Math.max(0, Number(movie.views) || 0) + 1;
+      saveStore(store);
+      res.json({ ok: true, id: movieId, views: movie.views });
+      return;
+    }
+    const series = store.series.find((s) => s.id === movieId);
+    if (series) {
+      series.views = Math.max(0, Number(series.views) || 0) + 1;
+      saveStore(store);
+      res.json({ ok: true, id: movieId, views: series.views });
+      return;
+    }
+    res.status(404).json({ ok: false, error: 'Title not found' });
   });
 
   app.put('/api/admin/front-page', requireAdminAuth, (req, res) => {

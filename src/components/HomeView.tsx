@@ -25,6 +25,7 @@ import {
   type WatchProgressItem,
 } from '../types/streamwilly';
 import { FeedAdCard } from './FeedAdCard';
+import { getLocalViews } from '../utils/localEngagement';
 import {
   fetchLiveTmdbEnrichment,
   getCachedTmdbEnrichment,
@@ -343,24 +344,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
       .slice(0, 12);
   }, [recommendationTarget, mergedWithTmdbMovies, effectiveSeries]);
 
-  const trendingMovies = filteredMovies.filter(
-    (m) => m.trending || m.isTmdbTrending
-  );
+  const getRealViews = (m: MovieItem) => Math.max(m.views || 0, getLocalViews(m.id));
+  const trendingNowSorted = [...filteredMovies]
+    .sort((a, b) => {
+      const vDiff = getRealViews(b) - getRealViews(a);
+      if (vDiff !== 0) return vDiff;
+      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return bTime - aTime;
+    })
+    .slice(0, 12);
+  const trendingMovies = trendingNowSorted;
   const top10Movies = [...filteredMovies]
-    .sort((a, b) => b.views - a.views)
+    .sort((a, b) => {
+      const aScore = getRealViews(a) + (a.year >= new Date().getFullYear() - 1 ? 5 : 0);
+      const bScore = getRealViews(b) + (b.year >= new Date().getFullYear() - 1 ? 5 : 0);
+      if (bScore !== aScore) return bScore - aScore;
+      return (b.popularity || 0) - (a.popularity || 0);
+    })
     .slice(0, 10);
   const popularMovies = [...filteredMovies]
     .sort(
       (a, b) =>
-        (b.voteCount || 0) +
-        (b.popularity || 0) * 10 +
-        (b.views || 0) -
-        ((a.voteCount || 0) + (a.popularity || 0) * 10 + (a.views || 0))
+        (b.voteCount || 0) + (b.popularity || 0) * 10 -
+        ((a.voteCount || 0) + (a.popularity || 0) * 10)
     )
-    .slice(0, 12);
-  const trendingNowSorted = [...filteredMovies]
-    .sort((a, b) => (b.views || 0) - (a.views || 0))
-    .slice(0, 12);
+    .slice(0, 20);
 
   const hollywoodMovies = mergedWithTmdbMovies.filter(
     (m) => m.category === 'Hollywood Action'
@@ -470,6 +479,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   : movie.durationLabel
               }
               rating={movie.rating}
+              views={getRealViews(movie)}
               isSeries={movie.type === 'series'}
               genre={movie.genres[0] || movie.category}
               onClick={() => onSelectMovieDetails(movie)}

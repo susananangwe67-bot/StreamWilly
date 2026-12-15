@@ -1,10 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Film, Star } from 'lucide-react';
+import { Clock, Eye, Film, Star } from 'lucide-react';
 import { optimizeCloudinaryImageUrl } from '../utils/cloudinary';
 import {
   getFallbackPosterForCategory,
   resolvePosterUrl,
 } from '../utils/posterFallback';
+
+function optimizeCardPosterUrl(rawUrl: string): string {
+  const optimized = optimizeCloudinaryImageUrl(rawUrl, 342);
+  return optimized.replace(/\/t\/p\/(w500|w780|original)\//i, '/t/p/w342/');
+}
+
+function formatTinyViews(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, '')}m`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(Math.floor(count));
+}
 
 interface PosterCardProps {
   title: string;
@@ -13,6 +24,7 @@ interface PosterCardProps {
   durationOrSeasons: string;
   rating?: number;
   genre?: string;
+  views?: number;
   isSeries?: boolean;
   onClick: () => void;
   className?: string;
@@ -25,6 +37,7 @@ export const PosterCard: React.FC<PosterCardProps> = ({
   durationOrSeasons,
   rating,
   genre,
+  views,
   isSeries = false,
   onClick,
   className = '',
@@ -36,17 +49,12 @@ export const PosterCard: React.FC<PosterCardProps> = ({
       : '';
   const hasRating = typeof rating === 'number' && rating > 0;
   const fallbackPoster = getFallbackPosterForCategory(genre);
-  const initialSrc = optimizeCloudinaryImageUrl(
-    resolvePosterUrl(posterUrl, genre),
-    500
-  );
+  const initialSrc = optimizeCardPosterUrl(resolvePosterUrl(posterUrl, genre));
   const [currentSrc, setCurrentSrc] = useState(initialSrc);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
-    setCurrentSrc(
-      optimizeCloudinaryImageUrl(resolvePosterUrl(posterUrl, genre), 500)
-    );
+    setCurrentSrc(optimizeCardPosterUrl(resolvePosterUrl(posterUrl, genre)));
     setImgFailed(false);
   }, [posterUrl, genre]);
 
@@ -64,7 +72,10 @@ export const PosterCard: React.FC<PosterCardProps> = ({
           <img
             src={currentSrc}
             alt={title}
+            width={342}
+            height={456}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => {
               if (currentSrc !== fallbackPoster) {
@@ -90,6 +101,13 @@ export const PosterCard: React.FC<PosterCardProps> = ({
             className="absolute top-2 right-2 rounded-md bg-[#E50914] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow"
           >
             SERIES
+          </span>
+        )}
+
+        {typeof views === 'number' && views > 0 && (
+          <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-100 tabular-nums">
+            <Eye className="w-2.5 h-2.5 text-neutral-300" />
+            <span>{formatTinyViews(views)}</span>
           </span>
         )}
       </div>

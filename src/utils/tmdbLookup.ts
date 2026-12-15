@@ -408,7 +408,7 @@ export async function fetchTmdbDirectById(
           runtimeMinutes,
           posterUrl: raw.poster_path ? buildTmdbPosterUrl(raw.poster_path, 'w500') : null,
           backdropUrl: raw.backdrop_path
-            ? buildTmdbPosterUrl(raw.backdrop_path, 'original')
+            ? buildTmdbPosterUrl(raw.backdrop_path, 'w780')
             : null,
           genres,
           originCountries,
@@ -689,6 +689,55 @@ export async function testTmdbDirectConnection(rawKey: string): Promise<{
       networkOrCorsError: true,
       message: `Testing ${redacted}... Result: ${isCors ? 'CORS Blocked' : 'Network Error'} (Key length: ${keyLen})`,
     };
+  }
+}
+
+export interface TmdbSeasonEpisodeItem {
+  episodeNumber: number;
+  name: string;
+  overview: string;
+  runtime: number | null;
+  stillUrl: string | null;
+}
+
+export async function fetchTmdbSeasonEpisodes(
+  tvId: number,
+  seasonNumber: number,
+  rawKey: string
+): Promise<TmdbSeasonEpisodeItem[]> {
+  const cleanKey = String(rawKey || '').trim();
+  if (!cleanKey || !Number.isFinite(tvId) || tvId <= 0) return [];
+  const req = buildDirectTmdbRequest(
+    `/tv/${Math.round(tvId)}/season/${Math.max(1, Math.round(seasonNumber))}`,
+    {},
+    cleanKey
+  );
+  try {
+    const resp = await fetch(req.url, {
+      method: 'GET',
+      mode: 'cors',
+      headers: req.headers,
+    });
+    if (!resp.ok) return [];
+    const json = (await resp.json()) as {
+      episodes?: Array<{
+        episode_number?: number;
+        name?: string;
+        overview?: string;
+        runtime?: number | null;
+        still_path?: string | null;
+      }>;
+    };
+    if (!Array.isArray(json.episodes)) return [];
+    return json.episodes.map((ep, idx) => ({
+      episodeNumber: Math.round(ep.episode_number || idx + 1),
+      name: String(ep.name || `Episode ${idx + 1}`).trim(),
+      overview: String(ep.overview || '').trim(),
+      runtime: typeof ep.runtime === 'number' && ep.runtime > 0 ? Math.round(ep.runtime) : null,
+      stillUrl: ep.still_path ? buildTmdbPosterUrl(ep.still_path, 'w500') : null,
+    }));
+  } catch {
+    return [];
   }
 }
 

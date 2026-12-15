@@ -194,6 +194,11 @@ export function getLocalViews(movieId: string, storage?: StorageLike): number {
   return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
 }
 
+export function getDailyViewKey(movieId: string, nowMs = Date.now()): string {
+  const dateStr = new Date(nowMs).toISOString().slice(0, 10);
+  return `viewed_${movieId}_${dateStr}`;
+}
+
 export function recordMovieViewIfEligible(
   movieId: string,
   watchedSeconds: number,
@@ -202,7 +207,12 @@ export function recordMovieViewIfEligible(
 ): { counted: boolean; views: number } {
   const store = getStorage(storage);
   const current = getLocalViews(movieId, store ?? undefined);
-  if (!movieId || watchedSeconds <= 10 || !store) {
+  if (!movieId || watchedSeconds <= 30 || !store) {
+    return { counted: false, views: current };
+  }
+
+  const dailyKey = getDailyViewKey(movieId, nowMs);
+  if (store.getItem(dailyKey)) {
     return { counted: false, views: current };
   }
 
@@ -214,6 +224,7 @@ export function recordMovieViewIfEligible(
   const next = current + 1;
   store.setItem(`streamwilly_views_${movieId}`, String(next));
   store.setItem(`streamwilly_viewed_${movieId}`, String(nowMs));
+  store.setItem(dailyKey, '1');
   return { counted: true, views: next };
 }
 

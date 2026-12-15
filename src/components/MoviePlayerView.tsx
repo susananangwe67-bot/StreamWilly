@@ -308,7 +308,7 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
         }}
         onProgress={(cur, dur) => {
           if (isTrailerMode) return;
-          if (cur > 10) {
+          if (cur > 30) {
             const viewRes = recordMovieViewIfEligible(movie.id, cur);
             if (viewRes.counted && typeof window !== 'undefined') {
               window.dispatchEvent(
@@ -316,6 +316,9 @@ export const MoviePlayerView: React.FC<MoviePlayerViewProps> = ({
                   detail: { movieId: movie.id, views: viewRes.views },
                 })
               );
+              fetch(`/api/movies/${encodeURIComponent(movie.id)}/view`, {
+                method: 'POST',
+              }).catch(() => undefined);
             }
           }
           if (!onSaveProgress || cur < 5) return;

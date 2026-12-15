@@ -89,6 +89,7 @@ import {
   TMDB_NOT_FOUND_404_MESSAGE,
   extractTmdbIdClient,
   fetchTmdbDirectById,
+  fetchTmdbSeasonEpisodes,
   formatRuntimeMinutesLabel,
   formatTmdbDiagnosticError,
   mapTmdbGenresToCategory,
@@ -1091,7 +1092,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleMovieToggle = async (
     movie: MovieItem,
-    patch: Partial<Pick<MovieItem, 'approved' | 'frontPage'>>
+    patch: Partial<Pick<MovieItem, 'approved' | 'frontPage' | 'views'>>
   ) => {
     const resp = await fetch(`/api/admin/movies/${encodeURIComponent(movie.id)}`, {
       method: 'PATCH',
@@ -1728,11 +1729,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
               ]);
             }
             if (data.stats) setStats(data.stats);
+            const wasSeries = movieContentType === 'series';
             resetMovieFormFields();
             flashSuccess(
-              data.createdTrailer
-                ? `Uploaded "${data.movie.title}" & auto-created FunZone trailer.`
-                : `Uploaded "${data.movie.title}" to Cloudinary.`
+              wasSeries
+                ? 'Series Added Successfully'
+                : data.createdTrailer
+                  ? `Uploaded "${data.movie.title}" & auto-created FunZone trailer.`
+                  : `Uploaded "${data.movie.title}" to Cloudinary.`
             );
             onCatalogMutated();
             return;
@@ -1857,11 +1861,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
             ]);
           }
           if (data.stats) setStats(data.stats);
+          const wasSeries = movieContentType === 'series';
           resetMovieFormFields();
           flashSuccess(
-            data.createdTrailer
-              ? `Published "${data.movie.title}" & created FunZone trailer!`
-              : `Published "${data.movie.title}"!`
+            wasSeries
+              ? 'Series Added Successfully'
+              : data.createdTrailer
+                ? `Published "${data.movie.title}" & created FunZone trailer!`
+                : `Published "${data.movie.title}"!`
           );
           onCatalogMutated();
           return;
@@ -3899,16 +3906,50 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 // Fetch full details directly first (runtime, trailer YouTube key, backdrop)
                                 const vaultKey = resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key;
                                 if (vaultKey) {
-                                  const directDetail = await fetchTmdbDirectById(item.tmdbId, vaultKey, item.kind);
-                                if (directDetail.ok && directDetail.data) {
+                                  const [directDetail, season1Episodes] = await Promise.all([
+                                    fetchTmdbDirectById(item.tmdbId, vaultKey, item.kind),
+                                    item.kind === 'tv'
+                                      ? fetchTmdbSeasonEpisodes(item.tmdbId, 1, vaultKey)
+                                      : Promise.resolve([]),
+                                  ]);
+                                  if (directDetail.ok && directDetail.data) {
                                     const d = directDetail.data;
+                                    if (typeof d.rating === 'number' && d.rating > 0) {
+                                      setMovieTmdbRating(Number(d.rating.toFixed(1)));
+                                    }
                                     if (item.kind === 'tv' || d.kind === 'tv') {
                                       setMovieContentType('series');
                                       if (d.numberOfSeasons) setSeriesMetaSeasons(d.numberOfSeasons);
                                       if (d.numberOfEpisodes) setSeriesMetaEpisodes(d.numberOfEpisodes);
                                       if (d.status) setSeriesMetaStatus(d.status);
+                                      const mappedSeason1Episodes = season1Episodes.map((ep) => ({
+                                        id: `tmdb-${item.tmdbId}-s1e${ep.episodeNumber}`,
+                                        episodeNumber: ep.episodeNumber,
+                                        title: ep.name || `Episode ${ep.episodeNumber}`,
+                                        videoUrl: '',
+                                        durationLabel: ep.runtime
+                                          ? formatRuntimeMinutesLabel(ep.runtime)
+                                          : undefined,
+                                      }));
                                       if (Array.isArray(d.seasons) && d.seasons.length > 0) {
-                                        setSeriesMetaSeasonsList(d.seasons.map((s) => ({ ...s, episodes: [] })));
+                                        setSeriesMetaSeasonsList(
+                                          d.seasons.map((s) => ({
+                                            ...s,
+                                            episodes:
+                                              s.seasonNumber === 1 && mappedSeason1Episodes.length > 0
+                                                ? mappedSeason1Episodes
+                                                : [],
+                                          }))
+                                        );
+                                      } else if (mappedSeason1Episodes.length > 0) {
+                                        setSeriesMetaSeasonsList([
+                                          {
+                                            seasonNumber: 1,
+                                            name: 'Season 1',
+                                            episodeCount: mappedSeason1Episodes.length,
+                                            episodes: mappedSeason1Episodes,
+                                          },
+                                        ]);
                                       }
                                     }
                                     if (typeof d.voteCount === 'number' && d.voteCount >= 0) {
@@ -4558,6 +4599,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleMovieToggle(movie, { views: realViews + 10 })
+                      }
+                      title="Add 10 views for testing Trending Now"
+                      className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-neutral-200 text-xs font-semibold tabular-nums"
+                    >
+                      +10 Views
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMovieToggle(movie, { views: 0 })}
+                      title="Reset view count to 0"
+                      className="min-h-[34px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-semibold"
+                    >
+                      Reset Views
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
