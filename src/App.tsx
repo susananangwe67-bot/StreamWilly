@@ -25,6 +25,8 @@ const FunZoneView = lazy(() =>
   import('./components/FunZoneView').then((m) => ({ default: m.FunZoneView }))
 );
 import { HomeView } from './components/HomeView';
+import { KidsView } from './components/KidsView';
+import { isKidsMovie, isNonKidsMovie } from './utils/kidsFilter';
 import { MovieDetailsView } from './components/MovieDetailsView';
 import { MoviePlayerView } from './components/MoviePlayerView';
 import { MoviesHubView } from './components/MoviesHubView';
@@ -108,6 +110,7 @@ type PrimaryTab = 'home' | 'movies' | 'series' | 'funzone' | 'profile';
 type ScreenMode =
   | { kind: 'tab'; tab: PrimaryTab }
   | { kind: 'bongoMovies' }
+  | { kind: 'kids' }
   | { kind: 'movieDetails'; movieId: string }
   | {
       kind: 'movie';
@@ -180,6 +183,7 @@ function parseUrlToScreen(pathname: string): ScreenMode {
   }
   if (clean === '/admin-secret-2026') return { kind: 'admin' };
   if (clean === '/bongo-movies') return { kind: 'bongoMovies' };
+  if (clean === '/kids') return { kind: 'kids' };
   if (clean === '/my-downloads') return { kind: 'myDownloads' };
   if (clean === '/downloads-history') return { kind: 'downloadHistory' };
   if (clean === '/my-list') return { kind: 'myList' };
@@ -206,6 +210,8 @@ function screenToUrl(next: ScreenMode): string {
       return '/admin-secret-2026';
     case 'bongoMovies':
       return '/bongo-movies';
+    case 'kids':
+      return '/kids';
     case 'myDownloads':
       return '/my-downloads';
     case 'downloadHistory':
@@ -446,6 +452,9 @@ export default function App() {
     }
     return combined;
   }, [movies, tmdbTrendingMovies]);
+
+  const kidsMovies = useMemo(() => movies.filter(isKidsMovie), [movies]);
+  const mainCatalogMovies = useMemo(() => movies.filter(isNonKidsMovie), [movies]);
 
   const allSeries = useMemo(() => {
     const seen = new Set<string>();
@@ -971,6 +980,8 @@ export default function App() {
       page = tabNames[screen.tab] || 'Home';
     } else if (screen.kind === 'bongoMovies') {
       page = 'Bongo Movies';
+    } else if (screen.kind === 'kids') {
+      page = 'Kids';
     } else if (screen.kind === 'movieDetails') {
       const m = allMovies.find((item) => item.id === screen.movieId);
       page = m ? `Details` : 'Movie Details';
@@ -1451,7 +1462,7 @@ export default function App() {
 
   const handleSelectFilterChip = (nextFilter: HomeFilterKey) => {
     setSelectedFilter(nextFilter);
-    if (screen.kind === 'bongoMovies') {
+    if (screen.kind === 'bongoMovies' || screen.kind === 'kids') {
       navigateTo({ kind: 'tab', tab: 'home' });
     }
   };
@@ -1745,7 +1756,7 @@ export default function App() {
 
           {screen.kind === 'tab' && screen.tab === 'home' && (
             <HomeView
-              movies={movies}
+              movies={mainCatalogMovies}
               series={series}
               tmdbTrendingMovies={tmdbTrendingMovies}
               tmdbTrendingSeries={tmdbTrendingSeries}
@@ -1779,6 +1790,7 @@ export default function App() {
               onSelectFilter={handleSelectFilterChip}
               onOpenSearch={() => navigateTo({ kind: 'search' })}
               onOpenBongoMovies={() => navigateTo({ kind: 'bongoMovies' })}
+              onOpenKids={() => navigateTo({ kind: 'kids' })}
               onOpenSoon={() => navigateTo({ kind: 'soon' })}
               onOpenMyList={() => navigateTo({ kind: 'myList' })}
               onOpenProfile={() => navigateTo({ kind: 'tab', tab: 'profile' })}
@@ -1822,9 +1834,18 @@ export default function App() {
             />
           )}
 
+          {screen.kind === 'kids' && (
+            <KidsView
+              movies={kidsMovies}
+              onBackHome={() => navigateTo({ kind: 'tab', tab: 'home' })}
+              onSelectMovieDetails={(m) => openMovieDetails(m)}
+              onPlayMovie={(m) => openMovieWithAdGate(m, true, 0)}
+            />
+          )}
+
           {screen.kind === 'tab' && screen.tab === 'movies' && (
             <MoviesHubView
-              movies={movies}
+              movies={mainCatalogMovies}
               tmdbTrendingMovies={tmdbTrendingMovies}
               heroBanner={heroBanner}
               localAds={localAds}

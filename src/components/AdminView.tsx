@@ -4189,10 +4189,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     >
                       {AGE_RATINGS.map((rating) => (
                         <option key={rating} value={rating}>
-                          {rating}
+                          {rating === 'All Ages' ? 'G / All Ages' : rating}
                         </option>
                       ))}
                     </select>
+                    {movieGenres.includes('Kids') && movieAgeRating === 'All Ages' && (
+                      <p className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
+                        🌈 This cartoon will go directly and ONLY to the Kids page (hidden from Home &amp; Movies).
+                      </p>
+                    )}
                   </div>
                 </div>
 

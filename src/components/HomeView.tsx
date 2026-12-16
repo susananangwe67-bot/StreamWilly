@@ -74,6 +74,7 @@ interface HomeViewProps {
   onSelectFilter: (filter: HomeFilterKey) => void;
   onOpenSearch: () => void;
   onOpenBongoMovies: () => void;
+  onOpenKids: () => void;
   onOpenSoon: () => void;
   onOpenMyList: () => void;
   onOpenProfile: () => void;
@@ -163,6 +164,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSelectFilter,
   onOpenSearch,
   onOpenBongoMovies,
+  onOpenKids,
   onOpenSoon,
   onOpenMyList,
   onOpenProfile,
@@ -710,6 +712,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           <Clapperboard className="w-4 h-4 text-[#E50914]" />
           <span>Bongo Movies</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenKids}
+          data-testid="special-collection-kids-btn"
+          className="min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#FF3B30] via-[#FF9500] via-[#34C759] via-[#007AFF] to-[#AF52DE] hover:brightness-110 text-white text-[15px] font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-2 border border-white/25 shadow-md shadow-purple-500/20 transition-all active:scale-95"
+        >
+          <span aria-hidden="true" className="text-base leading-none">
+            🌈
+          </span>
+          <span className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]">Kids</span>
         </button>
       </nav>
 

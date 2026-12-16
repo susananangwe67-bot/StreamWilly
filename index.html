@@ -35,9 +35,11 @@
         var vignetteScriptEl = null;
         var activeOverlaySeen = false;
 
-        function isAdminRoute() {
+        function isBlockedRoute() {
+          if (window.__streamwillyKidsActive) return true;
           var p = (window.location.pathname || '').toLowerCase();
           var h = (window.location.hash || '').toLowerCase();
+          if (p === '/kids' || p.indexOf('/kids/') === 0 || h.indexOf('#/kids') === 0 || h === '#kids') return true;
           return p === '/admin' || p.indexOf('/admin/') === 0 || h.indexOf('#/admin') === 0 || h === '#admin';
         }
 
@@ -109,7 +111,7 @@
               if (looksLikeVignetteOverlay(kids[i])) found.push(kids[i]);
             }
 
-            if (isAdminRoute() || getSessionFlag(CLOSED_KEY)) {
+            if (isBlockedRoute() || getSessionFlag(CLOSED_KEY)) {
               for (var j = 0; j < found.length; j++) suppressOverlay(found[j]);
               return;
             }
@@ -130,9 +132,16 @@
           } catch (e) {}
         }
 
+        window.__hideMonetagAdsNow = function () {
+          var kids = document.body ? document.body.children : [];
+          for (var i = kids.length - 1; i >= 0; i--) {
+            if (looksLikeVignetteOverlay(kids[i])) suppressOverlay(kids[i]);
+          }
+        };
+
         function loadOnceAfterDelay() {
           setTimeout(function () {
-            if (isAdminRoute() || getSessionFlag(SHOWN_KEY) || getSessionFlag(CLOSED_KEY) || window.__monetagVignetteLoaded12505071) return;
+            if (isBlockedRoute() || getSessionFlag(SHOWN_KEY) || getSessionFlag(CLOSED_KEY) || window.__monetagVignetteLoaded12505071) return;
             window.__monetagVignetteLoaded12505071 = true;
             setSessionFlag(SHOWN_KEY);
             watchVignetteLifecycle();
@@ -141,7 +150,7 @@
           }, DELAY_MS);
         }
 
-        if (isAdminRoute() || getSessionFlag(SHOWN_KEY) || getSessionFlag(CLOSED_KEY) || window.__monetagVignetteLoaded12505071) return;
+        if (isBlockedRoute() || getSessionFlag(SHOWN_KEY) || getSessionFlag(CLOSED_KEY) || window.__monetagVignetteLoaded12505071) return;
 
         if (document.readyState === 'complete') {
           loadOnceAfterDelay();
