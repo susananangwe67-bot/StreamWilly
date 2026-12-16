@@ -28,7 +28,12 @@
     <script type="module" src="/src/main.tsx"></script>
     <script>
       (function () {
-        var SESSION_KEY = 'monetag_vignette_shown_12505071';
+        var ZONE = '12505071';
+        var SHOWN_KEY = 'monetag_vignette_shown_' + ZONE;
+        var CLOSED_KEY = 'monetag_vignette_closed_' + ZONE;
+        var DELAY_MS = 3000;
+        var vignetteScriptEl = null;
+        var activeOverlaySeen = false;
 
         function isAdminRoute() {
           var p = (window.location.pathname || '').toLowerCase();
@@ -36,30 +41,113 @@
           return p === '/admin' || p.indexOf('/admin/') === 0 || h.indexOf('#/admin') === 0 || h === '#admin';
         }
 
-        function hasShownInSession() {
+        function getSessionFlag(key) {
           try {
-            return sessionStorage.getItem(SESSION_KEY) === '1';
+            return sessionStorage.getItem(key) === '1';
           } catch (e) {
             return false;
           }
         }
 
-        function markShownInSession() {
+        function setSessionFlag(key) {
           try {
-            sessionStorage.setItem(SESSION_KEY, '1');
+            sessionStorage.setItem(key, '1');
           } catch (e) {}
         }
 
-        if (isAdminRoute() || hasShownInSession() || window.__monetagVignetteLoaded12505071) return;
+        function looksLikeVignetteOverlay(el) {
+          if (!el || el.nodeType !== 1) return false;
+          if (el.id === 'root') return false;
+          var tag = el.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'NOSCRIPT') return false;
+          if (el.getAttribute('data-streamwilly-ui') === 'true') return false;
+          if (el.getAttribute('data-monetag-vignette') === '1') return true;
+          var cs;
+          try { cs = window.getComputedStyle(el); } catch (e) { return false; }
+          if (!cs || cs.position !== 'fixed') return false;
+          var z = parseInt(cs.zIndex, 10);
+          if (isNaN(z) || z < 1000) return false;
+          return true;
+        }
 
-        window.addEventListener('load', function () {
+        function suppressOverlay(el) {
+          try {
+            el.style.setProperty('display', 'none', 'important');
+            el.style.setProperty('pointer-events', 'none', 'important');
+            if (el.parentNode) el.parentNode.removeChild(el);
+          } catch (e) {}
+        }
+
+        function markClosedAndStop() {
+          setSessionFlag(CLOSED_KEY);
+          if (vignetteScriptEl && vignetteScriptEl.parentNode) {
+            try { vignetteScriptEl.parentNode.removeChild(vignetteScriptEl); } catch (e) {}
+          }
+          var kids = document.body ? document.body.children : [];
+          for (var i = kids.length - 1; i >= 0; i--) {
+            if (looksLikeVignetteOverlay(kids[i])) suppressOverlay(kids[i]);
+          }
+        }
+
+        function bindCloseHandlers(el) {
+          if (el.getAttribute('data-monetag-vignette') === '1') return;
+          el.setAttribute('data-monetag-vignette', '1');
+          var controls = el.querySelectorAll('button, [role="button"], [class*="close" i], [id*="close" i], [aria-label*="close" i], svg');
+          for (var i = 0; i < controls.length; i++) {
+            controls[i].addEventListener('click', function () {
+              setTimeout(markClosedAndStop, 50);
+            }, true);
+          }
+        }
+
+        function watchVignetteLifecycle() {
+          var check = function () {
+            if (!document.body) return;
+            var kids = document.body.children;
+            var found = [];
+            for (var i = 0; i < kids.length; i++) {
+              if (looksLikeVignetteOverlay(kids[i])) found.push(kids[i]);
+            }
+
+            if (isAdminRoute() || getSessionFlag(CLOSED_KEY)) {
+              for (var j = 0; j < found.length; j++) suppressOverlay(found[j]);
+              return;
+            }
+
+            if (found.length > 0) {
+              activeOverlaySeen = true;
+              bindCloseHandlers(found[0]);
+              for (var k = 1; k < found.length; k++) suppressOverlay(found[k]);
+            } else if (activeOverlaySeen) {
+              // The vignette was shown and then removed/closed by the user
+              markClosedAndStop();
+            }
+          };
+
+          try {
+            var obs = new MutationObserver(check);
+            obs.observe(document.body, { childList: true, subtree: false });
+          } catch (e) {}
+        }
+
+        function loadOnceAfterDelay() {
           setTimeout(function () {
-            if (isAdminRoute() || hasShownInSession() || window.__monetagVignetteLoaded12505071) return;
+            if (isAdminRoute() || getSessionFlag(SHOWN_KEY) || getSessionFlag(CLOSED_KEY) || window.__monetagVignetteLoaded12505071) return;
             window.__monetagVignetteLoaded12505071 = true;
-            markShownInSession();
-            (function(s){s.dataset.zone='12505071',s.src='https://n6wxm.com/vignette.min.js'})([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')));
-          }, 3000);
-        }, { once: true });
+            setSessionFlag(SHOWN_KEY);
+            watchVignetteLifecycle();
+            vignetteScriptEl = document.createElement('script');
+            (function(s){s.dataset.zone='12505071',s.src='https://n6wxm.com/vignette.min.js'})([document.documentElement, document.body].filter(Boolean).pop().appendChild(vignetteScriptEl));
+          }, DELAY_MS);
+        }
+
+        if (isAdminRoute() || getSessionFlag(SHOWN_KEY) || getSessionFlag(CLOSED_KEY) || window.__monetagVignetteLoaded12505071) return;
+
+        if (document.readyState === 'complete') {
+          loadOnceAfterDelay();
+        } else {
+          window.addEventListener('load', loadOnceAfterDelay, { once: true });
+        }
       })();
     </script>
   </body>
