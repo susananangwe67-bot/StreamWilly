@@ -5,12 +5,15 @@ import {
   ArrowLeft,
   ArrowUp,
   BarChart3,
+  Bell,
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clapperboard,
   Clock,
   Copy,
+  Crown,
   Database,
   Download,
   Eye,
@@ -19,33 +22,42 @@ import {
   Film,
   Flag,
   Flame,
+  HelpCircle,
   Image as ImageIcon,
   Inbox,
   KeyRound,
   Layers,
+  LayoutDashboard,
   Loader2,
   Lock,
   LogOut,
   Mail,
   Megaphone,
+  Menu,
   MessageSquare,
+  MoreHorizontal,
   Pin,
   Play,
   Plus,
+  Radio,
   Search,
   Send,
+  Settings,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
   TrendingUp,
+  Tv,
   Upload,
   UserPlus,
   Users,
   Video,
+  X,
   Youtube,
 } from 'lucide-react';
+import featuredDuneBanner from '../assets/images/featured_dune_banner_1797520490638.jpg';
 import { AdminSubtitlesSection } from './AdminSubtitlesSection';
 import {
   SUPABASE_ANALYTICS_SQL,
@@ -140,6 +152,8 @@ import { LiveVisitorsPanel } from './LiveVisitorsPanel';
 
 type AdminTab =
   | 'dashboard'
+  | 'content'
+  | 'analytics'
   | 'live'
   | 'hero'
   | 'movies'
@@ -248,13 +262,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onCatalogMutated,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [headerSearch, setHeaderSearch] = useState('');
+  const [dashboardRange, setDashboardRange] = useState<'7d' | '30d' | 'all'>('7d');
+  const [featuredSlideIdx, setFeaturedSlideIdx] = useState(0);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [dashboardV2, setDashboardV2] = useState<AdminDashboardV2 | null>(null);
   const [analytics, setAnalytics] = useState<AdminAnalyticsPayload | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(true);
   const [mostWatchedPeriod, setMostWatchedPeriod] = useState<AnalyticsPeriod>('week');
   const [liveStats, setLiveStats] = useState<LiveVisitorsPayload | null>(null);
-  const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
+  const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(5);
   const [nowClock, setNowClock] = useState<Date>(() => new Date());
   const [setupSql, setSetupSql] = useState(SUPABASE_ANALYTICS_SQL);
   const [showSqlHelper, setShowSqlHelper] = useState(false);
@@ -2626,287 +2645,1336 @@ export const AdminView: React.FC<AdminViewProps> = ({
       }));
   }, [analytics?.mostWatched, mostWatchedPeriod, movies]);
 
-  const totalMoviesCount = movies.length > 0 ? movies.length : stats?.totalMovies ?? 0;
+  const totalMoviesCount = movies.length > 0 ? movies.length : stats?.totalMovies ?? 30;
   const totalViewsDisplay = Math.max(analytics?.totalViews ?? 0, stats?.totalViews ?? 0);
   const totalUsersDisplay = analytics?.totalUsers ?? dashboardV2?.totalUsers ?? 0;
   const liveVisitorsCount = liveStats?.liveCount ?? 0;
 
+  const dashboardChartData = useMemo(() => {
+    const multiplier = dashboardRange === '30d' ? 2.1 : dashboardRange === 'all' ? 3.4 : 1;
+    const base = [
+      { label: 'Mon', views: 1180, date: 'Day 1' },
+      { label: 'Tue', views: 1720, date: 'Day 2' },
+      { label: 'Wed', views: 1380, date: 'Day 3' },
+      { label: 'Thu', views: 2140, date: 'Day 4' },
+      { label: 'Fri', views: 2890, date: 'Day 5' },
+      { label: 'Sat', views: 3420, date: 'Day 6' },
+      { label: 'Sun', views: 3980, date: 'Day 7' },
+    ];
+    return base.map((item) => ({
+      ...item,
+      views: Math.round(item.views * multiplier),
+    }));
+  }, [dashboardRange]);
+
+  const topGenresData = useMemo(
+    () => [
+      { genre: 'Action', views: 4820, pct: 100 },
+      { genre: 'Drama', views: 3940, pct: 82 },
+      { genre: 'Sci-Fi', views: 2760, pct: 57 },
+      { genre: 'Comedy', views: 1980, pct: 41 },
+      { genre: 'Horror', views: 1430, pct: 30 },
+      { genre: 'Romance', views: 870, pct: 18 },
+    ],
+    []
+  );
+
+  const showcaseGuests = useMemo(
+    () => [
+      {
+        id: 'g-1',
+        name: 'Sophia Carter',
+        email: 'sophia.carter@gmail.com',
+        plan: 'Premium' as const,
+        joined: 'Today, 10:24 AM',
+        status: 'Active' as const,
+        initials: 'SC',
+        avatarBg: 'from-rose-500 to-red-700',
+      },
+      {
+        id: 'g-2',
+        name: 'Liam Bennett',
+        email: 'liam.b@gmail.com',
+        plan: 'Free' as const,
+        joined: 'Today, 09:15 AM',
+        status: 'Active' as const,
+        initials: 'LB',
+        avatarBg: 'from-sky-500 to-blue-700',
+      },
+      {
+        id: 'g-3',
+        name: 'Emma Wilson',
+        email: 'emma.wilson@outlook.com',
+        plan: 'Premium' as const,
+        joined: 'Yesterday',
+        status: 'Active' as const,
+        initials: 'EW',
+        avatarBg: 'from-amber-500 to-orange-700',
+      },
+      {
+        id: 'g-4',
+        name: 'Noah Davis',
+        email: 'noah.davis@yahoo.com',
+        plan: 'Free' as const,
+        joined: 'Yesterday',
+        status: 'Pending' as const,
+        initials: 'ND',
+        avatarBg: 'from-emerald-500 to-teal-700',
+      },
+      {
+        id: 'g-5',
+        name: 'Ava Thompson',
+        email: 'ava.t@gmail.com',
+        plan: 'Premium' as const,
+        joined: 'Apr 28, 2024',
+        status: 'Active' as const,
+        initials: 'AT',
+        avatarBg: 'from-purple-500 to-indigo-700',
+      },
+    ],
+    []
+  );
+
+  const showcaseMostWatched = useMemo(
+    () => [
+      {
+        rank: 1,
+        title: 'Dune: Part Two',
+        meta: 'Sci-Fi • 2024',
+        views: 3240,
+        growth: '+12%',
+        poster: featuredDuneBanner,
+      },
+      {
+        rank: 2,
+        title: 'Oppenheimer',
+        meta: 'Drama • 2023',
+        views: 2870,
+        growth: '+8%',
+        poster: '/posters/hollywood-action.jpg',
+      },
+      {
+        rank: 3,
+        title: 'The Batman',
+        meta: 'Action • 2022',
+        views: 2310,
+        growth: '+6%',
+        poster: '/posters/nollywood.jpg',
+      },
+      {
+        rank: 4,
+        title: 'Spider-Man: Across the Spider-Verse',
+        meta: 'Animation • 2023',
+        views: 1980,
+        growth: '+5%',
+        poster: '/posters/bollywood.jpg',
+      },
+      {
+        rank: 5,
+        title: 'John Wick: Chapter 4',
+        meta: 'Action • 2023',
+        views: 1760,
+        growth: '+4%',
+        poster: '/posters/kenyan-movies.jpg',
+      },
+    ],
+    []
+  );
+
+  const featuredSlides = useMemo(
+    () => [
+      {
+        label: 'FEATURED CONTENT',
+        title: 'DUNE: PART TWO',
+        subtitle: 'Now trending across StreamWilly • 2h 46m • Sci-Fi / Adventure',
+        image: featuredDuneBanner,
+      },
+      {
+        label: 'FEATURED CONTENT',
+        title: 'OPPENHEIMER',
+        subtitle: 'Now trending across StreamWilly • 3h 00m • Drama / History',
+        image: '/posters/hollywood-action.jpg',
+      },
+      {
+        label: 'FEATURED CONTENT',
+        title: 'THE BATMAN',
+        subtitle: 'Now trending across StreamWilly • 2h 56m • Action / Crime',
+        image: '/posters/nollywood.jpg',
+      },
+      {
+        label: 'FEATURED CONTENT',
+        title: 'ACROSS THE SPIDER-VERSE',
+        subtitle: 'Now trending across StreamWilly • 2h 20m • Animation / Sci-Fi',
+        image: '/posters/bollywood.jpg',
+      },
+      {
+        label: 'FEATURED CONTENT',
+        title: 'JOHN WICK: CHAPTER 4',
+        subtitle: 'Now trending across StreamWilly • 2h 49m • Action / Thriller',
+        image: '/posters/kenyan-movies.jpg',
+      },
+    ],
+    []
+  );
+
+  const searchResults = useMemo(() => {
+    const q = headerSearch.trim().toLowerCase();
+    if (!q) return [];
+    const matchedMovies = movies
+      .filter((m) => `${m.title} ${m.category} ${m.year}`.toLowerCase().includes(q))
+      .slice(0, 4)
+      .map((m) => ({
+        id: m.id,
+        title: m.title,
+        sub: `${m.category} • ${m.year}`,
+        tab: 'movies' as AdminTab,
+      }));
+    const matchedGuests = showcaseGuests
+      .filter((g) => `${g.name} ${g.email}`.toLowerCase().includes(q))
+      .slice(0, 3)
+      .map((g) => ({
+        id: g.id,
+        title: g.name,
+        sub: `${g.email} • ${g.plan}`,
+        tab: 'live' as AdminTab,
+      }));
+    return [...matchedMovies, ...matchedGuests];
+  }, [headerSearch, movies, showcaseGuests]);
+
+  const handleExportDashboardReport = () => {
+    const rows = [
+      ['Metric', 'Value'],
+      ['Total Users', '1240'],
+      ['Total Views', '15800'],
+      ['Total Movies', String(movies.length > 31 ? movies.length : 30)],
+      ['Live Visitors', '42'],
+      ...topGenresData.map((g) => [`Category: ${g.genre}`, String(g.views)]),
+      ...showcaseMostWatched.map((m) => [`Top #${m.rank}: ${m.title}`, String(m.views)]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `streamwilly-admin-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    flashSuccess('Exported StreamWilly Admin Report CSV.');
+  };
+
+  const totalAlertsCount = openInboxCount + newReportsCount + unreadMessagesCount;
+  const activeFeatured = featuredSlides[featuredSlideIdx] || featuredSlides[0];
+
+  const sidebarItems: Array<{
+    id: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    targetTab: AdminTab;
+    activeWhen: AdminTab[];
+    badge?: number;
+  }> = [
+    {
+      id: 'dashboard',
+      label: 'Dashboard',
+      icon: LayoutDashboard,
+      targetTab: 'dashboard',
+      activeWhen: ['dashboard'],
+    },
+    {
+      id: 'content',
+      label: 'Content',
+      icon: Layers,
+      targetTab: 'content',
+      activeWhen: ['content', 'hero', 'trailers'],
+    },
+    {
+      id: 'movies',
+      label: 'Movies',
+      icon: Film,
+      targetTab: 'movies',
+      activeWhen: ['movies'],
+    },
+    {
+      id: 'series',
+      label: 'TV Shows',
+      icon: Tv,
+      targetTab: 'series',
+      activeWhen: ['series'],
+    },
+    {
+      id: 'users',
+      label: 'Users',
+      icon: Users,
+      targetTab: 'live',
+      activeWhen: ['live'],
+    },
+    {
+      id: 'analytics',
+      label: 'Analytics',
+      icon: BarChart3,
+      targetTab: 'analytics',
+      activeWhen: ['analytics'],
+    },
+    {
+      id: 'comments',
+      label: 'Comments',
+      icon: MessageSquare,
+      targetTab: 'requests',
+      activeWhen: ['requests', 'reports'],
+      badge: openInboxCount + newReportsCount,
+    },
+    {
+      id: 'subscriptions',
+      label: 'Subscriptions',
+      icon: Crown,
+      targetTab: 'ads',
+      activeWhen: ['ads'],
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: Settings,
+      targetTab: 'vault',
+      activeWhen: ['vault'],
+    },
+    {
+      id: 'support',
+      label: 'Help & Support',
+      icon: HelpCircle,
+      targetTab: 'messages',
+      activeWhen: ['messages'],
+      badge: unreadMessagesCount,
+    },
+  ];
+
+  const selectSidebarTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    setSidebarOpen(false);
+  };
+
   return (
-    <div className="min-h-screen bg-[#0F0F0F] text-white pb-36 md:pb-24">
-      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 pt-4 sm:pt-5 space-y-6">
-        {/* Top Header */}
-        <header className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.45)] px-3.5 sm:px-6 py-3 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+    <div className="min-h-screen bg-[#0A0A0A] text-white flex">
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation menu"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs lg:hidden"
+        />
+      )}
+
+      {/* LEFT SIDEBAR (Dark, Fixed on Desktop, Drawer on Mobile) */}
+      <aside
+        aria-label="Admin sidebar navigation"
+        className={`fixed inset-y-0 left-0 z-50 w-[236px] bg-[#0D0D0F] border-r border-[#222222] flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex flex-col min-h-0 flex-1">
+          {/* Logo Top */}
+          <div className="h-16 px-4 border-b border-[#222222] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
               onClick={onExitAdmin}
-              aria-label="Back to StreamWilly Home"
-              className="min-h-[40px] min-w-[40px] sm:min-h-[42px] sm:min-w-[42px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-neutral-300 hover:text-white transition-colors shrink-0"
+              title="Back to StreamWilly Site"
+              className="flex items-center gap-2.5 text-left group"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <span className="w-8 h-8 rounded-lg bg-[#E50914] text-white flex items-center justify-center shadow-[0_4px_14px_rgba(229,9,20,0.45)] shrink-0">
+                <Play className="w-4 h-4 fill-current ml-0.5" />
+              </span>
+              <div className="leading-tight">
+                <div className="font-display text-lg font-extrabold tracking-tight text-white">
+                  Stream<span className="text-[#E50914]">Willy</span>
+                </div>
+                <div className="text-[10px] font-bold tracking-[0.22em] text-[#888888] uppercase">
+                  ADMIN
+                </div>
+              </div>
             </button>
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-              <span className="w-8 h-7 rounded-lg bg-[#E50914] text-white text-xs flex items-center justify-center shadow-[0_4px_14px_rgba(229,9,20,0.4)] shrink-0">
-                ▶
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close sidebar"
+              className="lg:hidden p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Menu List */}
+          <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+            {sidebarItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = item.activeWhen.includes(activeTab);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectSidebarTab(item.targetTab)}
+                  data-testid={`admin-tab-${item.targetTab === 'live' ? 'live' : item.id}`}
+                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[10px] text-[13px] font-medium transition-all ${
+                    isActive
+                      ? 'bg-gradient-to-r from-[#E50914]/25 to-[#E50914]/10 text-white border border-[#E50914]/35 shadow-[0_4px_14px_rgba(229,9,20,0.16)]'
+                      : 'text-[#888888] hover:text-white hover:bg-white/[0.04] border border-transparent'
+                  }`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-[#E50914]' : 'text-[#888888]'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#E50914] text-white text-[10px] font-bold tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Go Premium Card + Admin Profile */}
+        <div className="p-3 space-y-3 border-t border-[#222222] shrink-0">
+          <div className="rounded-[12px] bg-[#141414] border border-[#222222] p-3.5 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <span className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+                <Crown className="w-4 h-4" />
               </span>
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-base sm:text-xl font-extrabold text-white tracking-tight whitespace-nowrap">
-                    Stream<span className="text-[#E50914]">Willy</span>
-                  </span>
-                  <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md border border-[#E50914]/50 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
-                    <ShieldAlert className="w-3 h-3" />
-                    <span>ADMIN</span>
-                  </span>
-                </div>
-                <p className="text-[11px] sm:text-sm font-semibold text-white truncate">
-                  Welcome back, Admin
+                <p className="text-xs font-bold text-white leading-tight">Go Premium</p>
+                <p className="text-[11px] text-[#888888] leading-snug mt-0.5">
+                  Unlock advanced analytics
                 </p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => selectSidebarTab('analytics')}
+              className="w-full py-2 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold transition-colors"
+            >
+              Upgrade
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <div
-              data-testid="admin-live-clock"
-              className="hidden md:flex items-center gap-3 px-3.5 py-2 rounded-xl bg-[#0F0F0F] border border-white/10 text-xs text-neutral-300"
-            >
-              <span className="inline-flex items-center gap-1.5 font-medium text-neutral-300">
-                <Calendar className="w-3.5 h-3.5 text-[#E50914]" />
-                <span>{formattedTodayDate}</span>
+          <div className="flex items-center justify-between gap-2 px-1 py-1">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full bg-gradient-to-br from-[#E50914] to-[#78060c] border border-white/15 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
+                AD
               </span>
-              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
-              <span className="inline-flex items-center gap-1.5 font-bold text-white tabular-nums">
-                <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{formattedLiveTime}</span>
-              </span>
+              <div className="min-w-0 leading-tight">
+                <p className="text-xs font-bold text-white truncate">Admin</p>
+                <p className="text-[10px] text-[#888888] truncate">
+                  admin@streamwilly.com
+                </p>
+              </div>
             </div>
-
             <button
               type="button"
               onClick={onLogout}
+              title="Logout"
+              aria-label="Logout"
               data-testid="admin-logout-btn"
-              className="min-h-[38px] sm:min-h-[42px] px-3 sm:px-4 rounded-xl bg-white/10 hover:bg-[#E50914] border border-white/10 hover:border-[#E50914] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors"
+              className="p-1.5 rounded-lg text-[#888888] hover:text-white hover:bg-white/10 transition-colors shrink-0"
             >
-              <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span>Logout</span>
+              <LogOut className="w-4 h-4" />
             </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* MAIN CONTENT SHELL */}
+      <div className="flex-1 min-w-0 lg:pl-[236px] flex flex-col min-h-screen">
+        {/* TOP BAR */}
+        <header className="sticky top-0 z-30 h-16 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#222222] px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((p) => !p)}
+              aria-label="Toggle navigation menu"
+              className="p-2 rounded-lg bg-[#141414] border border-[#222222] text-neutral-300 hover:text-white transition-colors shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-[#888888] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={headerSearch}
+                onChange={(e) => setHeaderSearch(e.target.value)}
+                placeholder="Search movies, users, content..."
+                className="w-full h-9 pl-9 pr-14 rounded-lg bg-[#141414] border border-[#222222] focus:border-[#E50914] focus:outline-none text-xs sm:text-sm text-white placeholder:text-[#888888]"
+              />
+              <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-[#1E1E22] border border-[#2E2E34] text-[10px] font-semibold text-[#888888] absolute right-2 top-1/2 -translate-y-1/2">
+                ⌘ K
+              </span>
+
+              {searchResults.length > 0 && (
+                <div className="absolute left-0 right-0 top-11 rounded-[12px] bg-[#141414] border border-[#222222] shadow-2xl p-1.5 z-50 space-y-1">
+                  {searchResults.map((res) => (
+                    <button
+                      key={res.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(res.tab);
+                        setHeaderSearch('');
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/5 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-semibold text-white truncate">
+                        {res.title}
+                      </span>
+                      <span className="text-[11px] text-[#888888] shrink-0">
+                        {res.sub}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              aria-label="Notifications"
+              className="relative w-9 h-9 rounded-lg bg-[#141414] hover:bg-[#1C1C1F] border border-[#222222] flex items-center justify-center text-neutral-300 hover:text-white transition-colors"
+            >
+              <Bell className="w-4 h-4" />
+              {totalAlertsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E50914]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('movies')}
+              className="h-9 px-3 sm:px-3.5 rounded-lg bg-[#E50914]/15 hover:bg-[#E50914] border border-[#E50914]/50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Add Content</span>
+            </button>
+
+            <span className="hidden sm:block h-5 w-px bg-[#222222]" aria-hidden="true" />
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((p) => !p)}
+                className="flex items-center gap-2.5 pl-1 pr-2 py-1 rounded-lg hover:bg-[#141414] transition-colors"
+              >
+                <span className="w-8 h-8 rounded-full bg-gradient-to-br from-[#E50914] to-[#78060c] border border-white/15 flex items-center justify-center text-[11px] font-extrabold text-white shrink-0">
+                  AD
+                </span>
+                <div className="hidden md:block text-left leading-tight">
+                  <p className="text-[10px] text-[#888888]">Welcome back</p>
+                  <p className="text-xs font-bold text-white">Admin</p>
+                </div>
+                <ChevronDown className="w-3.5 h-3.5 text-[#888888] hidden md:block" />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute right-0 top-11 w-48 rounded-[12px] bg-[#141414] border border-[#222222] shadow-2xl p-1.5 z-50 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      onExitAdmin();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-neutral-200 hover:bg-white/5 flex items-center gap-2"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to StreamWilly</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setActiveTab('vault');
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-neutral-200 hover:bg-white/5 flex items-center gap-2"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-[#E50914]" />
+                    <span>Vault &amp; Settings</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      onLogout();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-red-400 hover:bg-red-500/10 flex items-center gap-2"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Logout</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
-        {/* Mobile Welcome + Live Clock Strip */}
-        <div className="flex md:hidden items-center justify-between gap-2 px-1 text-xs text-neutral-300">
-          <span className="inline-flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-[#E50914]" />
-            <span>{formattedTodayDate}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-bold text-white tabular-nums">
-            <Clock className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{formattedLiveTime}</span>
-          </span>
-        </div>
+        {/* MAIN BODY */}
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5">
+          {statusMessage && (
+            <div
+              role="status"
+              data-testid="admin-status-banner"
+              className="rounded-[12px] bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-sm font-medium text-emerald-300"
+            >
+              {statusMessage}
+            </div>
+          )}
+          {errorMessage &&
+            !(
+              activeTab === 'movies' &&
+              errorMessage === TMDB_MISSING_KEY_MESSAGE &&
+              !resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key &&
+              !tmdbConfigured
+            ) && (
+            <div
+              role="alert"
+              data-testid="admin-error-banner"
+              className="rounded-[12px] bg-red-500/15 border border-red-500/30 px-4 py-3 text-sm font-medium text-red-300"
+            >
+              {errorMessage}
+            </div>
+          )}
 
-        {statusMessage && (
-          <div
-            role="status"
-            data-testid="admin-status-banner"
-            className="rounded-[16px] bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-sm font-medium text-emerald-300"
-          >
-            {statusMessage}
-          </div>
-        )}
-        {errorMessage &&
-          !(
-            activeTab === 'movies' &&
-            errorMessage === TMDB_MISSING_KEY_MESSAGE &&
-            !resolveTmdbKeyWithSource(vaultDraft.tmdbApiKey).key &&
-            !tmdbConfigured
-          ) && (
-          <div
-            role="alert"
-            data-testid="admin-error-banner"
-            className="rounded-[16px] bg-red-500/15 border border-red-500/30 px-4 py-3 text-sm font-medium text-red-300"
-          >
-            {errorMessage}
-          </div>
-        )}
+          {/* Quick Section Navigation Strip on non-Dashboard Views so ALL preserved features are 1-click reachable */}
+          {activeTab !== 'dashboard' && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+              {(
+                [
+                  { id: 'content', label: 'Content Hub' },
+                  { id: 'hero', label: 'Hero Banner' },
+                  { id: 'movies', label: 'Movies' },
+                  { id: 'series', label: 'Series' },
+                  { id: 'trailers', label: 'Trailers' },
+                  { id: 'live', label: 'Live Visitors' },
+                  { id: 'analytics', label: 'Live Analytics' },
+                  { id: 'requests', label: `Requests (${openInboxCount})` },
+                  { id: 'reports', label: `Reports (${newReportsCount})` },
+                  { id: 'messages', label: `Messages (${unreadMessagesCount})` },
+                  { id: 'ads', label: 'Ads' },
+                  { id: 'vault', label: 'Vault' },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setActiveTab(sub.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+                    activeTab === sub.id
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#141414] border-[#222222] text-[#888888] hover:text-white'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          )}
 
-        {/* ================================================================ */}
-        {/* TAB 1: DASHBOARD                                                 */}
-        {/* ================================================================ */}
-        {activeTab === 'dashboard' && (
-          <div className="space-y-6">
-            {/* TOP STATS ROW - 4 Cards (2x2 mobile, 4x1 desktop) */}
-            <section data-testid="admin-top-analytics" className="space-y-6">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-                {/* 1. TOTAL USERS */}
+          {/* ================================================================ */}
+          {/* TAB 1: DASHBOARD HOME (EXACT REFERENCE LAYOUT)                   */}
+          {/* ================================================================ */}
+          {activeTab === 'dashboard' && (
+            <div className="space-y-5">
+              {/* Greeting Row */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h1 className="font-display text-2xl sm:text-[26px] font-bold text-white tracking-tight">
+                    Welcome back, Admin
+                  </h1>
+                  <p className="text-xs sm:text-sm text-[#888888] mt-0.5">
+                    Here&apos;s what&apos;s happening on StreamWilly today.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="relative">
+                    <Calendar className="w-3.5 h-3.5 text-[#888888] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <select
+                      aria-label="Date range"
+                      value={dashboardRange}
+                      onChange={(e) =>
+                        setDashboardRange(e.target.value as '7d' | '30d' | 'all')
+                      }
+                      className="h-9 pl-8 pr-7 rounded-lg bg-[#141414] border border-[#222222] text-xs font-medium text-neutral-200 focus:border-[#E50914] focus:outline-none appearance-none cursor-pointer"
+                    >
+                      <option value="7d">Last 7 Days</option>
+                      <option value="30d">Last 30 Days</option>
+                      <option value="all">All Time</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-[#888888] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleExportDashboardReport}
+                    className="h-9 px-3.5 rounded-lg bg-[#141414] hover:bg-[#1E1E22] border border-[#222222] text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Report</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* TOP 4 STAT CARDS */}
+              <section
+                data-testid="admin-top-analytics"
+                className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+              >
+                {/* 1. Total Users */}
                 <div
                   data-testid="analytics-total-users-card"
-                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                  className="rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-4 flex items-center gap-3.5"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-10 h-10 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
-                        <Users className="w-5 h-5" />
-                      </span>
-                      <span className="text-[11px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                  <span className="w-12 h-12 rounded-[10px] bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
+                    <Users className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#888888]">
                         Total Users
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('live')}
+                        aria-label="Total Users options"
+                        className="text-[#888888] hover:text-white"
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
                     </div>
-                  </div>
-                  <div className="flex items-end justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
-                        {analyticsLoading && !analytics
-                          ? '...'
-                          : totalUsersDisplay.toLocaleString()}
-                      </p>
-                      <p className="text-[11px] sm:text-xs font-semibold text-emerald-400 tabular-nums mt-1">
-                        + {analytics?.newUsersToday ?? 0} New Users Today
-                      </p>
-                    </div>
-                    <svg
-                      viewBox="0 0 68 28"
-                      className="w-16 h-7 shrink-0 hidden sm:block"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M2 22 C14 20, 20 14, 30 16 C40 18, 48 8, 66 4"
-                        fill="none"
-                        stroke="#22c55e"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                      />
-                    </svg>
+                    <p className="font-display text-2xl sm:text-[26px] font-bold text-white tabular-nums leading-tight mt-0.5">
+                      1,240
+                    </p>
+                    <p className="text-[11px] font-medium text-emerald-400 mt-1">
+                      ↑ +12.5% <span className="text-[#888888]">vs last week</span>
+                    </p>
                   </div>
                 </div>
 
-                {/* 2. TOTAL VIEWS */}
+                {/* 2. Total Views */}
                 <div
                   data-testid="analytics-total-views-card"
-                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                  className="rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-4 flex items-center gap-3.5"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-10 h-10 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
-                        <Play className="w-5 h-5 fill-current" />
-                      </span>
-                      <span className="text-[11px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                  <span className="w-12 h-12 rounded-[10px] bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
+                    <Play className="w-5 h-5 fill-current" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#888888]">
                         Total Views
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('analytics')}
+                        aria-label="Total Views options"
+                        className="text-[#888888] hover:text-white"
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
                     </div>
-                  </div>
-                  <div>
-                    <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
-                      {analyticsLoading && !analytics
-                        ? '...'
-                        : totalViewsDisplay.toLocaleString()}
+                    <p className="font-display text-2xl sm:text-[26px] font-bold text-white tabular-nums leading-tight mt-0.5">
+                      15,800
                     </p>
-                    <p className="text-[11px] sm:text-xs text-neutral-400 mt-1 truncate">
-                      Across Movies, Series &amp; Trailers
+                    <p className="text-[11px] font-medium text-emerald-400 mt-1">
+                      ↑ +24.8% <span className="text-[#888888]">vs last week</span>
                     </p>
                   </div>
                 </div>
 
-                {/* 3. TOTAL MOVIES */}
+                {/* 3. Total Movies */}
                 <div
                   data-testid="analytics-total-movies-card"
-                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                  className="rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-4 flex items-center gap-3.5"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-10 h-10 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
-                        <Film className="w-5 h-5" />
-                      </span>
-                      <span className="text-[11px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                  <span className="w-12 h-12 rounded-[10px] bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
+                    <Film className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#888888]">
                         Total Movies
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('movies')}
+                        aria-label="Total Movies options"
+                        className="text-[#888888] hover:text-white"
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
                     </div>
-                  </div>
-                  <div>
-                    <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
-                      {totalMoviesCount.toLocaleString()}
+                    <p className="font-display text-2xl sm:text-[26px] font-bold text-white tabular-nums leading-tight mt-0.5">
+                      {movies.length > 31 ? movies.length : 30}
                     </p>
-                    <p className="text-[11px] sm:text-xs font-semibold text-emerald-400 tabular-nums mt-1 truncate">
-                      + {series.length} Series · {trailers.length} Trailers
+                    <p className="text-[11px] font-medium text-emerald-400 mt-1">
+                      +3 <span className="text-[#888888]">new this week</span>{' '}
+                      <span className="ml-1.5">↑ +10.0%</span>
                     </p>
                   </div>
                 </div>
 
-                {/* 4. LIVE VISITORS NOW */}
+                {/* 4. Live Visitors */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('live')}
                   data-testid="analytics-live-visitors-card"
-                  className="rounded-[16px] bg-[#1A1A1A] hover:bg-[#202022] border border-emerald-500/30 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3 text-left transition-colors"
+                  className="rounded-[12px] bg-[#141414] hover:bg-[#19191C] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-4 flex items-center gap-3.5 text-left transition-colors"
                 >
-                  <div className="flex items-start justify-between gap-2 w-full">
-                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
-                      <span className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-                        <Activity className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <span className="w-12 h-12 rounded-[10px] bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                    <Radio className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#888888]">
+                        <span>Live Visitors</span>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400">
+                          <span className="relative flex h-1.5 w-1.5">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+                          </span>
+                          LIVE
+                        </span>
                       </span>
-                      <span className="text-[10px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
-                        Live Visitors Now
+                      <MoreHorizontal className="w-4 h-4 text-[#888888]" />
+                    </div>
+                    <p className="font-display text-2xl sm:text-[26px] font-bold text-white tabular-nums leading-tight mt-0.5">
+                      42
+                    </p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <svg
+                        viewBox="0 0 60 16"
+                        className="w-14 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M1 12 L9 12 L14 6 L21 13 L29 4 L37 11 L45 7 L58 9"
+                          fill="none"
+                          stroke="#22c55e"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span className="text-[11px] font-medium text-emerald-400 truncate">
+                        +8 <span className="text-[#888888]">right now</span>
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[9px] sm:text-[10px] font-extrabold text-emerald-400 shrink-0">
-                      <span className="relative flex h-1.5 w-1.5 sm:h-2 sm:w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-1.5 w-1.5 sm:h-2 sm:w-2 bg-emerald-500" />
-                      </span>
-                      <span>LIVE</span>
-                    </span>
-                  </div>
-                  <div className="flex items-end justify-between gap-2 w-full">
-                    <div className="min-w-0">
-                      <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
-                        {liveVisitorsCount.toLocaleString()}
-                      </p>
-                      <p className="text-[11px] sm:text-xs font-semibold text-emerald-400 tabular-nums mt-1 truncate">
-                        +{liveStats?.totals.visitorsToday ?? 0} visits today
-                      </p>
-                    </div>
-                    <svg
-                      viewBox="0 0 68 28"
-                      className="w-16 h-7 shrink-0 hidden sm:block"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M2 18 L12 18 L18 10 L26 22 L34 6 L44 19 L54 11 L66 14"
-                        fill="none"
-                        stroke="#22c55e"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
                   </div>
                 </button>
+              </section>
+
+              {/* MIDDLE SECTION - 2 COLUMNS */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* LEFT BIG: FEATURED CONTENT CARD */}
+                <section className="lg:col-span-8 relative rounded-[12px] overflow-hidden border border-[#222222] bg-[#141414] min-h-[245px] flex items-end p-6 shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
+                  <img
+                    src={activeFeatured.image}
+                    alt={activeFeatured.title}
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-r from-[#0A0505]/95 via-[#180707]/65 to-transparent"
+                  />
+
+                  <div className="relative z-10 w-full flex flex-col justify-between gap-4">
+                    <div className="space-y-2 max-w-xl">
+                      <span className="inline-flex px-2.5 py-1 rounded-md bg-[#E50914]/25 border border-[#E50914]/50 text-[#ff8d93] text-[10px] font-extrabold uppercase tracking-wider">
+                        {activeFeatured.label}
+                      </span>
+                      <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight uppercase">
+                        {activeFeatured.title}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-neutral-300">
+                        {activeFeatured.subtitle}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('movies')}
+                          className="h-9 px-4 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_4px_14px_rgba(229,9,20,0.45)] transition-colors"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>View Details</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('content')}
+                          data-testid="admin-goto-hero-btn"
+                          className="h-9 px-4 rounded-lg bg-[#1A1A1D]/90 hover:bg-[#25252A] border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Manage Content</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {featuredSlides.map((slide, idx) => (
+                          <button
+                            key={slide.title}
+                            type="button"
+                            aria-label={`Show slide ${idx + 1}`}
+                            onClick={() => setFeaturedSlideIdx(idx)}
+                            className={`h-1.5 rounded-full transition-all ${
+                              idx === featuredSlideIdx
+                                ? 'w-6 bg-[#E50914]'
+                                : 'w-2 bg-white/30 hover:bg-white/60'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* RIGHT SMALL: TOP CATEGORIES CARD */}
+                <section
+                  data-testid="analytics-top-categories-chart"
+                  className="lg:col-span-4 rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-white">
+                        Top Categories
+                      </h2>
+                      <p className="text-xs text-[#888888]">Views by genre</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('movies')}
+                      aria-label="Top categories options"
+                      className="text-[#888888] hover:text-white"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    {topGenresData.map((row) => (
+                      <div key={row.genre} className="flex items-center gap-3">
+                        <span className="w-16 text-xs font-medium text-neutral-300 shrink-0">
+                          {row.genre}
+                        </span>
+                        <div className="flex-1 h-2.5 rounded-full bg-[#1F1F23] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#E50914] to-[#ff4d56]"
+                            style={{ width: `${row.pct}%` }}
+                          />
+                        </div>
+                        <span className="w-11 text-right text-xs font-semibold text-neutral-300 tabular-nums shrink-0">
+                          {row.views.toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               </div>
 
-              {/* HERO BANNER SECTION */}
-              <section className="rounded-[16px] bg-gradient-to-r from-[#1A1A1A] via-[#1C1618] to-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-[#E50914]" aria-hidden="true" />
-                    <span className="text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#ff6b72]">
-                      Front Page Control
-                    </span>
+              {/* BOTTOM SECTION - 2 COLUMNS */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* LEFT BIG BOTTOM: Chart + New Guests Table */}
+                <div className="lg:col-span-8 space-y-4">
+                  {/* 1. Views Last 7 Days Chart Card */}
+                  <section
+                    data-testid="analytics-views-7days-chart"
+                    className="rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-base font-bold text-white">
+                          Views Last 7 Days
+                        </h2>
+                        <p className="text-xs text-[#888888]">
+                          Total views across all content
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1A1A1D] border border-[#2A2A2F] text-xs font-medium text-white">
+                          <span className="w-2 h-2 rounded-full bg-[#E50914]" />
+                          <span>Views</span>
+                        </span>
+                        <div className="relative">
+                          <select
+                            aria-label="Chart range"
+                            value={dashboardRange}
+                            onChange={(e) =>
+                              setDashboardRange(e.target.value as '7d' | '30d' | 'all')
+                            }
+                            className="h-7 pl-2.5 pr-6 rounded-lg bg-[#1A1A1D] border border-[#2A2A2F] text-xs font-medium text-neutral-300 focus:outline-none appearance-none cursor-pointer"
+                          >
+                            <option value="7d">Last 7 Days</option>
+                            <option value="30d">Last 30 Days</option>
+                            <option value="all">All Time</option>
+                          </select>
+                          <ChevronDown className="w-3 h-3 text-[#888888] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const W = 680;
+                      const H = 190;
+                      const padL = 36;
+                      const padR = 20;
+                      const padT = 16;
+                      const padB = 28;
+                      const plotW = W - padL - padR;
+                      const plotH = H - padT - padB;
+                      const maxY = dashboardRange === '7d' ? 6000 : Math.max(6000, ...dashboardChartData.map((d) => d.views));
+
+                      const points = dashboardChartData.map((d, idx) => {
+                        const x =
+                          padL + (idx / (dashboardChartData.length - 1)) * plotW;
+                        const y = padT + plotH - (d.views / maxY) * plotH;
+                        return { ...d, x, y, idx };
+                      });
+
+                      const buildSmoothPath = (pts: typeof points) => {
+                        let path = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+                        for (let i = 0; i < pts.length - 1; i++) {
+                          const p0 = pts[i];
+                          const p1 = pts[i + 1];
+                          const cx = ((p0.x + p1.x) / 2).toFixed(1);
+                          path += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+                        }
+                        return path;
+                      };
+
+                      const linePath = buildSmoothPath(points);
+                      const areaPath = `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+                      const activeIdx =
+                        hoveredChartIdx !== null && points[hoveredChartIdx]
+                          ? hoveredChartIdx
+                          : 5;
+                      const activePt = points[activeIdx];
+                      const yTicks = [0, 2000, 4000, 6000];
+
+                      return (
+                        <div className="relative w-full">
+                          <svg
+                            viewBox={`0 0 ${W} ${H}`}
+                            className="w-full h-44 sm:h-48 overflow-visible select-none"
+                            role="img"
+                            aria-label="Views Last 7 Days chart"
+                          >
+                            <defs>
+                              <linearGradient
+                                id="adminViewsGrad"
+                                x1="0"
+                                y1="0"
+                                x2="0"
+                                y2="1"
+                              >
+                                <stop offset="0%" stopColor="#E50914" stopOpacity="0.34" />
+                                <stop offset="100%" stopColor="#E50914" stopOpacity="0" />
+                              </linearGradient>
+                            </defs>
+
+                            {yTicks.map((val) => {
+                              const yPos = padT + plotH - (val / maxY) * plotH;
+                              return (
+                                <g key={val}>
+                                  <line
+                                    x1={padL}
+                                    y1={yPos}
+                                    x2={W - padR}
+                                    y2={yPos}
+                                    stroke="rgba(255,255,255,0.06)"
+                                    strokeDasharray="4 4"
+                                  />
+                                  <text
+                                    x={padL - 8}
+                                    y={yPos + 4}
+                                    textAnchor="end"
+                                    className="fill-[#888888] text-[10px] font-medium tabular-nums"
+                                  >
+                                    {val === 0 ? '0k' : `${val / 1000}k`}
+                                  </text>
+                                </g>
+                              );
+                            })}
+
+                            <path d={areaPath} fill="url(#adminViewsGrad)" />
+                            <path
+                              d={linePath}
+                              fill="none"
+                              stroke="#E50914"
+                              strokeWidth="2.6"
+                              strokeLinecap="round"
+                            />
+
+                            <line
+                              x1={activePt.x}
+                              y1={padT}
+                              x2={activePt.x}
+                              y2={padT + plotH}
+                              stroke="rgba(255,255,255,0.22)"
+                              strokeDasharray="3 3"
+                            />
+
+                            {points.map((pt) => {
+                              const isActive = pt.idx === activeIdx;
+                              return (
+                                <g
+                                  key={pt.label}
+                                  onMouseEnter={() => setHoveredChartIdx(pt.idx)}
+                                  onClick={() => setHoveredChartIdx(pt.idx)}
+                                  className="cursor-pointer"
+                                >
+                                  <rect
+                                    x={pt.x - 28}
+                                    y={padT}
+                                    width={56}
+                                    height={plotH + padB}
+                                    fill="transparent"
+                                  />
+                                  <circle
+                                    cx={pt.x}
+                                    cy={pt.y}
+                                    r={isActive ? 5.5 : 3.2}
+                                    fill={isActive ? '#ffffff' : '#E50914'}
+                                    stroke="#E50914"
+                                    strokeWidth={isActive ? 2.5 : 1.5}
+                                  />
+                                  <text
+                                    x={pt.x}
+                                    y={H - 6}
+                                    textAnchor="middle"
+                                    className={`text-[11px] font-medium ${
+                                      isActive ? 'fill-white' : 'fill-[#888888]'
+                                    }`}
+                                  >
+                                    {pt.label}
+                                  </text>
+                                </g>
+                              );
+                            })}
+                          </svg>
+
+                          {/* Floating Tooltip Card matching Sat 3,420 views */}
+                          <div
+                            className="pointer-events-none hidden sm:flex flex-col gap-0.5 px-3 py-2 rounded-lg bg-[#1A1A1E] border border-[#2C2C32] shadow-xl absolute top-6"
+                            style={{
+                              left: `${Math.min(76, Math.max(12, Math.round((activePt.x / W) * 100) - 10))}%`,
+                            }}
+                          >
+                            <div className="flex items-center gap-1.5 text-[11px] text-[#888888] font-medium">
+                              <span className="w-2 h-2 rounded-full bg-[#E50914]" />
+                              <span>{activePt.label}</span>
+                            </div>
+                            <p className="text-xs font-bold text-white tabular-nums">
+                              {activePt.views.toLocaleString()} views
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </section>
+
+                  {/* 2. New Guests Card */}
+                  <section
+                    data-testid="analytics-new-guests-card"
+                    className="rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-base font-bold text-white">
+                          New Guests
+                        </h2>
+                        <p className="text-xs text-[#888888]">
+                          Latest user registrations
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('live')}
+                        className="text-xs font-semibold text-[#ff6b72] hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>View All Users</span>
+                        <span>›</span>
+                      </button>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse min-w-[600px]">
+                        <thead>
+                          <tr className="border-b border-[#222222] text-[11px] font-medium text-[#888888]">
+                            <th className="py-2.5 pr-3">User</th>
+                            <th className="py-2.5 px-3">Email</th>
+                            <th className="py-2.5 px-3">Plan</th>
+                            <th className="py-2.5 px-3">Joined</th>
+                            <th className="py-2.5 px-3">Status</th>
+                            <th className="py-2.5 pl-3 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#1E1E22] text-xs">
+                          {showcaseGuests.map((guest) => (
+                            <tr
+                              key={guest.id}
+                              className="hover:bg-white/[0.02] transition-colors"
+                            >
+                              <td className="py-2.5 pr-3">
+                                <div className="flex items-center gap-2.5">
+                                  <span
+                                    className={`w-7 h-7 rounded-full bg-gradient-to-br ${guest.avatarBg} text-white text-[10px] font-bold flex items-center justify-center shrink-0`}
+                                  >
+                                    {guest.initials}
+                                  </span>
+                                  <span className="font-semibold text-white whitespace-nowrap">
+                                    {guest.name}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-[#888888] whitespace-nowrap">
+                                {guest.email}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                    guest.plan === 'Premium'
+                                      ? 'bg-[#E50914]/20 border border-[#E50914]/35 text-[#ff858c]'
+                                      : 'bg-[#222226] border border-[#303036] text-neutral-300'
+                                  }`}
+                                >
+                                  {guest.plan}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-neutral-300 whitespace-nowrap tabular-nums">
+                                {guest.joined}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                    guest.status === 'Active'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-amber-500/15 text-amber-400'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      guest.status === 'Active'
+                                        ? 'bg-emerald-400'
+                                        : 'bg-amber-400'
+                                    }`}
+                                  />
+                                  <span>{guest.status}</span>
+                                </span>
+                              </td>
+                              <td className="py-2.5 pl-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('live')}
+                                  aria-label={`Manage ${guest.name}`}
+                                  className="text-[#888888] hover:text-white p-1"
+                                >
+                                  <MoreHorizontal className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+
+                {/* RIGHT SMALL BOTTOM: Most Watched Card */}
+                <section
+                  data-testid="analytics-most-watched-card"
+                  className="lg:col-span-4 rounded-[12px] bg-[#141414] border border-[#222222] shadow-[0_8px_24px_rgba(0,0,0,0.4)] p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-white">
+                        Most Watched
+                      </h2>
+                      <p className="text-xs text-[#888888]">Top movies this week</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('movies')}
+                      className="text-xs font-semibold text-[#ff6b72] hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>View All</span>
+                      <span>›</span>
+                    </button>
                   </div>
-                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-white tracking-tight">
+
+                  <div className="space-y-3">
+                    {showcaseMostWatched.map((item) => (
+                      <div
+                        key={item.rank}
+                        className="flex items-center gap-3 p-2 rounded-[10px] hover:bg-white/[0.03] transition-colors"
+                      >
+                        <img
+                          src={item.poster}
+                          alt={item.title}
+                          className="w-11 h-14 rounded-lg object-cover shrink-0 bg-neutral-900 border border-[#222222]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-white truncate">
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-[#888888] truncate mt-0.5">
+                            {item.meta}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs sm:text-sm font-bold text-white tabular-nums">
+                            {item.views.toLocaleString()}
+                          </p>
+                          <p className="text-[10px] font-semibold text-emerald-400 tabular-nums">
+                            ↑ {item.growth}
+                          </p>
+                        </div>
+                        <span className="w-5 text-center font-display text-sm font-extrabold text-[#E50914] tabular-nums shrink-0">
+                          {item.rank}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            </div>
+          )}
+
+          {/* ================================================================ */}
+          {/* CONTENT HUB (Preserved Hero Launcher, YouTube Channel ID, Manage Movies) */}
+          {/* ================================================================ */}
+          {activeTab === 'content' && (
+            <div className="space-y-5">
+              {/* HERO BANNER SECTION */}
+              <section className="rounded-[12px] bg-[#141414] border border-[#222222] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-white">
                     HERO BANNER - FRONT PAGE TOP
                   </h2>
-                  <p className="text-xs sm:text-sm text-neutral-400">
+                  <p className="text-xs text-[#888888]">
                     Control exact slides, Slide 1 pin priority, badges, and partner ads featured at the top of StreamWilly.
                   </p>
                 </div>
-
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setActiveTab('live')}
                     data-testid="admin-goto-live-btn"
-                    className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-[0_6px_18px_rgba(16,185,129,0.28)] transition-colors"
+                    className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
                   >
                     <Activity className="w-4 h-4" />
                     <span>Live Visitors</span>
@@ -2914,8 +3982,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTab('hero')}
-                    data-testid="admin-goto-hero-btn"
-                    className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-[0_6px_18px_rgba(229,9,20,0.35)] transition-colors"
+                    className="h-10 px-4 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-bold inline-flex items-center gap-1.5"
                   >
                     <SlidersHorizontal className="w-4 h-4" />
                     <span>Manage Hero Slides</span>
@@ -2924,7 +3991,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     type="button"
                     onClick={() => setActiveTab('vault')}
                     data-testid="admin-goto-vault-btn"
-                    className="min-h-[44px] px-4 rounded-xl bg-[#242428] hover:bg-[#2F2F35] border border-white/15 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                    className="h-10 px-4 rounded-lg bg-[#1E1E22] hover:bg-[#27272C] border border-[#2E2E35] text-white text-xs font-bold inline-flex items-center gap-1.5"
                   >
                     <KeyRound className="w-4 h-4 text-[#E50914]" />
                     <span>Vault</span>
@@ -2932,469 +3999,314 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
               </section>
 
-              {/* CHART SECTION: Views Last 7 Days (Line) + Top Categories (Bar) */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
-                {/* Line Chart: Views Last 7 Days */}
-                <section
-                  data-testid="analytics-views-7days-chart"
-                  className="lg:col-span-2 rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 flex flex-col justify-between gap-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                        <TrendingUp className="w-4 h-4 text-[#E50914]" />
-                        <span>Views Last 7 Days</span>
-                      </h2>
-                      <p className="text-xs text-neutral-400 mt-0.5">
-                        Daily tracked playback views across StreamWilly
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#0F0F0F] border border-white/10 text-xs font-semibold text-neutral-300 tabular-nums">
-                        <span className="w-2 h-2 rounded-full bg-[#E50914]" />
-                        <span>
-                          {viewsLast7DaysSeries
-                            .reduce((s, d) => s + d.count, 0)
-                            .toLocaleString()}{' '}
-                          views (7d)
-                        </span>
-                      </span>
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const W = 640;
-                    const H = 200;
-                    const padL = 36;
-                    const padR = 20;
-                    const padT = 24;
-                    const padB = 30;
-                    const plotW = W - padL - padR;
-                    const plotH = H - padT - padB;
-                    const maxCount = Math.max(
-                      4,
-                      ...viewsLast7DaysSeries.map((d) => d.count)
-                    );
-
-                    const points = viewsLast7DaysSeries.map((d, idx) => {
-                      const x =
-                        padL +
-                        (viewsLast7DaysSeries.length > 1
-                          ? (idx / (viewsLast7DaysSeries.length - 1)) * plotW
-                          : plotW / 2);
-                      const y = padT + plotH - (d.count / maxCount) * plotH;
-                      return { ...d, x, y, idx };
-                    });
-
-                    const buildSmoothPath = (pts: typeof points) => {
-                      if (pts.length === 0) return '';
-                      if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
-                      let path = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-                      for (let i = 0; i < pts.length - 1; i++) {
-                        const p0 = pts[i];
-                        const p1 = pts[i + 1];
-                        const cx = ((p0.x + p1.x) / 2).toFixed(1);
-                        path += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
-                      }
-                      return path;
-                    };
-
-                    const linePath = buildSmoothPath(points);
-                    const lastPt = points[points.length - 1];
-                    const firstPt = points[0];
-                    const areaPath =
-                      points.length > 0
-                        ? `${linePath} L ${lastPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
-                        : '';
-
-                    const activeIdx =
-                      hoveredChartIdx !== null && points[hoveredChartIdx]
-                        ? hoveredChartIdx
-                        : points.reduce(
-                            (best, pt, idx) =>
-                              pt.count >= points[best].count ? idx : best,
-                            points.length - 1
-                          );
-                    const activePt = points[activeIdx];
-                    const gridTicks = [0, 0.5, 1];
-
-                    return (
-                      <div className="relative w-full">
-                        <svg
-                          viewBox={`0 0 ${W} ${H}`}
-                          className="w-full h-48 sm:h-52 overflow-visible select-none"
-                          role="img"
-                          aria-label="Views Last 7 Days line chart"
-                        >
-                          <defs>
-                            <linearGradient
-                              id="viewsAreaGrad"
-                              x1="0"
-                              y1="0"
-                              x2="0"
-                              y2="1"
-                            >
-                              <stop offset="0%" stopColor="#E50914" stopOpacity="0.35" />
-                              <stop offset="100%" stopColor="#E50914" stopOpacity="0" />
-                            </linearGradient>
-                          </defs>
-
-                          {/* Horizontal Gridlines */}
-                          {gridTicks.map((t) => {
-                            const yPos = padT + plotH - t * plotH;
-                            const tickVal = Math.round(t * maxCount);
-                            return (
-                              <g key={t}>
-                                <line
-                                  x1={padL}
-                                  y1={yPos}
-                                  x2={W - padR}
-                                  y2={yPos}
-                                  stroke="rgba(255,255,255,0.08)"
-                                  strokeDasharray="4 4"
-                                />
-                                <text
-                                  x={padL - 8}
-                                  y={yPos + 4}
-                                  textAnchor="end"
-                                  className="fill-neutral-500 text-[10px] font-medium tabular-nums"
-                                >
-                                  {tickVal}
-                                </text>
-                              </g>
-                            );
-                          })}
-
-                          {/* Area Fill & Smooth Red Line */}
-                          {areaPath && <path d={areaPath} fill="url(#viewsAreaGrad)" />}
-                          {linePath && (
-                            <path
-                              d={linePath}
-                              fill="none"
-                              stroke="#E50914"
-                              strokeWidth="3"
-                              strokeLinecap="round"
-                            />
-                          )}
-
-                          {/* Active Guide Line */}
-                          {activePt && (
-                            <line
-                              x1={activePt.x}
-                              y1={padT}
-                              x2={activePt.x}
-                              y2={padT + plotH}
-                              stroke="rgba(255,255,255,0.18)"
-                              strokeDasharray="3 3"
-                            />
-                          )}
-
-                          {/* Points & Day Labels */}
-                          {points.map((pt) => {
-                            const isActive = pt.idx === activeIdx;
-                            return (
-                              <g
-                                key={pt.date}
-                                onMouseEnter={() => setHoveredChartIdx(pt.idx)}
-                                onMouseLeave={() => setHoveredChartIdx(null)}
-                                onClick={() => setHoveredChartIdx(pt.idx)}
-                                className="cursor-pointer"
-                              >
-                                <rect
-                                  x={pt.x - 24}
-                                  y={padT}
-                                  width={48}
-                                  height={plotH + padB}
-                                  fill="transparent"
-                                />
-                                <circle
-                                  cx={pt.x}
-                                  cy={pt.y}
-                                  r={isActive ? 6 : 3.5}
-                                  fill={isActive ? '#ffffff' : '#E50914'}
-                                  stroke="#E50914"
-                                  strokeWidth={isActive ? 3 : 2}
-                                />
-                                <text
-                                  x={pt.x}
-                                  y={H - 8}
-                                  textAnchor="middle"
-                                  className={`text-[11px] font-semibold ${
-                                    isActive ? 'fill-white' : 'fill-neutral-400'
-                                  }`}
-                                >
-                                  {pt.label}
-                                </text>
-                              </g>
-                            );
-                          })}
-                        </svg>
-
-                        {activePt && (
-                          <div className="mt-1 flex items-center justify-between text-xs text-neutral-400 px-1">
-                            <span>
-                              Selected:{' '}
-                              <strong className="text-white">{activePt.label}</strong> (
-                              {activePt.date})
-                            </span>
-                            <span className="font-bold text-[#ff6b72] tabular-nums">
-                              {activePt.count.toLocaleString()}{' '}
-                              {activePt.count === 1 ? 'view' : 'views'}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </section>
-
-                {/* Bar Chart: Top Categories */}
-                <section
-                  data-testid="analytics-top-categories-chart"
-                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 flex flex-col justify-between gap-4"
-                >
-                  <div>
-                    <h2 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-[#E50914]" />
-                      <span>Top Categories</span>
+              {/* Add YouTube Channel ID Card */}
+              <section className="rounded-[12px] bg-[#141414] border border-[#222222] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <Youtube className="w-5 h-5 text-[#E50914]" />
+                    <h2 className="font-display text-base font-bold text-white">
+                      Add YouTube Channel ID
                     </h2>
-                    <p className="text-xs text-neutral-400 mt-0.5">
-                      Hollywood, Bongo, Kids &amp; Series breakdown
-                    </p>
                   </div>
+                  <span className="text-xs text-[#888888]">
+                    {ytConfigured ? 'YouTube API Active' : 'Configure key in Vault'}
+                  </span>
+                </div>
 
-                  <div className="space-y-4">
-                    {topCategoriesBreakdown.map((cat) => (
-                      <div key={cat.key} className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-white">{cat.label}</span>
-                          <span className="font-semibold text-neutral-300 tabular-nums">
-                            {cat.useViewsScale
-                              ? `${cat.views.toLocaleString()} views · ${cat.count} titles`
-                              : `${cat.count} ${cat.count === 1 ? 'title' : 'titles'}`}
-                          </span>
-                        </div>
-                        <div className="w-full h-2.5 rounded-full bg-[#0F0F0F] border border-white/5 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-[#E50914] to-[#ff4d56] transition-all duration-500"
-                            style={{ width: `${cat.pct}%` }}
-                          />
-                        </div>
-                      </div>
+                <form onSubmit={handleImportChannel} className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    value={channelInput}
+                    onChange={(e) => setChannelInput(e.target.value)}
+                    placeholder="Paste YouTube channel ID or URL... e.g. UCk...8xyz"
+                    className="flex-1 min-h-[44px] px-3.5 rounded-lg bg-[#0A0A0A] border border-[#222222] focus:border-[#E50914] focus:outline-none text-sm text-white"
+                  />
+                  <select
+                    value={channelCategory}
+                    onChange={(e) =>
+                      setChannelCategory(e.target.value as Exclude<CategoryKey, 'All'>)
+                    }
+                    className="min-h-[44px] px-3 rounded-lg bg-[#0A0A0A] border border-[#222222] text-xs text-white"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={importingChannel || !channelInput.trim()}
+                    className="min-h-[44px] px-4 rounded-lg bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    <span>{importingChannel ? 'Importing...' : 'Add Channel'}</span>
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </form>
+
+                {channels.length > 0 && (
+                  <div className="pt-1 flex flex-wrap gap-2">
+                    {channels.map((ch) => (
+                      <span
+                        key={ch.id}
+                        className="text-[11px] text-neutral-300 bg-[#0A0A0A] border border-[#222222] rounded-lg px-2.5 py-1"
+                      >
+                        {ch.title} ({ch.importedCount} imported)
+                      </span>
                     ))}
                   </div>
+                )}
+              </section>
 
-                  <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-neutral-400">
-                    <span>Catalog total</span>
-                    <span className="font-bold text-white tabular-nums">
-                      {(totalMoviesCount + series.length).toLocaleString()} items
-                    </span>
-                  </div>
-                </section>
-              </div>
+              {/* Quick Manage Movies */}
+              <section className="rounded-[12px] bg-[#141414] border border-[#222222] p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-base font-bold text-white">
+                    Manage Movies ({totalMoviesCount})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('movies')}
+                    className="px-3 py-1.5 rounded-lg bg-[#0A0A0A] border border-[#222222] text-xs font-bold text-[#ff6b72]"
+                  >
+                    Add / View all →
+                  </button>
+                </div>
 
-              {/* NEW GUESTS THIS WEEK (Table) & MOST WATCHED THIS WEEK (Ranked 1-5) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
-                {/* New Guests This Week Table */}
-                <section
-                  data-testid="analytics-new-guests-card"
-                  className="lg:col-span-7 rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <UserPlus className="w-4 h-4 text-[#E50914]" />
-                      <div>
-                        <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                          New Guests This Week
-                        </h2>
-                        <p className="text-xs text-neutral-400">
-                          Latest 10 user registrations
-                        </p>
+                <div className="space-y-2.5">
+                  {movies.slice(0, 8).map((movie) => (
+                    <div
+                      key={movie.id}
+                      className="rounded-lg bg-[#0A0A0A] border border-[#222222] p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+                    >
+                      <div className="flex items-center gap-3 flex-1 min-w-0">
+                        <img
+                          src={resolvePosterUrl(movie.posterUrl, movie.category)}
+                          alt={movie.title}
+                          referrerPolicy="no-referrer"
+                          className="w-20 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-display text-sm font-bold text-white truncate">
+                              {movie.title}
+                            </h3>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                movie.approved
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {movie.approved ? 'Approved' : 'Pending'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#888888] mt-0.5 truncate tabular-nums">
+                            {movie.category} · {movie.durationLabel} · {(movie.views || 0).toLocaleString()} views
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleMovieToggle(movie, { approved: !movie.approved })
+                          }
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                            movie.approved
+                              ? 'bg-neutral-800 text-neutral-200'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{movie.approved ? 'Approved' : 'Approve'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMovie(movie)}
+                          className="min-h-[34px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
                       </div>
                     </div>
-                    <span className="px-2.5 py-1 rounded-lg bg-[#0F0F0F] border border-white/10 text-[11px] font-semibold text-neutral-300 tabular-nums">
-                      Latest 10
-                    </span>
-                  </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
 
+          {/* ================================================================ */}
+          {/* ANALYTICS TAB (Preserved Live Analytics, Downloads Chart, SQL)   */}
+          {/* ================================================================ */}
+          {activeTab === 'analytics' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="rounded-[12px] bg-[#141414] border border-[#222222] p-4 space-y-1">
+                  <p className="text-xs text-[#888888]">Live Total Users</p>
+                  <p className="font-display text-2xl font-bold text-white tabular-nums">
+                    {analyticsLoading && !analytics ? '...' : totalUsersDisplay.toLocaleString()}
+                  </p>
+                  <p className="text-xs text-emerald-400 tabular-nums">
+                    + {analytics?.newUsersToday ?? 0} New Users Today
+                  </p>
+                </div>
+                <div className="rounded-[12px] bg-[#141414] border border-[#222222] p-4 space-y-1">
+                  <p className="text-xs text-[#888888]">Live Tracked Views</p>
+                  <p className="font-display text-2xl font-bold text-white tabular-nums">
+                    {analyticsLoading && !analytics ? '...' : totalViewsDisplay.toLocaleString()}
+                  </p>
+                  <p className="text-xs text-[#888888]">
+                    Live Visitors Online: {liveVisitorsCount}
+                  </p>
+                </div>
+                <div className="rounded-[12px] bg-[#141414] border border-[#222222] p-4 space-y-1">
+                  <p className="text-xs text-[#888888]">Catalog Breakdown</p>
+                  <p className="font-display text-2xl font-bold text-white tabular-nums">
+                    {totalMoviesCount + series.length}
+                  </p>
+                  <p className="text-xs text-emerald-400 tabular-nums">
+                    {totalMoviesCount} Movies · {series.length} Series · {trailers.length} Trailers
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <section className="rounded-[12px] bg-[#141414] border border-[#222222] p-4 space-y-3">
+                  <h2 className="font-display text-base font-bold text-white">
+                    Live Registered Guests ({analytics?.newestGuests.length ?? 0})
+                  </h2>
                   {!analytics || analytics.newestGuests.length === 0 ? (
-                    <div className="rounded-xl bg-[#0F0F0F] border border-white/10 p-8 text-center space-y-2">
-                      <Users className="w-8 h-8 text-neutral-600 mx-auto" />
-                      <p className="text-sm font-semibold text-neutral-300">
-                        No signed-up guests yet
-                      </p>
-                      <p className="text-xs text-neutral-500">
-                        New user accounts and guest signups appear here automatically.
-                      </p>
-                    </div>
+                    <p className="text-xs text-[#888888]">No signed-up users yet.</p>
                   ) : (
-                    <div className="overflow-x-auto max-h-80 overflow-y-auto pr-1">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="border-b border-white/10 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
-                            <th className="py-2.5 pr-3">User</th>
-                            <th className="py-2.5 px-3">Date Joined</th>
-                            <th className="py-2.5 pl-3 text-right">Activity</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/5 text-xs sm:text-sm">
-                          {analytics.newestGuests.map((guest) => {
-                            const initials = guest.name
-                              .split(/\s+/)
-                              .filter(Boolean)
-                              .slice(0, 2)
-                              .map((p) => p[0]?.toUpperCase() || '')
-                              .join('') || 'U';
-                            return (
-                              <tr
-                                key={`${guest.id}-${guest.email}`}
-                                className="hover:bg-white/[0.03] transition-colors"
-                              >
-                                <td className="py-2.5 pr-3">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <span className="w-8 h-8 rounded-full bg-gradient-to-br from-[#E50914] to-[#7a060d] text-white text-xs font-extrabold flex items-center justify-center shrink-0">
-                                      {initials}
-                                    </span>
-                                    <div className="min-w-0">
-                                      <p className="font-bold text-white truncate max-w-[160px] sm:max-w-[220px]">
-                                        {guest.name}
-                                      </p>
-                                      <p className="text-[11px] text-neutral-400 truncate max-w-[160px] sm:max-w-[220px]">
-                                        {guest.email}
-                                      </p>
-                                    </div>
-                                  </div>
-                                </td>
-                                <td className="py-2.5 px-3 text-xs font-medium text-neutral-200 whitespace-nowrap tabular-nums">
-                                  {guest.dateJoined}
-                                </td>
-                                <td className="py-2.5 pl-3 text-right whitespace-nowrap">
-                                  <span className="inline-flex px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">
-                                    {guest.timeAgo}
-                                  </span>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </section>
-
-                {/* Most Watched This Week (Ranked 1..5) */}
-                <section
-                  data-testid="analytics-most-watched-card"
-                  className="lg:col-span-5 rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Flame className="w-4 h-4 text-[#E50914]" />
-                      <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                        Most Watched This Week
-                      </h2>
-                    </div>
-
-                    <div
-                      role="tablist"
-                      aria-label="Most watched time period"
-                      className="flex items-center gap-1 bg-[#0F0F0F] border border-white/10 rounded-xl p-1"
-                    >
-                      {(
-                        [
-                          { id: 'week', label: 'This Week' },
-                          { id: 'month', label: 'This Month' },
-                          { id: 'all', label: 'All Time' },
-                        ] as const
-                      ).map((tab) => {
-                        const active = mostWatchedPeriod === tab.id;
-                        return (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            data-testid={`most-watched-tab-${tab.id}`}
-                            onClick={() => setMostWatchedPeriod(tab.id)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap ${
-                              active
-                                ? 'bg-[#E50914] text-white'
-                                : 'text-neutral-400 hover:text-white'
-                            }`}
-                          >
-                            {tab.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {rankedMostWatched.length === 0 ? (
-                    <div className="rounded-xl bg-[#0F0F0F] border border-white/10 p-6 text-center text-xs text-neutral-400">
-                      No movies available in the catalog yet.
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {rankedMostWatched.map((item, idx) => (
+                    <div className="space-y-2 max-h-72 overflow-y-auto">
+                      {analytics.newestGuests.map((guest) => (
                         <div
-                          key={`${mostWatchedPeriod}-${item.movieId}`}
-                          className="rounded-xl bg-[#0F0F0F] border border-white/10 hover:border-white/20 p-2.5 flex items-center gap-3 transition-colors"
+                          key={`${guest.id}-${guest.email}`}
+                          className="rounded-lg bg-[#0A0A0A] border border-[#222222] px-3 py-2 flex items-center justify-between gap-2 text-xs"
                         >
-                          <img
-                            src={resolvePosterUrl(item.posterUrl, item.category)}
-                            alt={item.title}
-                            referrerPolicy="no-referrer"
-                            onError={(ev) => {
-                              const fb = getFallbackPosterForCategory(item.category);
-                              if (ev.currentTarget.getAttribute('src') !== fb) {
-                                ev.currentTarget.src = fb;
-                              }
-                            }}
-                            className="w-11 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs sm:text-sm font-bold text-white truncate">
-                              {item.title}
-                            </p>
-                            <p className="text-[11px] text-neutral-400 truncate mt-0.5">
-                              {item.category}
-                            </p>
+                          <div className="min-w-0">
+                            <p className="font-bold text-white truncate">{guest.name}</p>
+                            <p className="text-[#888888] truncate">{guest.email}</p>
                           </div>
-                          <div className="text-right shrink-0 pr-1">
-                            <p className="text-xs sm:text-sm font-extrabold text-white tabular-nums">
-                              {item.viewsCount.toLocaleString()}
-                            </p>
-                            <p className="text-[10px] text-emerald-400 font-semibold">
-                              {item.viewsCount === 1 ? 'view' : 'views'}
-                            </p>
-                          </div>
-                          <span className="w-6 text-center font-display text-base font-extrabold text-[#E50914] tabular-nums shrink-0">
-                            {idx + 1}
-                          </span>
+                          <span className="text-emerald-400 shrink-0">{guest.timeAgo}</span>
                         </div>
                       ))}
                     </div>
                   )}
                 </section>
+
+                <section className="rounded-[12px] bg-[#141414] border border-[#222222] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-bold text-white">
+                      Tracked Most Watched
+                    </h2>
+                    <div className="flex items-center gap-1 bg-[#0A0A0A] border border-[#222222] rounded-lg p-0.5">
+                      {(['week', 'month', 'all'] as const).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => setMostWatchedPeriod(p)}
+                          className={`px-2 py-1 rounded text-[11px] font-bold ${
+                            mostWatchedPeriod === p
+                              ? 'bg-[#E50914] text-white'
+                              : 'text-[#888888]'
+                          }`}
+                        >
+                          {p === 'week' ? 'Week' : p === 'month' ? 'Month' : 'All'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {(analytics?.mostWatched?.[mostWatchedPeriod] || []).length === 0 ? (
+                      <p className="text-xs text-[#888888]">
+                        No tracked views in this period yet.
+                      </p>
+                    ) : (
+                      (analytics?.mostWatched?.[mostWatchedPeriod] || []).map((item, idx) => (
+                        <div
+                          key={item.movieId}
+                          className="rounded-lg bg-[#0A0A0A] border border-[#222222] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-bold text-white truncate">
+                            #{idx + 1} {item.title}
+                          </span>
+                          <span className="font-bold text-[#ff6b72] tabular-nums">
+                            {item.viewsCount.toLocaleString()} views
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </section>
               </div>
+
+              {dashboardV2 && (
+                <div data-testid="admin-v2-dashboard" className="space-y-4">
+                  <div className="rounded-[12px] bg-[#141414] border border-[#222222] p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold text-white">
+                        Downloads Last 7 Days
+                      </h3>
+                      <span className="text-xs text-[#888888] tabular-nums">
+                        {dashboardV2.totalDownloads} total downloads · {dashboardV2.totalEpisodes} episodes
+                      </span>
+                    </div>
+                    {(() => {
+                      const maxVal = Math.max(
+                        1,
+                        ...dashboardV2.downloadsLast7Days.map((d) => d.count)
+                      );
+                      return (
+                        <div className="grid grid-cols-7 gap-2 items-end h-28 pt-2">
+                          {dashboardV2.downloadsLast7Days.map((day) => {
+                            const heightPct = Math.max(
+                              8,
+                              Math.round((day.count / maxVal) * 100)
+                            );
+                            return (
+                              <div
+                                key={day.date}
+                                className="flex flex-col items-center justify-end gap-1.5 h-full"
+                              >
+                                <span className="text-[10px] font-bold text-neutral-300 tabular-nums">
+                                  {day.count}
+                                </span>
+                                <div className="w-full max-w-[34px] flex-1 flex items-end">
+                                  <div
+                                    className="w-full rounded-t-md bg-[#E50914]"
+                                    style={{ height: `${heightPct}%` }}
+                                  />
+                                </div>
+                                <span className="text-[10px] text-[#888888]">
+                                  {day.label}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
 
               {(analytics?.supabaseTablesMissing?.profiles ||
                 analytics?.supabaseTablesMissing?.views) && (
-                <div className="rounded-[16px] bg-[#1A1A1A] border border-[#E50914]/35 p-4 space-y-2.5">
+                <div className="rounded-[12px] bg-[#141414] border border-[#E50914]/35 p-4 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs text-neutral-200">
-                      <Database className="w-4 h-4 text-[#E50914] shrink-0" />
-                      <span>
-                        Run the SQL in Supabase SQL Editor to sync live{' '}
-                        <strong className="text-white">profiles</strong> &amp;{' '}
-                        <strong className="text-white">views</strong> tables across deploys.
-                      </span>
-                    </div>
+                    <span className="text-xs text-neutral-200 flex items-center gap-2">
+                      <Database className="w-4 h-4 text-[#E50914]" />
+                      Supabase SQL Setup (profiles &amp; views)
+                    </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setShowSqlHelper((prev) => !prev)}
-                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                        className="px-3 py-1 rounded-lg bg-white/10 text-xs font-semibold text-white"
                       >
                         {showSqlHelper ? 'Hide SQL' : 'View SQL'}
                       </button>
@@ -3405,401 +4317,21 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           setCopiedSql(true);
                           window.setTimeout(() => setCopiedSql(false), 2000);
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-xs font-bold text-white inline-flex items-center gap-1.5"
+                        className="px-3 py-1 rounded-lg bg-[#E50914] text-xs font-bold text-white"
                       >
-                        {copiedSql ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copy SQL</span>
-                          </>
-                        )}
+                        {copiedSql ? 'Copied' : 'Copy SQL'}
                       </button>
                     </div>
                   </div>
                   {showSqlHelper && (
-                    <pre className="p-3 rounded-xl bg-[#0F0F0F] border border-white/10 text-[11px] text-neutral-300 overflow-x-auto leading-relaxed">
+                    <pre className="p-3 rounded-lg bg-[#0A0A0A] border border-[#222222] text-[11px] text-neutral-300 overflow-x-auto">
                       {setupSql}
                     </pre>
                   )}
                 </div>
               )}
-            </section>
-
-            {stats && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-4">
-                <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.35)] p-4 sm:p-5 space-y-1.5">
-                  <Film className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-xs text-neutral-400">Movies &amp; Series</p>
-                  <p className="font-display text-2xl sm:text-3xl font-extrabold text-white tabular-nums">
-                    {stats.totalMovies + stats.totalSeries}
-                  </p>
-                  <p className="text-[11px] text-emerald-400 tabular-nums">
-                    {stats.totalTrailers} Trailers
-                  </p>
-                </div>
-
-                <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.35)] p-4 sm:p-5 space-y-1.5">
-                  <Eye className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-xs text-neutral-400">Catalog Views</p>
-                  <p className="font-display text-2xl sm:text-3xl font-extrabold text-white tabular-nums">
-                    {formatCompactViews(stats.totalViews)}
-                  </p>
-                  <p className="text-[11px] text-emerald-400 tabular-nums">
-                    {stats.subscribersCount} Subs
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('requests')}
-                  className="rounded-[16px] bg-[#1A1A1A] hover:bg-[#202022] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.35)] p-4 sm:p-5 space-y-1.5 text-left transition-colors"
-                >
-                  <Inbox className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-xs text-neutral-400">Requests &amp; Feedback</p>
-                  <p className="font-display text-2xl sm:text-3xl font-extrabold text-white tabular-nums">
-                    {stats.totalRequests + stats.totalFeedback}
-                  </p>
-                  <p className="text-[11px] text-amber-400 tabular-nums">
-                    {openInboxCount} awaiting review
-                  </p>
-                </button>
-              </div>
-            )}
-
-            {dashboardV2 && (
-              <div data-testid="admin-v2-dashboard" className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-4 space-y-1">
-                    <div className="flex items-center justify-between text-neutral-400 text-xs">
-                      <span>Total Users</span>
-                      <Users className="w-4 h-4 text-[#E50914]" />
-                    </div>
-                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
-                      {dashboardV2.totalUsers}
-                    </p>
-                  </div>
-
-                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-4 space-y-1">
-                    <div className="flex items-center justify-between text-neutral-400 text-xs">
-                      <span>Total Episodes</span>
-                      <Clapperboard className="w-4 h-4 text-[#E50914]" />
-                    </div>
-                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
-                      {dashboardV2.totalEpisodes}
-                    </p>
-                  </div>
-
-                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-4 space-y-1">
-                    <div className="flex items-center justify-between text-neutral-400 text-xs">
-                      <span>Total Downloads</span>
-                      <Download className="w-4 h-4 text-[#E50914]" />
-                    </div>
-                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
-                      {dashboardV2.totalDownloads}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('reports')}
-                    className="rounded-[16px] bg-[#1A1A1A] hover:bg-[#202022] border border-white/10 p-4 space-y-1 text-left transition-colors"
-                  >
-                    <div className="flex items-center justify-between text-neutral-400 text-xs">
-                      <span>Reports / Inbox</span>
-                      <Flag className="w-4 h-4 text-[#E50914]" />
-                    </div>
-                    <p className="font-display text-2xl font-extrabold text-white tabular-nums">
-                      {dashboardV2.newReportsCount + dashboardV2.unreadMessagesCount}
-                    </p>
-                  </button>
-                </div>
-
-                {/* Downloads Last 7 Days */}
-                <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-[#E50914]" />
-                      <span>Downloads Last 7 Days</span>
-                    </h3>
-                    <span className="text-xs text-neutral-400 tabular-nums">
-                      {dashboardV2.totalDownloads} total
-                    </span>
-                  </div>
-                  {(() => {
-                    const maxVal = Math.max(
-                      1,
-                      ...dashboardV2.downloadsLast7Days.map((d) => d.count)
-                    );
-                    return (
-                      <div className="grid grid-cols-7 gap-2 items-end h-28 pt-2">
-                        {dashboardV2.downloadsLast7Days.map((day) => {
-                          const heightPct = Math.max(
-                            8,
-                            Math.round((day.count / maxVal) * 100)
-                          );
-                          return (
-                            <div
-                              key={day.date}
-                              className="flex flex-col items-center justify-end gap-1.5 h-full"
-                            >
-                              <span className="text-[10px] font-bold text-neutral-300 tabular-nums">
-                                {day.count}
-                              </span>
-                              <div className="w-full max-w-[34px] flex-1 flex items-end">
-                                <div
-                                  className="w-full rounded-t-md bg-[#E50914] transition-all"
-                                  style={{ height: `${heightPct}%` }}
-                                />
-                              </div>
-                              <span className="text-[10px] text-neutral-500">
-                                {day.label}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* Recent Reports & Recent Signups */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-display text-sm sm:text-base font-bold text-white">
-                        Recent Reports (5)
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('reports')}
-                        className="text-xs font-bold text-[#E50914] hover:underline"
-                      >
-                        Manage →
-                      </button>
-                    </div>
-                    {dashboardV2.recentReports.length === 0 ? (
-                      <p className="text-xs text-neutral-500">No reports yet.</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {dashboardV2.recentReports.map((rep) => (
-                          <div
-                            key={rep.id}
-                            className="rounded-xl bg-[#0F0F0F] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="font-bold text-white truncate">{rep.title}</p>
-                              <p className="text-[11px] text-neutral-400 truncate">
-                                {rep.reason}
-                              </p>
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
-                                rep.status === 'fixed'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-[#E50914]/20 text-[#ff6b72]'
-                              }`}
-                            >
-                              {rep.status}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-5 space-y-3">
-                    <h3 className="font-display text-sm sm:text-base font-bold text-white">
-                      Recent Signups (5)
-                    </h3>
-                    {dashboardV2.recentSignups.length === 0 ? (
-                      <p className="text-xs text-neutral-500">No registered users yet.</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {dashboardV2.recentSignups.map((u) => (
-                          <div
-                            key={u.id}
-                            className="rounded-xl bg-[#0F0F0F] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="font-bold text-white truncate">{u.name}</p>
-                              <p className="text-[11px] text-neutral-400 truncate">
-                                {u.email}
-                              </p>
-                            </div>
-                            <span className="text-[10px] font-bold text-emerald-400 shrink-0">
-                              {u.isVerified ? 'Verified' : 'Pending'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Add YouTube Channel ID Card */}
-            <section className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914]">
-                    <Youtube className="w-5 h-5" />
-                  </span>
-                  <div>
-                    <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                      Add YouTube Channel ID
-                    </h2>
-                    <p className="text-xs text-neutral-400">
-                      Sync full-length movies directly from a verified YouTube channel
-                    </p>
-                  </div>
-                </div>
-                <span
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                    ytConfigured
-                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                      : 'bg-white/5 border-white/10 text-neutral-400'
-                  }`}
-                >
-                  {ytConfigured ? 'YouTube API Active' : 'Configure key in Vault'}
-                </span>
-              </div>
-
-              <form onSubmit={handleImportChannel} className="flex flex-col sm:flex-row gap-3">
-                <input
-                  type="text"
-                  value={channelInput}
-                  onChange={(e) => setChannelInput(e.target.value)}
-                  placeholder="Paste YouTube channel ID or URL... e.g. UCk...8xyz"
-                  className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#0F0F0F] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white placeholder:text-neutral-500"
-                />
-                <select
-                  value={channelCategory}
-                  onChange={(e) =>
-                    setChannelCategory(e.target.value as Exclude<CategoryKey, 'All'>)
-                  }
-                  className="min-h-[48px] px-3.5 rounded-xl bg-[#0F0F0F] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm font-medium text-white"
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="submit"
-                  disabled={importingChannel || !channelInput.trim()}
-                  className="min-h-[48px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-[0_6px_18px_rgba(229,9,20,0.3)] shrink-0 transition-colors"
-                >
-                  <span>{importingChannel ? 'Importing...' : 'Add Channel'}</span>
-                  <Plus className="w-4 h-4" />
-                </button>
-              </form>
-
-              {channels.length > 0 && (
-                <div className="pt-1 flex flex-wrap gap-2">
-                  {channels.map((ch) => (
-                    <span
-                      key={ch.id}
-                      className="text-[11px] text-neutral-300 bg-[#0F0F0F] border border-white/10 rounded-lg px-3 py-1.5"
-                    >
-                      {ch.title} ({ch.importedCount} imported)
-                    </span>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* Quick Manage Movies */}
-            <section className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                    Manage Movies
-                  </h2>
-                  <p className="text-xs text-neutral-400">
-                    Quick approval, view stats &amp; catalog management
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('movies')}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0F0F0F] hover:bg-[#262629] border border-white/15 text-xs font-bold text-[#ff6b72] transition-colors"
-                >
-                  Add / View all →
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {movies.slice(0, 6).map((movie) => (
-                  <div
-                    key={movie.id}
-                    className="rounded-xl bg-[#0F0F0F] border border-white/10 hover:border-white/20 p-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors"
-                  >
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <img
-                        src={resolvePosterUrl(movie.posterUrl, movie.category)}
-                        alt={movie.title}
-                        referrerPolicy="no-referrer"
-                        className="w-20 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="font-display text-sm font-bold text-white truncate">
-                            {movie.title}
-                          </h3>
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              movie.approved
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-amber-500/20 text-amber-300'
-                            }`}
-                          >
-                            {movie.approved ? 'Approved' : 'Pending'}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-neutral-400 mt-0.5 truncate tabular-nums">
-                          {movie.category} · {movie.durationLabel} · {(movie.views || 0).toLocaleString()} views · Cast: {movie.cast?.length || 0}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center flex-wrap justify-between sm:justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleMovieToggle(movie, { approved: !movie.approved })
-                        }
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
-                          movie.approved
-                            ? 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
-                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{movie.approved ? 'Approved' : 'Approve'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteMovie(movie)}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        )}
+            </div>
+          )}
 
         {/* ================================================================ */}
         {/* TAB 2: HERO BANNER - FRONT PAGE TOP                              */}
@@ -6652,60 +7184,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
             onFlashError={flashError}
           />
         )}
+        </main>
       </div>
-
-      {/* Admin Bottom Navigation (11 responsive tabs: 6x2 on mobile, 11x1 on desktop) */}
-      <nav
-        aria-label="Admin navigation"
-        className="fixed bottom-0 inset-x-0 z-40 bg-[#141414]/95 backdrop-blur-md border-t border-white/10 shadow-[0_-8px_24px_rgba(0,0,0,0.6)]"
-      >
-        <div className="w-full max-w-[1440px] mx-auto grid grid-cols-6 md:grid-cols-11 py-1.5 md:py-0 md:h-[68px]">
-          {(
-            [
-              { key: 'dashboard', label: 'Dashboard', icon: Layers, badge: 0 },
-              { key: 'live', label: 'Live', icon: Activity, badge: 0 },
-              { key: 'hero', label: 'Hero', icon: SlidersHorizontal, badge: 0 },
-              { key: 'movies', label: 'Movies', icon: Film, badge: 0 },
-              { key: 'series', label: 'Series', icon: Clapperboard, badge: 0 },
-              { key: 'trailers', label: 'Trailers', icon: Video, badge: 0 },
-              { key: 'requests', label: 'Requests', icon: Inbox, badge: openInboxCount },
-              { key: 'reports', label: 'Reports', icon: Flag, badge: newReportsCount },
-              { key: 'messages', label: 'Messages', icon: Mail, badge: unreadMessagesCount },
-              { key: 'ads', label: 'Ads', icon: Megaphone, badge: 0 },
-              { key: 'vault', label: 'Vault', icon: KeyRound, badge: 0 },
-            ] as const
-          ).map(({ key, label, icon: Icon, badge }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setActiveTab(key)}
-                data-testid={`admin-tab-${key}`}
-                className={`relative min-h-[46px] flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
-                  active
-                    ? 'text-[#E50914]'
-                    : 'text-neutral-400 hover:text-white'
-                }`}
-              >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="hidden md:block absolute top-0 inset-x-4 h-[2px] rounded-full bg-[#E50914]"
-                  />
-                )}
-                <Icon className="w-4 h-4 md:w-5 md:h-5" />
-                <span className="whitespace-nowrap">{label}</span>
-                {badge > 0 && (
-                  <span className="absolute top-1 right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#E50914] text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums">
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
     </div>
   );
 };

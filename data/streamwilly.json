@@ -637,6 +637,58 @@
       "browser": "Chrome",
       "page": "Home",
       "is_new": true
+    },
+    {
+      "id": "User #6331",
+      "visitId": "v-mxrp8mzv-wtllm",
+      "entered_at": "2026-12-17T15:13:27.427Z",
+      "left_at": "2026-12-17T15:14:32.532Z",
+      "duration_seconds": 65,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
+    },
+    {
+      "id": "User #9277",
+      "visitId": "v-mxrp53zk-7o0qe",
+      "entered_at": "2026-12-17T15:10:43.625Z",
+      "left_at": "2026-12-17T15:13:48.982Z",
+      "duration_seconds": 186,
+      "movie_watched": "",
+      "device": "Android",
+      "city": "Nairobi",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": false
+    },
+    {
+      "id": "User #1692",
+      "visitId": "v-mxrp9q0k-rdvn9",
+      "entered_at": "2026-12-17T15:14:18.031Z",
+      "left_at": "2026-12-17T15:15:02.533Z",
+      "duration_seconds": 44,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
+    },
+    {
+      "id": "User #1129",
+      "visitId": "v-mxrpewat-mn2zp",
+      "entered_at": "2026-12-17T15:18:19.444Z",
+      "left_at": "2026-12-17T15:18:40.796Z",
+      "duration_seconds": 21,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
     }
   ],
   "dailyStats": [
@@ -679,10 +731,10 @@
     },
     {
       "date": "2026-12-17",
-      "total_visitors": 13,
-      "new_users": 10,
-      "returning_users": 3,
-      "total_watch_seconds": 403,
+      "total_visitors": 17,
+      "new_users": 13,
+      "returning_users": 4,
+      "total_watch_seconds": 719,
       "top_movie": "",
       "movie_counts": {},
       "hourly_visitors": [
@@ -701,7 +753,7 @@
         0,
         0,
         0,
-        0,
+        4,
         0,
         0,
         0,
@@ -723,11 +775,14 @@
     "User #5651",
     "User #3661",
     "User #7267",
-    "User #9366"
+    "User #9366",
+    "User #6331",
+    "User #1692",
+    "User #1129"
   ],
   "visitorAutoCleanEnabled": true,
   "visitorRetentionDays": 7,
-  "visitorLastCleanedAt": "2026-12-17T05:14:04.083Z",
+  "visitorLastCleanedAt": "2026-12-17T15:18:10.602Z",
   "visitorLastDeletedCount": 0,
   "heroBanner": {
     "items": [],
