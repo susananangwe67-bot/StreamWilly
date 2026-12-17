@@ -25,8 +25,14 @@ const FunZoneView = lazy(() =>
   import('./components/FunZoneView').then((m) => ({ default: m.FunZoneView }))
 );
 import { HomeView } from './components/HomeView';
+import { KidsPlayerView } from './components/KidsPlayerView';
 import { KidsView } from './components/KidsView';
-import { isKidsMovie, isNonKidsMovie } from './utils/kidsFilter';
+import {
+  isKidsMovie,
+  isNonKidsMovie,
+  isNonKidsSeries,
+  isNonKidsTrailer,
+} from './utils/kidsFilter';
 import { MovieDetailsView } from './components/MovieDetailsView';
 import { MoviePlayerView } from './components/MoviePlayerView';
 import { MoviesHubView } from './components/MoviesHubView';
@@ -111,6 +117,7 @@ type ScreenMode =
   | { kind: 'tab'; tab: PrimaryTab }
   | { kind: 'bongoMovies' }
   | { kind: 'kids' }
+  | { kind: 'kidsPlayer'; movieId: string }
   | { kind: 'movieDetails'; movieId: string }
   | {
       kind: 'movie';
@@ -184,6 +191,10 @@ function parseUrlToScreen(pathname: string): ScreenMode {
   if (clean === '/admin-secret-2026') return { kind: 'admin' };
   if (clean === '/bongo-movies') return { kind: 'bongoMovies' };
   if (clean === '/kids') return { kind: 'kids' };
+  if (clean.startsWith('/kids/watch/')) {
+    const movieId = decodeURIComponent(clean.slice('/kids/watch/'.length));
+    if (movieId) return { kind: 'kidsPlayer', movieId };
+  }
   if (clean === '/my-downloads') return { kind: 'myDownloads' };
   if (clean === '/downloads-history') return { kind: 'downloadHistory' };
   if (clean === '/my-list') return { kind: 'myList' };
@@ -212,6 +223,8 @@ function screenToUrl(next: ScreenMode): string {
       return '/bongo-movies';
     case 'kids':
       return '/kids';
+    case 'kidsPlayer':
+      return `/kids/watch/${encodeURIComponent(next.movieId)}`;
     case 'myDownloads':
       return '/my-downloads';
     case 'downloadHistory':
@@ -442,30 +455,59 @@ export default function App() {
     showToast('Download Coming Soon', 2000);
   }, [showToast]);
 
+  const kidsMovies = useMemo(() => movies.filter(isKidsMovie), [movies]);
+  const mainCatalogMovies = useMemo(() => movies.filter(isNonKidsMovie), [movies]);
+  const mainCatalogSeries = useMemo(() => series.filter(isNonKidsSeries), [series]);
+  const nonKidsTmdbTrendingMovies = useMemo(
+    () => tmdbTrendingMovies.filter(isNonKidsMovie),
+    [tmdbTrendingMovies]
+  );
+  const nonKidsTmdbTrendingSeries = useMemo(
+    () => tmdbTrendingSeries.filter(isNonKidsSeries),
+    [tmdbTrendingSeries]
+  );
+  const nonKidsTmdbPopularMovies = useMemo(
+    () => tmdbPopularMovies.filter(isNonKidsMovie),
+    [tmdbPopularMovies]
+  );
+  const nonKidsTmdbTopRatedMovies = useMemo(
+    () => tmdbTopRatedMovies.filter(isNonKidsMovie),
+    [tmdbTopRatedMovies]
+  );
+  const nonKidsTmdbActionMovies = useMemo(
+    () => tmdbActionMovies.filter(isNonKidsMovie),
+    [tmdbActionMovies]
+  );
+  const nonKidsTmdbComedyMovies = useMemo(
+    () => tmdbComedyMovies.filter(isNonKidsMovie),
+    [tmdbComedyMovies]
+  );
+  const nonKidsTrailers = useMemo(
+    () => trailers.filter((t) => isNonKidsTrailer(t, kidsMovies)),
+    [trailers, kidsMovies]
+  );
+
   const allMovies = useMemo(() => {
     const seen = new Set<string>();
     const combined: MovieItem[] = [];
-    for (const m of [...movies, ...tmdbTrendingMovies]) {
+    for (const m of [...mainCatalogMovies, ...nonKidsTmdbTrendingMovies]) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       combined.push(m);
     }
     return combined;
-  }, [movies, tmdbTrendingMovies]);
-
-  const kidsMovies = useMemo(() => movies.filter(isKidsMovie), [movies]);
-  const mainCatalogMovies = useMemo(() => movies.filter(isNonKidsMovie), [movies]);
+  }, [mainCatalogMovies, nonKidsTmdbTrendingMovies]);
 
   const allSeries = useMemo(() => {
     const seen = new Set<string>();
     const combined: SeriesItem[] = [];
-    for (const s of [...series, ...tmdbTrendingSeries]) {
+    for (const s of [...mainCatalogSeries, ...nonKidsTmdbTrendingSeries]) {
       if (seen.has(s.id)) continue;
       seen.add(s.id);
       combined.push(s);
     }
     return combined;
-  }, [series, tmdbTrendingSeries]);
+  }, [mainCatalogSeries, nonKidsTmdbTrendingSeries]);
 
   const [localMyListIds, setLocalMyListIds] = useState<string[]>(() => getLocalMyList());
 
@@ -980,7 +1022,7 @@ export default function App() {
       page = tabNames[screen.tab] || 'Home';
     } else if (screen.kind === 'bongoMovies') {
       page = 'Bongo Movies';
-    } else if (screen.kind === 'kids') {
+    } else if (screen.kind === 'kids' || screen.kind === 'kidsPlayer') {
       page = 'Kids';
     } else if (screen.kind === 'movieDetails') {
       const m = allMovies.find((item) => item.id === screen.movieId);
@@ -1013,6 +1055,11 @@ export default function App() {
       setScreen({ kind: 'series', seriesId: foundSeries.id });
       return;
     }
+    const foundKids = kidsMovies.find((m) => m.id === screen.slugId);
+    if (foundKids) {
+      setScreen({ kind: 'kidsPlayer', movieId: foundKids.id });
+      return;
+    }
     const foundMovie = allMovies.find((m) => m.id === screen.slugId);
     if (foundMovie) {
       if (isFbLite) {
@@ -1026,7 +1073,7 @@ export default function App() {
       return;
     }
     setScreen({ kind: 'tab', tab: 'home' });
-  }, [screen, loading, allMovies, allSeries, isFbLite]);
+  }, [screen, loading, allMovies, allSeries, kidsMovies, isFbLite]);
 
   const lastTrackedViewRef = useRef<{ key: string; at: number }>({
     key: '',
@@ -1690,11 +1737,19 @@ export default function App() {
       ? allSeries.find((s) => s.id === screen.seriesId) || allSeries[0] || null
       : null;
 
+  const activeKidsMovie =
+    screen.kind === 'kidsPlayer'
+      ? kidsMovies.find((m) => m.id === screen.movieId) || kidsMovies[0] || null
+      : null;
+
   const activeTab: PrimaryTab | null =
     screen.kind === 'tab' ? screen.tab : null;
 
   const hideBottomNav =
-    isLandscapePlayer || screen.kind === 'auth' || screen.kind === 'notFound';
+    isLandscapePlayer ||
+    screen.kind === 'kidsPlayer' ||
+    screen.kind === 'auth' ||
+    screen.kind === 'notFound';
 
   const relatedForActiveMovie = activeMovie
     ? allMovies.filter((m) => m.id !== activeMovie.id).slice(0, 10)
@@ -1757,13 +1812,13 @@ export default function App() {
           {screen.kind === 'tab' && screen.tab === 'home' && (
             <HomeView
               movies={mainCatalogMovies}
-              series={series}
-              tmdbTrendingMovies={tmdbTrendingMovies}
-              tmdbTrendingSeries={tmdbTrendingSeries}
-              tmdbPopularMovies={tmdbPopularMovies}
-              tmdbTopRatedMovies={tmdbTopRatedMovies}
-              tmdbActionMovies={tmdbActionMovies}
-              tmdbComedyMovies={tmdbComedyMovies}
+              series={mainCatalogSeries}
+              tmdbTrendingMovies={nonKidsTmdbTrendingMovies}
+              tmdbTrendingSeries={nonKidsTmdbTrendingSeries}
+              tmdbPopularMovies={nonKidsTmdbPopularMovies}
+              tmdbTopRatedMovies={nonKidsTmdbTopRatedMovies}
+              tmdbActionMovies={nonKidsTmdbActionMovies}
+              tmdbComedyMovies={nonKidsTmdbComedyMovies}
               tmdbError={tmdbError}
               onRetryCatalog={() => void fetchCatalog()}
               heroBanner={heroBanner}
@@ -1838,15 +1893,24 @@ export default function App() {
             <KidsView
               movies={kidsMovies}
               onBackHome={() => navigateTo({ kind: 'tab', tab: 'home' })}
-              onSelectMovieDetails={(m) => openMovieDetails(m)}
-              onPlayMovie={(m) => openMovieWithAdGate(m, true, 0)}
+              onSelectMovieDetails={(m) => navigateTo({ kind: 'kidsPlayer', movieId: m.id })}
+              onPlayMovie={(m) => navigateTo({ kind: 'kidsPlayer', movieId: m.id })}
+            />
+          )}
+
+          {screen.kind === 'kidsPlayer' && activeKidsMovie && (
+            <KidsPlayerView
+              movie={activeKidsMovie}
+              kidsMovies={kidsMovies}
+              onBackToKids={() => navigateTo({ kind: 'kids' })}
+              onSelectKidsMovie={(m) => navigateTo({ kind: 'kidsPlayer', movieId: m.id })}
             />
           )}
 
           {screen.kind === 'tab' && screen.tab === 'movies' && (
             <MoviesHubView
               movies={mainCatalogMovies}
-              tmdbTrendingMovies={tmdbTrendingMovies}
+              tmdbTrendingMovies={nonKidsTmdbTrendingMovies}
               heroBanner={heroBanner}
               localAds={localAds}
               frontPageIds={frontPageIds}
@@ -1872,8 +1936,8 @@ export default function App() {
 
           {screen.kind === 'tab' && screen.tab === 'series' && (
             <SeriesHubView
-              series={series}
-              tmdbTrendingSeries={tmdbTrendingSeries}
+              series={mainCatalogSeries}
+              tmdbTrendingSeries={nonKidsTmdbTrendingSeries}
               heroBanner={heroBanner}
               frontPageIds={frontPageIds}
               frontPageOverrides={frontPageOverrides}
@@ -1911,9 +1975,9 @@ export default function App() {
               }
             >
               <FunZoneView
-              trailers={trailers}
-              uploadedMovies={movies}
-              uploadedSeries={series}
+              trailers={nonKidsTrailers}
+              uploadedMovies={mainCatalogMovies}
+              uploadedSeries={mainCatalogSeries}
               trailerEngagement={trailerEngagement}
               viewerId={viewerId}
               viewerName={viewerName}
@@ -2068,10 +2132,10 @@ export default function App() {
 
           {screen.kind === 'search' && (
             <SearchView
-              movies={movies}
-              series={series}
-              tmdbTrendingMovies={tmdbTrendingMovies}
-              tmdbTrendingSeries={tmdbTrendingSeries}
+              movies={mainCatalogMovies}
+              series={mainCatalogSeries}
+              tmdbTrendingMovies={nonKidsTmdbTrendingMovies}
+              tmdbTrendingSeries={nonKidsTmdbTrendingSeries}
               youtubeApiConfigured={youtubeApiConfigured}
               onBack={() => navigateTo({ kind: 'tab', tab: 'home' })}
               onSelectMovieDetails={openMovieDetails}

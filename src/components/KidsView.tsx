@@ -151,7 +151,7 @@ export const KidsView: React.FC<KidsViewProps> = ({
                     <div className="h-full rounded-[21px] bg-[#141236] overflow-hidden flex flex-col">
                       <button
                         type="button"
-                        onClick={() => onSelectMovieDetails(movie)}
+                        onClick={() => onPlayMovie(movie)}
                         className="relative aspect-[3/4] w-full overflow-hidden bg-indigo-950 text-left group"
                       >
                         <img

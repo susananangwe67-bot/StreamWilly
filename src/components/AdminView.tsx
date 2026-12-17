@@ -1694,14 +1694,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
               seasons: movieContentType === 'series' && seriesMetaSeasonsList.length > 0 ? seriesMetaSeasonsList : undefined,
               tmdbId: movieTmdbId.trim() || undefined,
               category: movieCategory,
-              legalSource:
-                movieLegalSource === 'auto' ? undefined : movieLegalSource,
+              legalSource: movieGenres.includes('Kids')
+                ? 'catalog_only'
+                : movieLegalSource === 'auto'
+                  ? undefined
+                  : movieLegalSource,
               genres: movieGenres,
-              useTmdbGenres: !movieGenresCustomized,
+              useTmdbGenres: !movieGenresCustomized && !movieGenres.includes('Kids'),
               ageRating: movieAgeRating,
               cast: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
               casts: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
-              frontPage: true,
+              frontPage: !movieGenres.includes('Kids'),
             }),
           });
           const rawText = await resp.text();
@@ -1827,13 +1830,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
             status: movieContentType === 'series' && seriesMetaStatus ? seriesMetaStatus : undefined,
             seasons: movieContentType === 'series' && seriesMetaSeasonsList.length > 0 ? seriesMetaSeasonsList : undefined,
             category: movieCategory,
-            legalSource: movieLegalSource === 'auto' ? undefined : movieLegalSource,
+            legalSource: movieGenres.includes('Kids')
+              ? 'catalog_only'
+              : movieLegalSource === 'auto'
+                ? undefined
+                : movieLegalSource,
             genres: movieGenres,
-            useTmdbGenres: !movieGenresCustomized,
+            useTmdbGenres: !movieGenresCustomized && !movieGenres.includes('Kids'),
             ageRating: movieAgeRating,
             cast: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
             casts: movieTmdbCast.length > 0 ? movieTmdbCast : undefined,
-            frontPage: true,
+            frontPage: !movieGenres.includes('Kids'),
           }),
         });
         const rawText = await resp.text();

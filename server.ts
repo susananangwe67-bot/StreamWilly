@@ -680,12 +680,36 @@ async function startServer() {
         ? curatedFunZonePool
         : sbMoviesRes.funZoneTrailers || [];
 
+    const kidsMoviesList = approvedMovies.filter((m) => {
+      const genres = Array.isArray(m.genres)
+        ? m.genres.map((g) => String(g || '').trim().toLowerCase())
+        : [];
+      return genres.includes('kids') || String(m.category || '').trim().toLowerCase() === 'kids';
+    });
+    const kidsMovieIds = new Set(kidsMoviesList.map((m) => m.id));
+    const kidsTmdbIds = new Set(
+      kidsMoviesList.filter((m) => m.tmdbId).map((m) => Number(m.tmdbId))
+    );
+    const kidsTitleNorms = new Set(
+      kidsMoviesList.map((m) => normalizeLegalMatchTitle(m.title)).filter(Boolean)
+    );
+
     const funzoneTrailers = partitionFunZoneTrailers({
       tmdbFunZoneTrailers: tmdbFunZonePool,
       curatedFunZoneTrailers: mergedCuratedPool,
       adminTrailers: store.trailers,
-      inAppMovies,
+      inAppMovies: inAppMovies.filter((m) => !kidsMovieIds.has(m.id)),
       inAppSeries,
+    }).filter((trl) => {
+      if (String(trl.category || '').trim().toLowerCase() === 'kids') return false;
+      if (String(trl.funZoneCategory || '').trim().toLowerCase() === 'kids') return false;
+      if (trl.linkedMovieId && kidsMovieIds.has(trl.linkedMovieId)) return false;
+      if (trl.tmdbId && kidsTmdbIds.has(Number(trl.tmdbId))) return false;
+      const trlNorm = normalizeLegalMatchTitle(
+        String(trl.title || '').replace(/\s*[—\-–:]\s*(official\s*)?trailer.*$/i, '')
+      );
+      if (trlNorm && kidsTitleNorms.has(trlNorm)) return false;
+      return true;
     });
 
     const trailerEngagement: Record<
@@ -2706,8 +2730,13 @@ async function startServer() {
     const resolvedYear =
       rawYear >= 1915 && rawYear <= 2035 ? rawYear : tmdb.year || new Date().getFullYear();
 
+    const rawReqGenres = Array.isArray(req.body?.genres)
+      ? req.body.genres.map((g: unknown) => String(g || '').trim()).filter(Boolean)
+      : [];
+    const explicitlyKids = rawReqGenres.some((g: string) => g.toLowerCase() === 'kids');
     const useTmdbGenres =
-      req.body?.useTmdbGenres === true || !Array.isArray(req.body?.genres) || req.body.genres.length === 0;
+      !explicitlyKids &&
+      (req.body?.useTmdbGenres === true || rawReqGenres.length === 0);
     const movieGenres =
       useTmdbGenres && tmdb.genres.length > 0
         ? tmdb.genres
@@ -2715,6 +2744,7 @@ async function startServer() {
             req.body?.genres,
             tmdb.genres.length > 0 ? tmdb.genres : [category.split(' ')[0]]
           );
+    const isKidsContent = movieGenres.some((g) => g.toLowerCase() === 'kids');
     const ageRating = normalizeAgeRating(req.body?.ageRating);
     const rawLegalSource = String(req.body?.legalSource || '').trim();
     const movieDescription =
@@ -2723,7 +2753,7 @@ async function startServer() {
       ytDesc ||
       'Full-length feature presentation.';
     const resolvedLegalSource =
-      rawLegalSource === 'catalog_only'
+      rawLegalSource === 'catalog_only' || isKidsContent
         ? null
         : inferLegalSourceFromMetadata({
             legalSource: rawLegalSource || undefined,
