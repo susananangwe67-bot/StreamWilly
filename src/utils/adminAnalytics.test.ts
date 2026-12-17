@@ -4,6 +4,7 @@ import {
   buildAdminAnalyticsPayload,
   buildCatalogMetaIndex,
   computeMostWatched,
+  computeViewsLast7Days,
   countNewUsersToday,
   formatJoinedDate,
   formatTimeAgo,
@@ -123,4 +124,7 @@ test('computeMostWatched filters by This Week / This Month / All Time and joins 
   assert.equal(fullPayload.totalUsers, 1);
   assert.equal(fullPayload.totalViews, 5);
   assert.equal(fullPayload.mostWatched.week[0].title, 'Nairobi Heist');
+  assert.equal(fullPayload.viewsLast7Days?.length, 7);
+  const last7 = computeViewsLast7Days(views, NOW);
+  assert.equal(last7.reduce((sum, d) => sum + d.count, 0), 2);
 });

@@ -5,9 +5,11 @@ import {
   ArrowLeft,
   ArrowUp,
   BarChart3,
+  Calendar,
   Check,
   CheckCircle2,
   Clapperboard,
+  Clock,
   Copy,
   Database,
   Download,
@@ -28,6 +30,7 @@ import {
   Megaphone,
   MessageSquare,
   Pin,
+  Play,
   Plus,
   Search,
   Send,
@@ -36,6 +39,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  TrendingUp,
   Upload,
   UserPlus,
   Users,
@@ -120,6 +124,7 @@ import {
   type HeroBannerConfig,
   type HeroBannerItemConfig,
   type HeroSlideBadge,
+  type LiveVisitorsPayload,
   type LocalAd,
   type LocalAdFrequency,
   type LocalAdLinkType,
@@ -130,6 +135,7 @@ import {
   type ReportItem,
   type SeriesItem,
 } from '../types/streamwilly';
+import { isKidsMovie, isNonKidsMovie } from '../utils/kidsFilter';
 import { LiveVisitorsPanel } from './LiveVisitorsPanel';
 
 type AdminTab =
@@ -247,6 +253,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [analytics, setAnalytics] = useState<AdminAnalyticsPayload | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(true);
   const [mostWatchedPeriod, setMostWatchedPeriod] = useState<AnalyticsPeriod>('week');
+  const [liveStats, setLiveStats] = useState<LiveVisitorsPayload | null>(null);
+  const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
   const [setupSql, setSetupSql] = useState(SUPABASE_ANALYTICS_SQL);
   const [showSqlHelper, setShowSqlHelper] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
@@ -640,6 +649,34 @@ export const AdminView: React.FC<AdminViewProps> = ({
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    const clockTimer = window.setInterval(() => setNowClock(new Date()), 1000);
+    return () => window.clearInterval(clockTimer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchLiveSummary = async () => {
+      try {
+        const resp = await fetch('/api/admin/live-visitors', {
+          credentials: 'include',
+          headers: buildAuthHeaders(false),
+        });
+        if (!resp.ok) return;
+        const json = (await resp.json()) as LiveVisitorsPayload;
+        if (!cancelled) setLiveStats(json);
+      } catch {
+        // Silent background refresh
+      }
+    };
+    void fetchLiveSummary();
+    const timer = window.setInterval(() => void fetchLiveSummary(), 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [buildAuthHeaders]);
 
   // =========================================================================
   // HERO BANNER - FRONT PAGE TOP (Full Control List & Reorder/Pin/Badge)
@@ -2481,61 +2518,199 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const newReportsCount = reports.filter((r) => r.status === 'new').length;
   const unreadMessagesCount = messages.filter((m) => !m.read).length;
 
+  const formattedTodayDate = nowClock.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const formattedLiveTime = nowClock.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  const viewsLast7DaysSeries = useMemo(() => {
+    if (analytics?.viewsLast7Days && analytics.viewsLast7Days.length === 7) {
+      return analytics.viewsLast7Days;
+    }
+    const nowMs = Date.now();
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(nowMs - (6 - i) * 86_400_000);
+      return {
+        date: d.toISOString().slice(0, 10),
+        label: d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }),
+        count: 0,
+      };
+    });
+  }, [analytics?.viewsLast7Days]);
+
+  const topCategoriesBreakdown = useMemo(() => {
+    const hollywoodMovies = movies.filter(
+      (m) => m.category === 'Hollywood Action' && isNonKidsMovie(m)
+    );
+    const bongoMovies = movies.filter(
+      (m) =>
+        isNonKidsMovie(m) &&
+        /bongo|kenyan|tanzania|swahili|east africa/i.test(
+          `${m.category} ${m.channelTitle} ${m.title} ${(m.genres || []).join(' ')}`
+        )
+    );
+    const kidsMovies = movies.filter((m) => isKidsMovie(m));
+    const seriesItems = series;
+
+    const sumViews = (items: Array<{ views?: number }>) =>
+      items.reduce((acc, item) => acc + Math.max(0, Number(item.views || 0)), 0);
+
+    const rows = [
+      {
+        key: 'hollywood',
+        label: 'Hollywood',
+        count: hollywoodMovies.length,
+        views: sumViews(hollywoodMovies),
+      },
+      {
+        key: 'bongo',
+        label: 'Bongo',
+        count: bongoMovies.length,
+        views: sumViews(bongoMovies),
+      },
+      {
+        key: 'kids',
+        label: 'Kids',
+        count: kidsMovies.length,
+        views: sumViews(kidsMovies),
+      },
+      {
+        key: 'series',
+        label: 'Series',
+        count: seriesItems.length,
+        views: sumViews(seriesItems),
+      },
+    ];
+
+    const maxViews = Math.max(...rows.map((r) => r.views));
+    const useViewsScale = maxViews > 0;
+    const maxMetric = Math.max(1, ...rows.map((r) => (useViewsScale ? r.views : r.count)));
+
+    return rows.map((r) => {
+      const metric = useViewsScale ? r.views : r.count;
+      return {
+        ...r,
+        useViewsScale,
+        pct: metric > 0 ? Math.max(10, Math.round((metric / maxMetric) * 100)) : 4,
+      };
+    });
+  }, [movies, series]);
+
+  const rankedMostWatched = useMemo(() => {
+    const tracked = analytics?.mostWatched?.[mostWatchedPeriod] || [];
+    if (tracked.length > 0) {
+      return tracked.slice(0, 5);
+    }
+    return [...movies]
+      .sort(
+        (a, b) =>
+          (b.views || 0) - (a.views || 0) ||
+          (b.rating || 0) - (a.rating || 0) ||
+          (b.year || 0) - (a.year || 0)
+      )
+      .slice(0, 5)
+      .map((m) => ({
+        movieId: m.id,
+        title: m.title,
+        posterUrl: m.posterUrl,
+        category: `${m.category} · ${m.year}`,
+        viewsCount: m.views || 0,
+        itemType: 'movie' as const,
+      }));
+  }, [analytics?.mostWatched, mostWatchedPeriod, movies]);
+
+  const totalMoviesCount = movies.length > 0 ? movies.length : stats?.totalMovies ?? 0;
+  const totalViewsDisplay = Math.max(analytics?.totalViews ?? 0, stats?.totalViews ?? 0);
+  const totalUsersDisplay = analytics?.totalUsers ?? dashboardV2?.totalUsers ?? 0;
+  const liveVisitorsCount = liveStats?.liveCount ?? 0;
+
   return (
-    <div className="min-h-screen bg-[#0A0A0A] pb-36 md:pb-24">
-      <div className="w-full px-4 pt-4 space-y-5">
+    <div className="min-h-screen bg-[#0F0F0F] text-white pb-36 md:pb-24">
+      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 pt-4 sm:pt-5 space-y-6">
         {/* Top Header */}
-        <header className="rounded-2xl bg-[#141414] border border-white/10 px-4 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.45)] px-3.5 sm:px-6 py-3 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={onExitAdmin}
               aria-label="Back to StreamWilly Home"
-              className="min-h-[42px] min-w-[42px] -ml-1 rounded-xl hover:bg-white/10 flex items-center justify-center text-neutral-300 shrink-0"
+              className="min-h-[40px] min-w-[40px] sm:min-h-[42px] sm:min-w-[42px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-neutral-300 hover:text-white transition-colors shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-6 rounded-md bg-[#E50914] text-white text-[11px] flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+              <span className="w-8 h-7 rounded-lg bg-[#E50914] text-white text-xs flex items-center justify-center shadow-[0_4px_14px_rgba(229,9,20,0.4)] shrink-0">
                 ▶
               </span>
-              <span className="font-display text-lg sm:text-xl font-extrabold text-white tracking-tight whitespace-nowrap">
-                Stream<span className="text-[#E50914]">Willy</span>
-              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-base sm:text-xl font-extrabold text-white tracking-tight whitespace-nowrap">
+                    Stream<span className="text-[#E50914]">Willy</span>
+                  </span>
+                  <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md border border-[#E50914]/50 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
+                    <ShieldAlert className="w-3 h-3" />
+                    <span>ADMIN</span>
+                  </span>
+                </div>
+                <p className="text-[11px] sm:text-sm font-semibold text-white truncate">
+                  Welcome back, Admin
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline-flex px-2.5 py-1 rounded-lg border border-[#E50914]/60 bg-[#E50914]/15 text-[#ff6b72] text-[10px] font-bold uppercase tracking-wider items-center gap-1 whitespace-nowrap">
-              <ShieldAlert className="w-3 h-3" />
-              <span>ADMIN ONLY</span>
-            </span>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div
+              data-testid="admin-live-clock"
+              className="hidden md:flex items-center gap-3 px-3.5 py-2 rounded-xl bg-[#0F0F0F] border border-white/10 text-xs text-neutral-300"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium text-neutral-300">
+                <Calendar className="w-3.5 h-3.5 text-[#E50914]" />
+                <span>{formattedTodayDate}</span>
+              </span>
+              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 font-bold text-white tabular-nums">
+                <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{formattedLiveTime}</span>
+              </span>
+            </div>
+
             <button
               type="button"
               onClick={onLogout}
               data-testid="admin-logout-btn"
-              className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-[#E50914] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[38px] sm:min-h-[42px] px-3 sm:px-4 rounded-xl bg-white/10 hover:bg-[#E50914] border border-white/10 hover:border-[#E50914] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>Logout</span>
             </button>
           </div>
         </header>
 
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <p className="text-xs sm:text-sm font-medium text-neutral-300">
-            Admin Dashboard{' '}
-            <span className="text-[#ff6b72]">
-              · Analytics, Hero Banner, Catalog, Ads &amp; Vault
-            </span>
-          </p>
+        {/* Mobile Welcome + Live Clock Strip */}
+        <div className="flex md:hidden items-center justify-between gap-2 px-1 text-xs text-neutral-300">
+          <span className="inline-flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-[#E50914]" />
+            <span>{formattedTodayDate}</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-bold text-white tabular-nums">
+            <Clock className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{formattedLiveTime}</span>
+          </span>
         </div>
 
         {statusMessage && (
           <div
             role="status"
             data-testid="admin-status-banner"
-            className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-sm font-medium text-emerald-300"
+            className="rounded-[16px] bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-sm font-medium text-emerald-300"
           >
             {statusMessage}
           </div>
@@ -2550,7 +2725,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <div
             role="alert"
             data-testid="admin-error-banner"
-            className="rounded-xl bg-red-500/15 border border-red-500/30 px-4 py-3 text-sm font-medium text-red-300"
+            className="rounded-[16px] bg-red-500/15 border border-red-500/30 px-4 py-3 text-sm font-medium text-red-300"
           >
             {errorMessage}
           </div>
@@ -2560,158 +2735,562 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {/* TAB 1: DASHBOARD                                                 */}
         {/* ================================================================ */}
         {activeTab === 'dashboard' && (
-          <div className="space-y-5">
-            {/* Hero Banner Quick Launcher */}
-            <section className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4 text-[#E50914]" />
-                  <h2 className="font-display text-base font-bold text-white">
-                    HERO BANNER - FRONT PAGE TOP
-                  </h2>
+          <div className="space-y-6">
+            {/* TOP STATS ROW - 4 Cards (2x2 mobile, 4x1 desktop) */}
+            <section data-testid="admin-top-analytics" className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+                {/* 1. TOTAL USERS */}
+                <div
+                  data-testid="analytics-total-users-card"
+                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-10 h-10 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
+                        <Users className="w-5 h-5" />
+                      </span>
+                      <span className="text-[11px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                        Total Users
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-end justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
+                        {analyticsLoading && !analytics
+                          ? '...'
+                          : totalUsersDisplay.toLocaleString()}
+                      </p>
+                      <p className="text-[11px] sm:text-xs font-semibold text-emerald-400 tabular-nums mt-1">
+                        + {analytics?.newUsersToday ?? 0} New Users Today
+                      </p>
+                    </div>
+                    <svg
+                      viewBox="0 0 68 28"
+                      className="w-16 h-7 shrink-0 hidden sm:block"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M2 22 C14 20, 20 14, 30 16 C40 18, 48 8, 66 4"
+                        fill="none"
+                        stroke="#22c55e"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </div>
                 </div>
-                <p className="text-xs text-neutral-400">
-                  Control exact slides, order, Slide 1 Pin, Badges &amp; Partner Ads shown in the big top Hero Banner.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+
+                {/* 2. TOTAL VIEWS */}
+                <div
+                  data-testid="analytics-total-views-card"
+                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-10 h-10 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
+                        <Play className="w-5 h-5 fill-current" />
+                      </span>
+                      <span className="text-[11px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                        Total Views
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
+                      {analyticsLoading && !analytics
+                        ? '...'
+                        : totalViewsDisplay.toLocaleString()}
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-neutral-400 mt-1 truncate">
+                      Across Movies, Series &amp; Trailers
+                    </p>
+                  </div>
+                </div>
+
+                {/* 3. TOTAL MOVIES */}
+                <div
+                  data-testid="analytics-total-movies-card"
+                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-10 h-10 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914] shrink-0">
+                        <Film className="w-5 h-5" />
+                      </span>
+                      <span className="text-[11px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                        Total Movies
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
+                      {totalMoviesCount.toLocaleString()}
+                    </p>
+                    <p className="text-[11px] sm:text-xs font-semibold text-emerald-400 tabular-nums mt-1 truncate">
+                      + {series.length} Series · {trailers.length} Trailers
+                    </p>
+                  </div>
+                </div>
+
+                {/* 4. LIVE VISITORS NOW */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('live')}
-                  data-testid="admin-goto-live-btn"
-                  className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                  data-testid="analytics-live-visitors-card"
+                  className="rounded-[16px] bg-[#1A1A1A] hover:bg-[#202022] border border-emerald-500/30 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-4 sm:p-5 flex flex-col justify-between gap-3 text-left transition-colors"
                 >
-                  <Activity className="w-4 h-4" />
-                  <span>Live Visitors</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('hero')}
-                  data-testid="admin-goto-hero-btn"
-                  className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold"
-                >
-                  Manage Hero Slides →
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('vault')}
-                  data-testid="admin-goto-vault-btn"
-                  className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                >
-                  <KeyRound className="w-3.5 h-3.5 text-[#E50914]" />
-                  <span>Vault</span>
-                </button>
-              </div>
-            </section>
-
-            {/* TOP 4 ANALYTICS CARDS */}
-            <section data-testid="admin-top-analytics" className="space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div
-                  data-testid="analytics-total-users-card"
-                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">
-                      Total Users
-                    </span>
-                    <span className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914]">
-                      <Users className="w-4 h-4" />
+                  <div className="flex items-start justify-between gap-2 w-full">
+                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+                      <span className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                        <Activity className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </span>
+                      <span className="text-[10px] sm:text-xs font-bold text-neutral-400 uppercase tracking-wider leading-tight">
+                        Live Visitors Now
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[9px] sm:text-[10px] font-extrabold text-emerald-400 shrink-0">
+                      <span className="relative flex h-1.5 w-1.5 sm:h-2 sm:w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-1.5 w-1.5 sm:h-2 sm:w-2 bg-emerald-500" />
+                      </span>
+                      <span>LIVE</span>
                     </span>
                   </div>
-                  <p className="font-display text-3xl font-extrabold text-white tabular-nums">
-                    {analyticsLoading && !analytics
-                      ? '...'
-                      : (analytics?.totalUsers ?? dashboardV2?.totalUsers ?? 0).toLocaleString()}
-                  </p>
-                  <p className="text-xs font-semibold text-[#E50914] tabular-nums">
-                    + {analytics?.newUsersToday ?? 0} New Users Today
+                  <div className="flex items-end justify-between gap-2 w-full">
+                    <div className="min-w-0">
+                      <p className="font-display text-2xl sm:text-4xl font-extrabold text-white tabular-nums tracking-tight">
+                        {liveVisitorsCount.toLocaleString()}
+                      </p>
+                      <p className="text-[11px] sm:text-xs font-semibold text-emerald-400 tabular-nums mt-1 truncate">
+                        +{liveStats?.totals.visitorsToday ?? 0} visits today
+                      </p>
+                    </div>
+                    <svg
+                      viewBox="0 0 68 28"
+                      className="w-16 h-7 shrink-0 hidden sm:block"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M2 18 L12 18 L18 10 L26 22 L34 6 L44 19 L54 11 L66 14"
+                        fill="none"
+                        stroke="#22c55e"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                </button>
+              </div>
+
+              {/* HERO BANNER SECTION */}
+              <section className="rounded-[16px] bg-gradient-to-r from-[#1A1A1A] via-[#1C1618] to-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[#E50914]" aria-hidden="true" />
+                    <span className="text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#ff6b72]">
+                      Front Page Control
+                    </span>
+                  </div>
+                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-white tracking-tight">
+                    HERO BANNER - FRONT PAGE TOP
+                  </h2>
+                  <p className="text-xs sm:text-sm text-neutral-400">
+                    Control exact slides, Slide 1 pin priority, badges, and partner ads featured at the top of StreamWilly.
                   </p>
                 </div>
 
-                <div
-                  data-testid="analytics-total-views-card"
-                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-1.5"
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('live')}
+                    data-testid="admin-goto-live-btn"
+                    className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-[0_6px_18px_rgba(16,185,129,0.28)] transition-colors"
+                  >
+                    <Activity className="w-4 h-4" />
+                    <span>Live Visitors</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('hero')}
+                    data-testid="admin-goto-hero-btn"
+                    className="min-h-[44px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-[0_6px_18px_rgba(229,9,20,0.35)] transition-colors"
+                  >
+                    <SlidersHorizontal className="w-4 h-4" />
+                    <span>Manage Hero Slides</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('vault')}
+                    data-testid="admin-goto-vault-btn"
+                    className="min-h-[44px] px-4 rounded-xl bg-[#242428] hover:bg-[#2F2F35] border border-white/15 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4 text-[#E50914]" />
+                    <span>Vault</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* CHART SECTION: Views Last 7 Days (Line) + Top Categories (Bar) */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
+                {/* Line Chart: Views Last 7 Days */}
+                <section
+                  data-testid="analytics-views-7days-chart"
+                  className="lg:col-span-2 rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 flex flex-col justify-between gap-4"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">
-                      Total Views
-                    </span>
-                    <span className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914]">
-                      <Eye className="w-4 h-4" />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                        <TrendingUp className="w-4 h-4 text-[#E50914]" />
+                        <span>Views Last 7 Days</span>
+                      </h2>
+                      <p className="text-xs text-neutral-400 mt-0.5">
+                        Daily tracked playback views across StreamWilly
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#0F0F0F] border border-white/10 text-xs font-semibold text-neutral-300 tabular-nums">
+                        <span className="w-2 h-2 rounded-full bg-[#E50914]" />
+                        <span>
+                          {viewsLast7DaysSeries
+                            .reduce((s, d) => s + d.count, 0)
+                            .toLocaleString()}{' '}
+                          views (7d)
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const W = 640;
+                    const H = 200;
+                    const padL = 36;
+                    const padR = 20;
+                    const padT = 24;
+                    const padB = 30;
+                    const plotW = W - padL - padR;
+                    const plotH = H - padT - padB;
+                    const maxCount = Math.max(
+                      4,
+                      ...viewsLast7DaysSeries.map((d) => d.count)
+                    );
+
+                    const points = viewsLast7DaysSeries.map((d, idx) => {
+                      const x =
+                        padL +
+                        (viewsLast7DaysSeries.length > 1
+                          ? (idx / (viewsLast7DaysSeries.length - 1)) * plotW
+                          : plotW / 2);
+                      const y = padT + plotH - (d.count / maxCount) * plotH;
+                      return { ...d, x, y, idx };
+                    });
+
+                    const buildSmoothPath = (pts: typeof points) => {
+                      if (pts.length === 0) return '';
+                      if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+                      let path = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+                      for (let i = 0; i < pts.length - 1; i++) {
+                        const p0 = pts[i];
+                        const p1 = pts[i + 1];
+                        const cx = ((p0.x + p1.x) / 2).toFixed(1);
+                        path += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+                      }
+                      return path;
+                    };
+
+                    const linePath = buildSmoothPath(points);
+                    const lastPt = points[points.length - 1];
+                    const firstPt = points[0];
+                    const areaPath =
+                      points.length > 0
+                        ? `${linePath} L ${lastPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+                        : '';
+
+                    const activeIdx =
+                      hoveredChartIdx !== null && points[hoveredChartIdx]
+                        ? hoveredChartIdx
+                        : points.reduce(
+                            (best, pt, idx) =>
+                              pt.count >= points[best].count ? idx : best,
+                            points.length - 1
+                          );
+                    const activePt = points[activeIdx];
+                    const gridTicks = [0, 0.5, 1];
+
+                    return (
+                      <div className="relative w-full">
+                        <svg
+                          viewBox={`0 0 ${W} ${H}`}
+                          className="w-full h-48 sm:h-52 overflow-visible select-none"
+                          role="img"
+                          aria-label="Views Last 7 Days line chart"
+                        >
+                          <defs>
+                            <linearGradient
+                              id="viewsAreaGrad"
+                              x1="0"
+                              y1="0"
+                              x2="0"
+                              y2="1"
+                            >
+                              <stop offset="0%" stopColor="#E50914" stopOpacity="0.35" />
+                              <stop offset="100%" stopColor="#E50914" stopOpacity="0" />
+                            </linearGradient>
+                          </defs>
+
+                          {/* Horizontal Gridlines */}
+                          {gridTicks.map((t) => {
+                            const yPos = padT + plotH - t * plotH;
+                            const tickVal = Math.round(t * maxCount);
+                            return (
+                              <g key={t}>
+                                <line
+                                  x1={padL}
+                                  y1={yPos}
+                                  x2={W - padR}
+                                  y2={yPos}
+                                  stroke="rgba(255,255,255,0.08)"
+                                  strokeDasharray="4 4"
+                                />
+                                <text
+                                  x={padL - 8}
+                                  y={yPos + 4}
+                                  textAnchor="end"
+                                  className="fill-neutral-500 text-[10px] font-medium tabular-nums"
+                                >
+                                  {tickVal}
+                                </text>
+                              </g>
+                            );
+                          })}
+
+                          {/* Area Fill & Smooth Red Line */}
+                          {areaPath && <path d={areaPath} fill="url(#viewsAreaGrad)" />}
+                          {linePath && (
+                            <path
+                              d={linePath}
+                              fill="none"
+                              stroke="#E50914"
+                              strokeWidth="3"
+                              strokeLinecap="round"
+                            />
+                          )}
+
+                          {/* Active Guide Line */}
+                          {activePt && (
+                            <line
+                              x1={activePt.x}
+                              y1={padT}
+                              x2={activePt.x}
+                              y2={padT + plotH}
+                              stroke="rgba(255,255,255,0.18)"
+                              strokeDasharray="3 3"
+                            />
+                          )}
+
+                          {/* Points & Day Labels */}
+                          {points.map((pt) => {
+                            const isActive = pt.idx === activeIdx;
+                            return (
+                              <g
+                                key={pt.date}
+                                onMouseEnter={() => setHoveredChartIdx(pt.idx)}
+                                onMouseLeave={() => setHoveredChartIdx(null)}
+                                onClick={() => setHoveredChartIdx(pt.idx)}
+                                className="cursor-pointer"
+                              >
+                                <rect
+                                  x={pt.x - 24}
+                                  y={padT}
+                                  width={48}
+                                  height={plotH + padB}
+                                  fill="transparent"
+                                />
+                                <circle
+                                  cx={pt.x}
+                                  cy={pt.y}
+                                  r={isActive ? 6 : 3.5}
+                                  fill={isActive ? '#ffffff' : '#E50914'}
+                                  stroke="#E50914"
+                                  strokeWidth={isActive ? 3 : 2}
+                                />
+                                <text
+                                  x={pt.x}
+                                  y={H - 8}
+                                  textAnchor="middle"
+                                  className={`text-[11px] font-semibold ${
+                                    isActive ? 'fill-white' : 'fill-neutral-400'
+                                  }`}
+                                >
+                                  {pt.label}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+
+                        {activePt && (
+                          <div className="mt-1 flex items-center justify-between text-xs text-neutral-400 px-1">
+                            <span>
+                              Selected:{' '}
+                              <strong className="text-white">{activePt.label}</strong> (
+                              {activePt.date})
+                            </span>
+                            <span className="font-bold text-[#ff6b72] tabular-nums">
+                              {activePt.count.toLocaleString()}{' '}
+                              {activePt.count === 1 ? 'view' : 'views'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </section>
+
+                {/* Bar Chart: Top Categories */}
+                <section
+                  data-testid="analytics-top-categories-chart"
+                  className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <h2 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-[#E50914]" />
+                      <span>Top Categories</span>
+                    </h2>
+                    <p className="text-xs text-neutral-400 mt-0.5">
+                      Hollywood, Bongo, Kids &amp; Series breakdown
+                    </p>
+                  </div>
+
+                  <div className="space-y-4">
+                    {topCategoriesBreakdown.map((cat) => (
+                      <div key={cat.key} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-white">{cat.label}</span>
+                          <span className="font-semibold text-neutral-300 tabular-nums">
+                            {cat.useViewsScale
+                              ? `${cat.views.toLocaleString()} views · ${cat.count} titles`
+                              : `${cat.count} ${cat.count === 1 ? 'title' : 'titles'}`}
+                          </span>
+                        </div>
+                        <div className="w-full h-2.5 rounded-full bg-[#0F0F0F] border border-white/5 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#E50914] to-[#ff4d56] transition-all duration-500"
+                            style={{ width: `${cat.pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-neutral-400">
+                    <span>Catalog total</span>
+                    <span className="font-bold text-white tabular-nums">
+                      {(totalMoviesCount + series.length).toLocaleString()} items
                     </span>
                   </div>
-                  <p className="font-display text-3xl font-extrabold text-white tabular-nums">
-                    {analyticsLoading && !analytics
-                      ? '...'
-                      : (analytics?.totalViews ?? 0).toLocaleString()}
-                  </p>
-                  <p className="text-xs text-neutral-400">
-                    Across Movies, Series &amp; Trailers
-                  </p>
-                </div>
+                </section>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                {/* New Guests This Week */}
-                <div
+              {/* NEW GUESTS THIS WEEK (Table) & MOST WATCHED THIS WEEK (Ranked 1-5) */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+                {/* New Guests This Week Table */}
+                <section
                   data-testid="analytics-new-guests-card"
-                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+                  className="lg:col-span-7 rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <UserPlus className="w-4 h-4 text-[#E50914]" />
-                      <h2 className="font-display text-sm sm:text-base font-bold text-white">
-                        New Guests This Week
-                      </h2>
+                      <div>
+                        <h2 className="font-display text-base sm:text-lg font-bold text-white">
+                          New Guests This Week
+                        </h2>
+                        <p className="text-xs text-neutral-400">
+                          Latest 10 user registrations
+                        </p>
+                      </div>
                     </div>
-                    <span className="text-[11px] font-semibold text-neutral-400">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0F0F0F] border border-white/10 text-[11px] font-semibold text-neutral-300 tabular-nums">
                       Latest 10
                     </span>
                   </div>
 
                   {!analytics || analytics.newestGuests.length === 0 ? (
-                    <div className="rounded-xl bg-[#0A0A0A] border border-white/10 p-4 text-center text-xs text-neutral-400">
-                      No signed-up users yet. New signups appear here automatically.
+                    <div className="rounded-xl bg-[#0F0F0F] border border-white/10 p-8 text-center space-y-2">
+                      <Users className="w-8 h-8 text-neutral-600 mx-auto" />
+                      <p className="text-sm font-semibold text-neutral-300">
+                        No signed-up guests yet
+                      </p>
+                      <p className="text-xs text-neutral-500">
+                        New user accounts and guest signups appear here automatically.
+                      </p>
                     </div>
                   ) : (
-                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                      {analytics.newestGuests.map((guest) => (
-                        <div
-                          key={`${guest.id}-${guest.email}`}
-                          className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs sm:text-sm font-bold text-white truncate">
-                              {guest.name}
-                            </p>
-                            <p className="text-[11px] text-neutral-400 truncate">
-                              {guest.email}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-[11px] font-semibold text-white">
-                              {guest.dateJoined}
-                            </p>
-                            <p className="text-[10px] font-semibold text-[#E50914]">
-                              {guest.timeAgo}
-                            </p>
-                          </div>
-                        </div>
-                      ))}
+                    <div className="overflow-x-auto max-h-80 overflow-y-auto pr-1">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-white/10 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                            <th className="py-2.5 pr-3">User</th>
+                            <th className="py-2.5 px-3">Date Joined</th>
+                            <th className="py-2.5 pl-3 text-right">Activity</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5 text-xs sm:text-sm">
+                          {analytics.newestGuests.map((guest) => {
+                            const initials = guest.name
+                              .split(/\s+/)
+                              .filter(Boolean)
+                              .slice(0, 2)
+                              .map((p) => p[0]?.toUpperCase() || '')
+                              .join('') || 'U';
+                            return (
+                              <tr
+                                key={`${guest.id}-${guest.email}`}
+                                className="hover:bg-white/[0.03] transition-colors"
+                              >
+                                <td className="py-2.5 pr-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <span className="w-8 h-8 rounded-full bg-gradient-to-br from-[#E50914] to-[#7a060d] text-white text-xs font-extrabold flex items-center justify-center shrink-0">
+                                      {initials}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-white truncate max-w-[160px] sm:max-w-[220px]">
+                                        {guest.name}
+                                      </p>
+                                      <p className="text-[11px] text-neutral-400 truncate max-w-[160px] sm:max-w-[220px]">
+                                        {guest.email}
+                                      </p>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-xs font-medium text-neutral-200 whitespace-nowrap tabular-nums">
+                                  {guest.dateJoined}
+                                </td>
+                                <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                                  <span className="inline-flex px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">
+                                    {guest.timeAgo}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   )}
-                </div>
+                </section>
 
-                {/* Most Watched This Week */}
-                <div
+                {/* Most Watched This Week (Ranked 1..5) */}
+                <section
                   data-testid="analytics-most-watched-card"
-                  className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3"
+                  className="lg:col-span-5 rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Flame className="w-4 h-4 text-[#E50914]" />
-                      <h2 className="font-display text-sm sm:text-base font-bold text-white">
+                      <h2 className="font-display text-base sm:text-lg font-bold text-white">
                         Most Watched This Week
                       </h2>
                     </div>
@@ -2719,7 +3298,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     <div
                       role="tablist"
                       aria-label="Most watched time period"
-                      className="flex items-center gap-1 bg-[#0A0A0A] border border-white/10 rounded-xl p-0.5"
+                      className="flex items-center gap-1 bg-[#0F0F0F] border border-white/10 rounded-xl p-1"
                     >
                       {(
                         [
@@ -2750,64 +3329,58 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </div>
                   </div>
 
-                  {(() => {
-                    const list = analytics?.mostWatched?.[mostWatchedPeriod] || [];
-                    if (list.length === 0) {
-                      return (
-                        <div className="rounded-xl bg-[#0A0A0A] border border-white/10 p-4 text-center text-xs text-neutral-400">
-                          No tracked views in this period yet. Play a movie, series, or trailer to track views.
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="space-y-2">
-                        {list.map((item, idx) => (
-                          <div
-                            key={`${mostWatchedPeriod}-${item.movieId}`}
-                            className="rounded-xl bg-[#0A0A0A] border border-white/10 p-2.5 flex items-center gap-3"
-                          >
-                            <span className="w-6 text-center font-display text-sm font-extrabold text-[#E50914] tabular-nums shrink-0">
-                              #{idx + 1}
-                            </span>
-                            <img
-                              src={resolvePosterUrl(item.posterUrl, item.category)}
-                              alt={item.title}
-                              referrerPolicy="no-referrer"
-                              onError={(ev) => {
-                                const fb = getFallbackPosterForCategory(item.category);
-                                if (ev.currentTarget.getAttribute('src') !== fb) {
-                                  ev.currentTarget.src = fb;
-                                }
-                              }}
-                              className="w-10 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs sm:text-sm font-bold text-white truncate">
-                                {item.title}
-                              </p>
-                              <p className="text-[11px] text-neutral-400 truncate">
-                                {item.category}
-                              </p>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <p className="text-xs sm:text-sm font-extrabold text-white tabular-nums">
-                                {item.viewsCount.toLocaleString()}
-                              </p>
-                              <p className="text-[10px] text-neutral-400">
-                                {item.viewsCount === 1 ? 'view' : 'views'}
-                              </p>
-                            </div>
+                  {rankedMostWatched.length === 0 ? (
+                    <div className="rounded-xl bg-[#0F0F0F] border border-white/10 p-6 text-center text-xs text-neutral-400">
+                      No movies available in the catalog yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {rankedMostWatched.map((item, idx) => (
+                        <div
+                          key={`${mostWatchedPeriod}-${item.movieId}`}
+                          className="rounded-xl bg-[#0F0F0F] border border-white/10 hover:border-white/20 p-2.5 flex items-center gap-3 transition-colors"
+                        >
+                          <img
+                            src={resolvePosterUrl(item.posterUrl, item.category)}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            onError={(ev) => {
+                              const fb = getFallbackPosterForCategory(item.category);
+                              if (ev.currentTarget.getAttribute('src') !== fb) {
+                                ev.currentTarget.src = fb;
+                              }
+                            }}
+                            className="w-11 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs sm:text-sm font-bold text-white truncate">
+                              {item.title}
+                            </p>
+                            <p className="text-[11px] text-neutral-400 truncate mt-0.5">
+                              {item.category}
+                            </p>
                           </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                </div>
+                          <div className="text-right shrink-0 pr-1">
+                            <p className="text-xs sm:text-sm font-extrabold text-white tabular-nums">
+                              {item.viewsCount.toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-emerald-400 font-semibold">
+                              {item.viewsCount === 1 ? 'view' : 'views'}
+                            </p>
+                          </div>
+                          <span className="w-6 text-center font-display text-base font-extrabold text-[#E50914] tabular-nums shrink-0">
+                            {idx + 1}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
 
               {(analytics?.supabaseTablesMissing?.profiles ||
                 analytics?.supabaseTablesMissing?.views) && (
-                <div className="rounded-2xl bg-[#141414] border border-[#E50914]/35 p-3.5 space-y-2.5">
+                <div className="rounded-[16px] bg-[#1A1A1A] border border-[#E50914]/35 p-4 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs text-neutral-200">
                       <Database className="w-4 h-4 text-[#E50914] shrink-0" />
@@ -2849,7 +3422,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </div>
                   </div>
                   {showSqlHelper && (
-                    <pre className="p-3 rounded-xl bg-[#0A0A0A] border border-white/10 text-[11px] text-neutral-300 overflow-x-auto leading-relaxed">
+                    <pre className="p-3 rounded-xl bg-[#0F0F0F] border border-white/10 text-[11px] text-neutral-300 overflow-x-auto leading-relaxed">
                       {setupSql}
                     </pre>
                   )}
@@ -2858,25 +3431,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </section>
 
             {stats && (
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
-                <div className="rounded-2xl bg-[#141414] border border-white/10 p-3 sm:p-4 space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-4">
+                <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.35)] p-4 sm:p-5 space-y-1.5">
                   <Film className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-[11px] sm:text-xs text-neutral-400">Movies &amp; Series</p>
-                  <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
+                  <p className="text-xs text-neutral-400">Movies &amp; Series</p>
+                  <p className="font-display text-2xl sm:text-3xl font-extrabold text-white tabular-nums">
                     {stats.totalMovies + stats.totalSeries}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums">
+                  <p className="text-[11px] text-emerald-400 tabular-nums">
                     {stats.totalTrailers} Trailers
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-[#141414] border border-white/10 p-3 sm:p-4 space-y-1.5">
+                <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.35)] p-4 sm:p-5 space-y-1.5">
                   <Eye className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-[11px] sm:text-xs text-neutral-400">Total Views</p>
-                  <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
+                  <p className="text-xs text-neutral-400">Catalog Views</p>
+                  <p className="font-display text-2xl sm:text-3xl font-extrabold text-white tabular-nums">
                     {formatCompactViews(stats.totalViews)}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-emerald-400 tabular-nums">
+                  <p className="text-[11px] text-emerald-400 tabular-nums">
                     {stats.subscribersCount} Subs
                   </p>
                 </div>
@@ -2884,14 +3457,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('requests')}
-                  className="rounded-2xl bg-[#141414] hover:bg-[#1a1a1d] border border-white/10 p-3 sm:p-4 space-y-1.5 text-left"
+                  className="rounded-[16px] bg-[#1A1A1A] hover:bg-[#202022] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.35)] p-4 sm:p-5 space-y-1.5 text-left transition-colors"
                 >
                   <Inbox className="w-5 h-5 text-[#E50914]" />
-                  <p className="text-[11px] sm:text-xs text-neutral-400">Requests &amp; Feedback</p>
-                  <p className="font-display text-xl sm:text-3xl font-extrabold text-white tabular-nums">
+                  <p className="text-xs text-neutral-400">Requests &amp; Feedback</p>
+                  <p className="font-display text-2xl sm:text-3xl font-extrabold text-white tabular-nums">
                     {stats.totalRequests + stats.totalFeedback}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-amber-400 tabular-nums">
+                  <p className="text-[11px] text-amber-400 tabular-nums">
                     {openInboxCount} awaiting review
                   </p>
                 </button>
@@ -2900,8 +3473,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             {dashboardV2 && (
               <div data-testid="admin-v2-dashboard" className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-4 space-y-1">
                     <div className="flex items-center justify-between text-neutral-400 text-xs">
                       <span>Total Users</span>
                       <Users className="w-4 h-4 text-[#E50914]" />
@@ -2911,7 +3484,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </p>
                   </div>
 
-                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
+                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-4 space-y-1">
                     <div className="flex items-center justify-between text-neutral-400 text-xs">
                       <span>Total Episodes</span>
                       <Clapperboard className="w-4 h-4 text-[#E50914]" />
@@ -2921,7 +3494,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </p>
                   </div>
 
-                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-3.5 space-y-1">
+                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-4 space-y-1">
                     <div className="flex items-center justify-between text-neutral-400 text-xs">
                       <span>Total Downloads</span>
                       <Download className="w-4 h-4 text-[#E50914]" />
@@ -2934,7 +3507,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTab('reports')}
-                    className="rounded-2xl bg-[#141414] hover:bg-[#1a1a1d] border border-white/10 p-3.5 space-y-1 text-left"
+                    className="rounded-[16px] bg-[#1A1A1A] hover:bg-[#202022] border border-white/10 p-4 space-y-1 text-left transition-colors"
                   >
                     <div className="flex items-center justify-between text-neutral-400 text-xs">
                       <span>Reports / Inbox</span>
@@ -2947,7 +3520,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
 
                 {/* Downloads Last 7 Days */}
-                <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
+                <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
                       <BarChart3 className="w-4 h-4 text-[#E50914]" />
@@ -2995,10 +3568,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
 
                 {/* Recent Reports & Recent Signups */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-5 space-y-3">
                     <div className="flex items-center justify-between">
-                      <h3 className="font-display text-sm font-bold text-white">
+                      <h3 className="font-display text-sm sm:text-base font-bold text-white">
                         Recent Reports (5)
                       </h3>
                       <button
@@ -3012,11 +3585,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     {dashboardV2.recentReports.length === 0 ? (
                       <p className="text-xs text-neutral-500">No reports yet.</p>
                     ) : (
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
                         {dashboardV2.recentReports.map((rep) => (
                           <div
                             key={rep.id}
-                            className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            className="rounded-xl bg-[#0F0F0F] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <p className="font-bold text-white truncate">{rep.title}</p>
@@ -3039,18 +3612,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     )}
                   </div>
 
-                  <div className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-2.5">
-                    <h3 className="font-display text-sm font-bold text-white">
+                  <div className="rounded-[16px] bg-[#1A1A1A] border border-white/10 p-5 space-y-3">
+                    <h3 className="font-display text-sm sm:text-base font-bold text-white">
                       Recent Signups (5)
                     </h3>
                     {dashboardV2.recentSignups.length === 0 ? (
                       <p className="text-xs text-neutral-500">No registered users yet.</p>
                     ) : (
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
                         {dashboardV2.recentSignups.map((u) => (
                           <div
                             key={u.id}
-                            className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            className="rounded-xl bg-[#0F0F0F] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <p className="font-bold text-white truncate">{u.name}</p>
@@ -3071,33 +3644,46 @@ export const AdminView: React.FC<AdminViewProps> = ({
             )}
 
             {/* Add YouTube Channel ID Card */}
-            <section className="rounded-2xl bg-[#141414] border border-white/10 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Youtube className="w-5 h-5 text-[#E50914]" />
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                    Add YouTube Channel ID
-                  </h2>
+            <section className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/30 flex items-center justify-center text-[#E50914]">
+                    <Youtube className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h2 className="font-display text-base sm:text-lg font-bold text-white">
+                      Add YouTube Channel ID
+                    </h2>
+                    <p className="text-xs text-neutral-400">
+                      Sync full-length movies directly from a verified YouTube channel
+                    </p>
+                  </div>
                 </div>
-                <span className="text-[11px] text-neutral-400">
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                    ytConfigured
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                      : 'bg-white/5 border-white/10 text-neutral-400'
+                  }`}
+                >
                   {ytConfigured ? 'YouTube API Active' : 'Configure key in Vault'}
                 </span>
               </div>
 
-              <form onSubmit={handleImportChannel} className="flex flex-col sm:flex-row gap-2.5">
+              <form onSubmit={handleImportChannel} className="flex flex-col sm:flex-row gap-3">
                 <input
                   type="text"
                   value={channelInput}
                   onChange={(e) => setChannelInput(e.target.value)}
                   placeholder="Paste YouTube channel ID or URL... e.g. UCk...8xyz"
-                  className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white"
+                  className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#0F0F0F] border border-white/15 focus:border-[#E50914] focus:outline-none text-sm text-white placeholder:text-neutral-500"
                 />
                 <select
                   value={channelCategory}
                   onChange={(e) =>
                     setChannelCategory(e.target.value as Exclude<CategoryKey, 'All'>)
                   }
-                  className="min-h-[46px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-white"
+                  className="min-h-[48px] px-3.5 rounded-xl bg-[#0F0F0F] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs sm:text-sm font-medium text-white"
                 >
                   {CATEGORIES.map((c) => (
                     <option key={c} value={c}>
@@ -3108,7 +3694,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <button
                   type="submit"
                   disabled={importingChannel || !channelInput.trim()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+                  className="min-h-[48px] px-5 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-[0_6px_18px_rgba(229,9,20,0.3)] shrink-0 transition-colors"
                 >
                   <span>{importingChannel ? 'Importing...' : 'Add Channel'}</span>
                   <Plus className="w-4 h-4" />
@@ -3120,7 +3706,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   {channels.map((ch) => (
                     <span
                       key={ch.id}
-                      className="text-[11px] text-neutral-300 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1"
+                      className="text-[11px] text-neutral-300 bg-[#0F0F0F] border border-white/10 rounded-lg px-3 py-1.5"
                     >
                       {ch.title} ({ch.importedCount} imported)
                     </span>
@@ -3130,15 +3716,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </section>
 
             {/* Quick Manage Movies */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-lg font-bold text-white">
-                  Manage Movies
-                </h2>
+            <section className="rounded-[16px] bg-[#1A1A1A] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.4)] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-white">
+                    Manage Movies
+                  </h2>
+                  <p className="text-xs text-neutral-400">
+                    Quick approval, view stats &amp; catalog management
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setActiveTab('movies')}
-                  className="px-3 py-1.5 rounded-lg bg-[#1C1C1E] hover:bg-[#27272A] border border-white/10 text-xs font-semibold text-[#ff6b72]"
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0F0F0F] hover:bg-[#262629] border border-white/15 text-xs font-bold text-[#ff6b72] transition-colors"
                 >
                   Add / View all →
                 </button>
@@ -3148,14 +3739,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 {movies.slice(0, 6).map((movie) => (
                   <div
                     key={movie.id}
-                    className="rounded-2xl bg-[#141414] border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center gap-3"
+                    className="rounded-xl bg-[#0F0F0F] border border-white/10 hover:border-white/20 p-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors"
                   >
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <img
                         src={resolvePosterUrl(movie.posterUrl, movie.category)}
                         alt={movie.title}
                         referrerPolicy="no-referrer"
-                        className="w-20 h-14 rounded-xl object-cover shrink-0 bg-neutral-900"
+                        className="w-20 h-14 rounded-lg object-cover shrink-0 bg-neutral-900"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -3172,9 +3763,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             {movie.approved ? 'Approved' : 'Pending'}
                           </span>
                         </div>
-                        <p className="text-[11px] text-neutral-400 mt-0.5 truncate">
-                          {movie.category} · {movie.durationLabel} · Cast:{' '}
-                          {movie.cast?.length || 0}
+                        <p className="text-[11px] text-neutral-400 mt-0.5 truncate tabular-nums">
+                          {movie.category} · {movie.durationLabel} · {(movie.views || 0).toLocaleString()} views · Cast: {movie.cast?.length || 0}
                         </p>
                       </div>
                     </div>
@@ -3185,10 +3775,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         onClick={() =>
                           handleMovieToggle(movie, { approved: !movie.approved })
                         }
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
                           movie.approved
-                            ? 'bg-neutral-700 text-neutral-200'
-                            : 'bg-emerald-600 text-white'
+                            ? 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -3198,7 +3788,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteMovie(movie)}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-xs font-semibold inline-flex items-center gap-1"
+                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Delete</span>
@@ -6067,9 +6657,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       {/* Admin Bottom Navigation (11 responsive tabs: 6x2 on mobile, 11x1 on desktop) */}
       <nav
         aria-label="Admin navigation"
-        className="fixed bottom-0 inset-x-0 z-40 bg-[#0F0F10]/95 backdrop-blur-md border-t border-white/10"
+        className="fixed bottom-0 inset-x-0 z-40 bg-[#141414]/95 backdrop-blur-md border-t border-white/10 shadow-[0_-8px_24px_rgba(0,0,0,0.6)]"
       >
-        <div className="w-full grid grid-cols-6 md:grid-cols-11 py-1.5 md:py-0 md:h-16">
+        <div className="w-full max-w-[1440px] mx-auto grid grid-cols-6 md:grid-cols-11 py-1.5 md:py-0 md:h-[68px]">
           {(
             [
               { key: 'dashboard', label: 'Dashboard', icon: Layers, badge: 0 },
@@ -6092,10 +6682,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 type="button"
                 onClick={() => setActiveTab(key)}
                 data-testid={`admin-tab-${key}`}
-                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  active ? 'text-[#E50914]' : 'text-neutral-400 hover:text-white'
+                className={`relative min-h-[46px] flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
+                  active
+                    ? 'text-[#E50914]'
+                    : 'text-neutral-400 hover:text-white'
                 }`}
               >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="hidden md:block absolute top-0 inset-x-4 h-[2px] rounded-full bg-[#E50914]"
+                  />
+                )}
                 <Icon className="w-4 h-4 md:w-5 md:h-5" />
                 <span className="whitespace-nowrap">{label}</span>
                 {badge > 0 && (

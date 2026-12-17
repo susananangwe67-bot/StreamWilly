@@ -574,6 +574,11 @@ export interface AdminAnalyticsPayload {
   newestGuests: AdminAnalyticsGuestItem[];
   totalViews: number;
   mostWatched: Record<AnalyticsPeriod, AdminAnalyticsTopTitleItem[]>;
+  viewsLast7Days?: Array<{
+    date: string;
+    label: string;
+    count: number;
+  }>;
   supabaseTablesMissing?: {
     profiles: boolean;
     views: boolean;

@@ -247,6 +247,36 @@ export function computeMostWatched(params: {
     .slice(0, limitCount);
 }
 
+export function computeViewsLast7Days(
+  views: ViewRecord[],
+  nowMs = Date.now()
+): Array<{ date: string; label: string; count: number }> {
+  const countsByDate = new Map<string, number>();
+  for (const v of views) {
+    const ts = Date.parse(v.created_at);
+    if (!Number.isFinite(ts)) continue;
+    const key = new Date(ts).toISOString().slice(0, 10);
+    countsByDate.set(key, (countsByDate.get(key) || 0) + 1);
+  }
+
+  const days: Array<{ date: string; label: string; count: number }> = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const dayMs = nowMs - offset * 86_400_000;
+    const d = new Date(dayMs);
+    const date = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString('en-US', {
+      weekday: 'short',
+      timeZone: 'UTC',
+    });
+    days.push({
+      date,
+      label,
+      count: countsByDate.get(date) || 0,
+    });
+  }
+  return days;
+}
+
 export function buildAdminAnalyticsPayload(params: {
   profiles: AnalyticsProfileRow[];
   views: ViewRecord[];
@@ -300,6 +330,7 @@ export function buildAdminAnalyticsPayload(params: {
         limitCount: 5,
       }),
     },
+    viewsLast7Days: computeViewsLast7Days(params.views, nowMs),
     supabaseTablesMissing: params.supabaseTablesMissing,
   };
 }
