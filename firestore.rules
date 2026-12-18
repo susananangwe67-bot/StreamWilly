@@ -86,6 +86,54 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidLiveRoom(data) {
+      return data.keys().hasAll(['roomName', 'hostId', 'hostUsername', 'title', 'viewersCount', 'likesCount', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomName', 'hostId', 'hostUsername', 'title', 'viewersCount', 'likesCount', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.roomName) &&
+        isValidId(data.hostId) &&
+        data.hostUsername is string && data.hostUsername.size() >= 1 && data.hostUsername.size() <= 40 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.viewersCount is number && data.viewersCount >= 0 && data.viewersCount <= 10000000 &&
+        data.likesCount is number && data.likesCount >= 0 && data.likesCount <= 100000000 &&
+        data.status in ['live', 'ended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveChatMessage(data) {
+      return data.keys().hasAll(['roomId', 'userId', 'authorName', 'text', 'giftKey', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['roomId', 'userId', 'authorName', 'text', 'giftKey', 'visibility', 'createdAt']) &&
+        isValidId(data.roomId) &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+        data.giftKey in ['none', 'rose', 'lion', 'crown'] &&
+        data.visibility == 'public' &&
+        data.createdAt == request.time;
+    }
+
+    function isValidLiveGift(data) {
+      return data.keys().hasAll(['roomId', 'senderId', 'senderName', 'giftKey', 'coins', 'createdAt']) &&
+        data.keys().hasOnly(['roomId', 'senderId', 'senderName', 'giftKey', 'coins', 'createdAt']) &&
+        isValidId(data.roomId) &&
+        isValidId(data.senderId) &&
+        data.senderId == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+        data.giftKey in ['rose', 'lion', 'crown'] &&
+        data.coins is number && data.coins in [1, 50, 100] &&
+        data.createdAt == request.time;
+    }
+
+    function isValidCreatorFollow(data) {
+      return data.keys().hasAll(['followerId', 'hostId', 'createdAt']) &&
+        data.keys().hasOnly(['followerId', 'hostId', 'createdAt']) &&
+        isValidId(data.followerId) &&
+        data.followerId == request.auth.uid &&
+        isValidId(data.hostId) &&
+        data.createdAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isVerified() && (request.auth.uid == adminUid || isAdmin());
       allow list: if isAdmin();
@@ -136,6 +184,52 @@ service cloud.firestore {
         incoming().userId == existing().userId && incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /liveRooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerified() && (existing().status == 'live' || existing().hostId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().status == 'live' || existing().hostId == request.auth.uid || isAdmin());
+      allow create: if isValidId(roomId) && isVerified() && isValidLiveRoom(incoming()) &&
+        incoming().hostId == request.auth.uid &&
+        incoming().status == 'live' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId) && isVerified() && isValidLiveRoom(incoming()) &&
+        existing().status == 'live' &&
+        incoming().hostId == existing().hostId &&
+        incoming().roomName == existing().roomName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().hostId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'viewersCount', 'likesCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(roomId) && (existing().hostId == request.auth.uid || isAdmin());
+    }
+
+    match /liveChat/{messageId} {
+      allow get: if isValidId(messageId) && isVerified() && isValidId(existing().roomId) && existing().visibility == 'public';
+      allow list: if isVerified() && existing().visibility == 'public';
+      allow create: if isValidId(messageId) && isVerified() && isValidLiveChatMessage(incoming());
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isVerified() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /liveGifts/{giftId} {
+      allow get: if isValidId(giftId) && isVerified() && (existing().senderId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().senderId == request.auth.uid || isAdmin());
+      allow create: if isValidId(giftId) && isVerified() && isValidLiveGift(incoming());
+      allow update: if false;
+      allow delete: if isValidId(giftId) && isAdmin();
+    }
+
+    match /creatorFollows/{followId} {
+      allow get: if isValidId(followId) && isVerified() && (existing().followerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().followerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(followId) && isVerified() && isValidCreatorFollow(incoming());
+      allow update: if false;
+      allow delete: if isValidId(followId) && isVerified() && (existing().followerId == request.auth.uid || isAdmin());
     }
   }
 }

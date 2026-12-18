@@ -58,17 +58,32 @@ import type {
   Episode,
   FeedbackCategory,
   FeedbackEntry,
+  LiveChatMessage,
+  LiveGiftEvent,
+  LiveGiftKey,
+  LiveGuestSlot,
+  LiveRoomItem,
   LocalAd,
   MovieItem,
   MovieRequestEntry,
   ReportReason,
   SeriesItem,
   TitleComment,
+  UserLiveStats,
   VideoSourceType,
   ViewRecord,
   ViewerProfile,
   WatchProgressItem,
 } from './src/types/streamwilly';
+import {
+  buildJitsiEmbedUrl,
+  canUserGoLive,
+  clampLiveGuests,
+  createJitsiRoomName,
+  getLiveGiftMeta,
+  MAX_LIVE_GUESTS,
+  sanitizeLiveUsername,
+} from './src/utils/liveStream';
 import {
   buildAdClickHref,
   isLocalAdExpired,
@@ -1445,6 +1460,429 @@ async function startServer() {
     store.requests.unshift(entry);
     saveStore(store);
     res.status(201).json({ request: entry });
+  });
+
+  // ============================================================================
+  // FUNZONE LIVE (100% TikTok-Style Live via Jitsi IFrame + StreamWilly DB Chat/Gifts/Coins)
+  // ============================================================================
+
+  const getOrCreateLiveStats = (
+    userId: string,
+    displayName?: string
+  ): UserLiveStats => {
+    if (!store.liveUserStats) store.liveUserStats = {};
+    const cleanId = String(userId || '').trim() || 'guest';
+    const existing = store.liveUserStats[cleanId];
+    if (existing) {
+      if (displayName && displayName.trim() && existing.displayName === 'Viewer') {
+        existing.displayName = displayName.trim().slice(0, 40);
+      }
+      return existing;
+    }
+    const safeName =
+      String(displayName || '').trim().slice(0, 40) || 'StreamWilly Viewer';
+    const created: UserLiveStats = {
+      userId: cleanId,
+      username: sanitizeLiveUsername(safeName),
+      displayName: safeName,
+      avatarUrl: '/icon-192.png',
+      followersCount: 0,
+      level: 1,
+      coins: 250,
+      followingHostIds: [],
+    };
+    store.liveUserStats[cleanId] = created;
+    return created;
+  };
+
+  app.get('/api/live/rooms', (req, res) => {
+    const viewerId = String(req.query.viewerId || 'guest').trim() || 'guest';
+    const viewerName = String(req.query.viewerName || '').trim();
+    const stats = getOrCreateLiveStats(viewerId, viewerName);
+    const activeRooms = (store.liveRooms || [])
+      .filter((r) => r.status === 'live')
+      .sort((a, b) => b.viewersCount - a.viewersCount);
+    const eligibility = canUserGoLive({
+      followersCount: stats.followersCount,
+      level: stats.level,
+    });
+    res.json({
+      rooms: activeRooms,
+      userStats: stats,
+      eligibility,
+    });
+  });
+
+  app.get('/api/live/rooms/:id', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const viewerId = String(req.query.viewerId || 'guest').trim() || 'guest';
+    const viewerName = String(req.query.viewerName || '').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Live room not found.' });
+      return;
+    }
+    const stats = getOrCreateLiveStats(viewerId, viewerName);
+    const messages = (store.liveChat || [])
+      .filter((m) => m.roomId === roomId)
+      .slice(-40);
+    const recentGifts = (store.liveGifts || [])
+      .filter((g) => g.roomId === roomId)
+      .slice(-15);
+    res.json({
+      room,
+      messages,
+      recentGifts,
+      userStats: stats,
+      isFollowingHost: stats.followingHostIds.includes(room.hostId),
+    });
+  });
+
+  app.post('/api/live/go-live', (req, res) => {
+    const userId = String(req.body?.userId || 'guest').trim() || 'guest';
+    const displayName =
+      String(req.body?.displayName || 'Creator').trim().slice(0, 40) || 'Creator';
+    const rawUsername = String(req.body?.username || displayName).trim();
+    const title =
+      String(req.body?.title || `${displayName} is Live!`).trim().slice(0, 120) ||
+      `${displayName} is Live!`;
+
+    const stats = getOrCreateLiveStats(userId, displayName);
+    const eligibility = canUserGoLive({
+      followersCount: stats.followersCount,
+      level: stats.level,
+    });
+
+    if (!eligibility.eligible) {
+      res.status(403).json({
+        error: eligibility.lockedMessage,
+        eligibility,
+        userStats: stats,
+      });
+      return;
+    }
+
+    const roomName = createJitsiRoomName(rawUsername);
+    const jitsiUrl = buildJitsiEmbedUrl({
+      roomName,
+      displayName,
+      startWithAudioMuted: false,
+      startWithVideoMuted: false,
+    });
+
+    const newRoom: LiveRoomItem = {
+      id: `live-${crypto.randomUUID().slice(0, 8)}`,
+      roomName,
+      jitsiUrl,
+      hostId: userId,
+      hostUsername: sanitizeLiveUsername(rawUsername),
+      hostName: displayName,
+      hostAvatar: String(req.body?.avatarUrl || '').trim() || '/src/assets/images/live_host_amina_1797605931500.jpg',
+      hostPosterUrl:
+        String(req.body?.avatarUrl || '').trim() ||
+        '/src/assets/images/live_host_amina_1797605931500.jpg',
+      title,
+      viewersCount: 1,
+      likesCount: 0,
+      hostFollowersCount: stats.followersCount,
+      status: 'live',
+      guests: [],
+      startedAt: new Date().toISOString(),
+    };
+
+    if (!store.liveRooms) store.liveRooms = [];
+    store.liveRooms.unshift(newRoom);
+    if (!store.liveChat) store.liveChat = [];
+    store.liveChat.push({
+      id: `lchat-${crypto.randomUUID().slice(0, 8)}`,
+      roomId: newRoom.id,
+      userId: 'system',
+      authorName: 'StreamWilly',
+      text: `${displayName} started a Live! Welcome!`,
+      createdAt: new Date().toISOString(),
+    });
+    saveStore(store);
+
+    res.status(201).json({
+      room: newRoom,
+      jitsiUrl,
+      userStats: stats,
+    });
+  });
+
+  app.post('/api/live/rooms/:id/join', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const viewerId = String(req.body?.viewerId || 'guest').trim() || 'guest';
+    const viewerName = String(req.body?.viewerName || 'Viewer').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId && r.status === 'live');
+    if (!room) {
+      res.status(404).json({ error: 'Live stream has ended.' });
+      return;
+    }
+
+    const isHost = room.hostId === viewerId;
+    if (!isHost) {
+      room.viewersCount = Math.max(1, (room.viewersCount || 0) + 1);
+      saveStore(store);
+    }
+
+    const stats = getOrCreateLiveStats(viewerId, viewerName);
+    const jitsiUrl = buildJitsiEmbedUrl({
+      roomName: room.roomName,
+      displayName: viewerName || stats.displayName,
+      startWithAudioMuted: !isHost,
+      startWithVideoMuted: !isHost,
+    });
+
+    res.json({
+      room,
+      jitsiUrl,
+      userStats: stats,
+      isHost,
+      isFollowingHost: stats.followingHostIds.includes(room.hostId),
+    });
+  });
+
+  app.post('/api/live/rooms/:id/end', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Live room not found.' });
+      return;
+    }
+    room.status = 'ended';
+    saveStore(store);
+    res.json({ ok: true, room });
+  });
+
+  app.post('/api/live/rooms/:id/guests', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId && r.status === 'live');
+    if (!room) {
+      res.status(404).json({ error: 'Live room not found.' });
+      return;
+    }
+
+    const action = String(req.body?.action || 'invite');
+    if (action === 'toggle_camera' || action === 'toggle_mic') {
+      const guestId = String(req.body?.guestId || '').trim();
+      room.guests = room.guests.map((g) => {
+        if (g.id !== guestId) return g;
+        return action === 'toggle_camera'
+          ? { ...g, cameraOn: !g.cameraOn }
+          : { ...g, micMuted: !g.micMuted };
+      });
+      saveStore(store);
+      res.json({ room, guests: room.guests });
+      return;
+    }
+
+    if (action === 'remove') {
+      const guestId = String(req.body?.guestId || '').trim();
+      room.guests = room.guests.filter((g) => g.id !== guestId);
+      saveStore(store);
+      res.json({ room, guests: room.guests });
+      return;
+    }
+
+    if (room.guests.length >= MAX_LIVE_GUESTS) {
+      res.status(400).json({
+        error: `Maximum ${MAX_LIVE_GUESTS} guests reached.`,
+        guests: room.guests,
+      });
+      return;
+    }
+
+    const displayName =
+      String(req.body?.displayName || '').trim().slice(0, 28) ||
+      `Guest ${room.guests.length + 1}`;
+    const guestId =
+      String(req.body?.guestId || '').trim() || `guest-${crypto.randomUUID().slice(0, 6)}`;
+    if (!room.guests.some((g) => g.id === guestId)) {
+      const guestSlot: LiveGuestSlot = {
+        id: guestId,
+        username: sanitizeLiveUsername(displayName),
+        displayName,
+        avatarUrl:
+          room.guests.length % 2 === 0
+            ? '/src/assets/images/live_guest_zainab_1797605931231.jpg'
+            : '/src/assets/images/live_guest_baraka_1797605930793.jpg',
+        cameraOn: Boolean(req.body?.cameraOn),
+        micMuted: false,
+      };
+      room.guests = clampLiveGuests([...room.guests, guestSlot]);
+      saveStore(store);
+    }
+
+    res.json({ room, guests: room.guests });
+  });
+
+  app.post('/api/live/rooms/:id/chat', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId && r.status === 'live');
+    if (!room) {
+      res.status(404).json({ error: 'Live room not found.' });
+      return;
+    }
+    const userId = String(req.body?.userId || 'guest').trim() || 'guest';
+    const authorName =
+      String(req.body?.authorName || 'Viewer').trim().slice(0, 50) || 'Viewer';
+    const text = String(req.body?.text || '').trim().slice(0, 300);
+    if (!text) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+
+    const msg: LiveChatMessage = {
+      id: `lchat-${crypto.randomUUID().slice(0, 8)}`,
+      roomId,
+      userId,
+      authorName,
+      text,
+      createdAt: new Date().toISOString(),
+    };
+    if (!store.liveChat) store.liveChat = [];
+    store.liveChat.push(msg);
+    if (store.liveChat.length > 500) {
+      store.liveChat = store.liveChat.slice(-500);
+    }
+    saveStore(store);
+
+    const messages = store.liveChat.filter((m) => m.roomId === roomId).slice(-40);
+    res.status(201).json({ message: msg, messages });
+  });
+
+  app.post('/api/live/rooms/:id/gift', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId && r.status === 'live');
+    if (!room) {
+      res.status(404).json({ error: 'Live room not found.' });
+      return;
+    }
+    const senderId = String(req.body?.senderId || 'guest').trim() || 'guest';
+    const senderName =
+      String(req.body?.senderName || 'Viewer').trim().slice(0, 50) || 'Viewer';
+    const rawGift = String(req.body?.giftKey || 'rose').trim() as LiveGiftKey;
+    const giftMeta = getLiveGiftMeta(rawGift);
+
+    const stats = getOrCreateLiveStats(senderId, senderName);
+    if (stats.coins < giftMeta.coins) {
+      res.status(400).json({
+        error: `Not enough coins for ${giftMeta.label} (${giftMeta.coins} coins).`,
+        userStats: stats,
+      });
+      return;
+    }
+
+    stats.coins -= giftMeta.coins;
+    const hostStats = store.liveUserStats?.[room.hostId];
+    if (hostStats) {
+      hostStats.coins += giftMeta.coins;
+    }
+
+    const giftEvent: LiveGiftEvent = {
+      id: `lgift-${crypto.randomUUID().slice(0, 8)}`,
+      roomId,
+      senderId,
+      senderName,
+      giftKey: giftMeta.key,
+      coins: giftMeta.coins,
+      createdAt: new Date().toISOString(),
+    };
+
+    const msg: LiveChatMessage = {
+      id: `lchat-${crypto.randomUUID().slice(0, 8)}`,
+      roomId,
+      userId: senderId,
+      authorName: senderName,
+      text: `Sent ${giftMeta.label} ${giftMeta.emoji}`,
+      giftKey: giftMeta.key,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (!store.liveGifts) store.liveGifts = [];
+    store.liveGifts.push(giftEvent);
+    if (store.liveGifts.length > 300) {
+      store.liveGifts = store.liveGifts.slice(-300);
+    }
+
+    if (!store.liveChat) store.liveChat = [];
+    store.liveChat.push(msg);
+    saveStore(store);
+
+    const messages = store.liveChat.filter((m) => m.roomId === roomId).slice(-40);
+    res.status(201).json({
+      giftEvent,
+      message: msg,
+      messages,
+      userStats: stats,
+    });
+  });
+
+  app.post('/api/live/rooms/:id/like', (req, res) => {
+    const roomId = String(req.params.id || '').trim();
+    const room = (store.liveRooms || []).find((r) => r.id === roomId && r.status === 'live');
+    if (!room) {
+      res.status(404).json({ error: 'Live room not found.' });
+      return;
+    }
+    const delta = Math.max(1, Math.min(10, Number(req.body?.count) || 1));
+    room.likesCount = (room.likesCount || 0) + delta;
+    saveStore(store);
+    res.json({ likesCount: room.likesCount });
+  });
+
+  app.post('/api/live/follow', (req, res) => {
+    const viewerId = String(req.body?.viewerId || 'guest').trim() || 'guest';
+    const hostId = String(req.body?.hostId || '').trim();
+    if (!hostId) {
+      res.status(400).json({ error: 'hostId is required.' });
+      return;
+    }
+    const stats = getOrCreateLiveStats(viewerId);
+    const already = stats.followingHostIds.includes(hostId);
+    const following = !already;
+    stats.followingHostIds = following
+      ? [...stats.followingHostIds, hostId]
+      : stats.followingHostIds.filter((id) => id !== hostId);
+
+    let updatedFollowers = 0;
+    for (const room of store.liveRooms || []) {
+      if (room.hostId === hostId) {
+        room.hostFollowersCount = Math.max(
+          0,
+          (room.hostFollowersCount || 0) + (following ? 1 : -1)
+        );
+        updatedFollowers = room.hostFollowersCount;
+      }
+    }
+    if (store.liveUserStats?.[hostId]) {
+      const target = store.liveUserStats[hostId];
+      target.followersCount = Math.max(
+        0,
+        target.followersCount + (following ? 1 : -1)
+      );
+      if (target.followersCount >= 20 && target.level < 2) {
+        target.level = 2;
+      }
+      updatedFollowers = target.followersCount;
+    }
+
+    saveStore(store);
+    res.json({
+      following,
+      hostFollowersCount: updatedFollowers,
+      userStats: stats,
+    });
+  });
+
+  app.post('/api/live/coins/topup', (req, res) => {
+    const userId = String(req.body?.userId || 'guest').trim() || 'guest';
+    const amount = Math.max(10, Math.min(2000, Math.floor(Number(req.body?.amount) || 100)));
+    const stats = getOrCreateLiveStats(userId);
+    stats.coins += amount;
+    saveStore(store);
+    res.json({ userStats: stats });
   });
 
   // ============================================================================

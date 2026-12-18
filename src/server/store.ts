@@ -14,6 +14,9 @@ import type {
   DownloadHistoryItem,
   FeedbackEntry,
   HeroBannerConfig,
+  LiveChatMessage,
+  LiveGiftEvent,
+  LiveRoomItem,
   LocalAd,
   MovieItem,
   MovieRequestEntry,
@@ -27,6 +30,7 @@ import type {
   SubscriptionRecord,
   TitleComment,
   TitleLikeRecord,
+  UserLiveStats,
   ViewRecord,
   ViewerProfile,
   VisitorRecord,
@@ -83,6 +87,10 @@ export interface PersistentStore {
   frontPageOverrides?: Record<string, boolean>;
   vault?: AdminVaultConfig;
   subtitles?: MovieSubtitleTrack[];
+  liveRooms?: LiveRoomItem[];
+  liveChat?: LiveChatMessage[];
+  liveGifts?: LiveGiftEvent[];
+  liveUserStats?: Record<string, UserLiveStats>;
   stats: {
     baseSubscribers: number;
     baseViews: number;
@@ -97,6 +105,109 @@ const IMG_NIGHTBOUND = '/src/assets/images/series_nightbound_1796499196494.jpg';
 const IMG_NOLLYWOOD = '/src/assets/images/poster_nollywood_drama_1796499197675.jpg';
 const IMG_BOLLYWOOD = '/src/assets/images/poster_bollywood_action_1796499197998.jpg';
 const IMG_KENYAN = '/src/assets/images/poster_kenyan_thriller_1796499198424.jpg';
+const IMG_LIVE_AMINA = '/src/assets/images/live_host_amina_1797605931500.jpg';
+const IMG_LIVE_ZAINAB = '/src/assets/images/live_guest_zainab_1797605931231.jpg';
+const IMG_LIVE_BARAKA = '/src/assets/images/live_guest_baraka_1797605930793.jpg';
+const IMG_LIVE_JUMA = '/src/assets/images/live_host_juma_1797605932111.jpg';
+
+function createInitialLiveRooms(): LiveRoomItem[] {
+  const nowIso = new Date().toISOString();
+  return [
+    {
+      id: 'live-amina-4821',
+      roomName: 'StreamWilly-amina-4821',
+      jitsiUrl:
+        'https://meet.jit.si/StreamWilly-amina-4821#config.prejoinConfig.enabled=false&config.startWithAudioMuted=true&config.startWithVideoMuted=true&config.toolbarButtons=[]&interfaceConfig.SHOW_JITSI_WATERMARK=false&interfaceConfig.TOOLBAR_BUTTONS=[]',
+      hostId: 'host-amina-tz',
+      hostUsername: 'amina_tz',
+      hostName: 'Amina Vibes',
+      hostAvatar: IMG_LIVE_AMINA,
+      hostPosterUrl: IMG_LIVE_AMINA,
+      title: 'Bongo Cinema Talk & Late Night Chill 🔴',
+      viewersCount: 1240,
+      likesCount: 3820,
+      hostFollowersCount: 148,
+      status: 'live',
+      guests: [
+        {
+          id: 'guest-zainab-1',
+          username: 'zainab_ke',
+          displayName: 'Zainab',
+          avatarUrl: IMG_LIVE_ZAINAB,
+          cameraOn: true,
+          micMuted: false,
+        },
+        {
+          id: 'guest-baraka-2',
+          username: 'baraka_pro',
+          displayName: 'Baraka',
+          avatarUrl: IMG_LIVE_BARAKA,
+          cameraOn: false,
+          micMuted: false,
+        },
+      ],
+      startedAt: nowIso,
+    },
+    {
+      id: 'live-juma-7394',
+      roomName: 'StreamWilly-juma-7394',
+      jitsiUrl:
+        'https://meet.jit.si/StreamWilly-juma-7394#config.prejoinConfig.enabled=false&config.startWithAudioMuted=true&config.startWithVideoMuted=true&config.toolbarButtons=[]&interfaceConfig.SHOW_JITSI_WATERMARK=false&interfaceConfig.TOOLBAR_BUTTONS=[]',
+      hostId: 'host-juma-ke',
+      hostUsername: 'juma_reacts',
+      hostName: 'Juma Reacts',
+      hostAvatar: IMG_LIVE_BARAKA,
+      hostPosterUrl: IMG_LIVE_BARAKA,
+      title: 'Movie Breakdown + Listener Q&A',
+      viewersCount: 486,
+      likesCount: 910,
+      hostFollowersCount: 64,
+      status: 'live',
+      guests: [
+        {
+          id: 'guest-neema-1',
+          username: 'neema_star',
+          displayName: 'Neema',
+          avatarUrl: IMG_LIVE_ZAINAB,
+          cameraOn: false,
+          micMuted: true,
+        },
+      ],
+      startedAt: nowIso,
+    },
+  ];
+}
+
+function createInitialLiveChat(): LiveChatMessage[] {
+  const nowIso = new Date().toISOString();
+  return [
+    {
+      id: 'lchat-seed-1',
+      roomId: 'live-amina-4821',
+      userId: 'seed-v1',
+      authorName: 'Neema TZ',
+      text: 'Karibu sana Live! Sound iko safi 🔥',
+      createdAt: nowIso,
+    },
+    {
+      id: 'lchat-seed-2',
+      roomId: 'live-amina-4821',
+      userId: 'seed-v2',
+      authorName: 'Musa Film',
+      text: 'Sent a Rose 🌹',
+      giftKey: 'rose',
+      createdAt: nowIso,
+    },
+    {
+      id: 'lchat-seed-3',
+      roomId: 'live-juma-7394',
+      userId: 'seed-v3',
+      authorName: 'Asha',
+      text: 'Love the breakdown tonight!',
+      createdAt: nowIso,
+    },
+  ];
+}
 
 function createSeedStore(): PersistentStore {
   const now = Date.now();
@@ -360,6 +471,10 @@ function createSeedStore(): PersistentStore {
     frontPageOverrides: {},
     vault: { ...EMPTY_ADMIN_VAULT },
     subtitles: [],
+    liveRooms: createInitialLiveRooms(),
+    liveChat: createInitialLiveChat(),
+    liveGifts: [],
+    liveUserStats: {},
     adminSessionSecret: crypto.randomBytes(32).toString('hex'),
     stats: {
       baseSubscribers: 0,
@@ -499,6 +614,17 @@ export function loadStore(): PersistentStore {
           ? parsed.frontPageOverrides
           : {},
       vault,
+      liveRooms: Array.isArray(parsed.liveRooms)
+        ? parsed.liveRooms
+        : createInitialLiveRooms(),
+      liveChat: Array.isArray(parsed.liveChat)
+        ? parsed.liveChat
+        : createInitialLiveChat(),
+      liveGifts: Array.isArray(parsed.liveGifts) ? parsed.liveGifts : [],
+      liveUserStats:
+        parsed.liveUserStats && typeof parsed.liveUserStats === 'object'
+          ? parsed.liveUserStats
+          : {},
       stats: {
         baseSubscribers:
           parsed.stats?.baseSubscribers === 1240

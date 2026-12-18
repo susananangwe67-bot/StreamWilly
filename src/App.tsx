@@ -1962,44 +1962,17 @@ export default function App() {
             <Suspense
               fallback={
                 <div className="min-h-[70vh] bg-[#0A0A0A] p-4 space-y-4">
-                  <div className="h-8 w-40 rounded-lg bg-white/10 animate-pulse" />
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {Array.from({ length: 6 }).map((_, i) => (
-                      <div
-                        key={i}
-                        className="aspect-[3/4] rounded-xl bg-white/10 animate-pulse"
-                      />
-                    ))}
-                  </div>
+                  <div className="h-10 rounded-2xl bg-white/10 animate-pulse" />
+                  <div className="h-14 rounded-2xl bg-[#E50914]/25 animate-pulse" />
+                  <div className="h-24 rounded-2xl bg-white/10 animate-pulse" />
                 </div>
               }
             >
               <FunZoneView
-              trailers={nonKidsTrailers}
-              uploadedMovies={mainCatalogMovies}
-              uploadedSeries={mainCatalogSeries}
-              trailerEngagement={trailerEngagement}
-              viewerId={viewerId}
-              viewerName={viewerName}
-              requestedTrailerIds={requestedTrailerIds}
-              onTrailerRequested={(id) => handleTrailerRequested(id)}
-              onWatchFullMovie={(movie) => openMovieWithAdGate(movie, false)}
-              onWatchFullSeries={(ser) => openSeriesPage(ser)}
-              onTrailerEngagementUpdate={handleTrailerEngagementUpdate}
-              onTrackTrailerPlay={(trl) =>
-                trackPlayView({
-                  movieId: trl.id,
-                  title: trl.title,
-                  category: trl.funZoneCategory || trl.category,
-                  posterUrl: trl.posterUrl,
-                  itemType:
-                    trl.typeLabel === 'Series' || trl.mediaType === 'tv'
-                      ? 'series'
-                      : 'trailer',
-                })
-              }
-              onShowToast={showToast}
-            />
+                viewerId={viewerId}
+                viewerName={viewerName}
+                onShowToast={showToast}
+              />
             </Suspense>
           )}
 

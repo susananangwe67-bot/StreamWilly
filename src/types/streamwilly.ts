@@ -682,4 +682,70 @@ export interface LiveVisitorsPayload {
   setupSql: string;
 }
 
+export type LiveGiftKey = 'rose' | 'lion' | 'crown';
 
+export interface LiveGiftMeta {
+  key: LiveGiftKey;
+  label: string;
+  emoji: string;
+  coins: number;
+}
+
+export interface LiveGuestSlot {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  cameraOn: boolean;
+  micMuted: boolean;
+}
+
+export interface LiveChatMessage {
+  id: string;
+  roomId: string;
+  userId: string;
+  authorName: string;
+  authorAvatar?: string;
+  text: string;
+  giftKey?: LiveGiftKey;
+  createdAt: string;
+}
+
+export interface LiveGiftEvent {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  giftKey: LiveGiftKey;
+  coins: number;
+  createdAt: string;
+}
+
+export interface LiveRoomItem {
+  id: string;
+  roomName: string;
+  jitsiUrl: string;
+  hostId: string;
+  hostUsername: string;
+  hostName: string;
+  hostAvatar: string;
+  hostPosterUrl: string;
+  title: string;
+  viewersCount: number;
+  likesCount: number;
+  hostFollowersCount: number;
+  status: 'live' | 'ended';
+  guests: LiveGuestSlot[];
+  startedAt: string;
+}
+
+export interface UserLiveStats {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  followersCount: number;
+  level: number;
+  coins: number;
+  followingHostIds: string[];
+}

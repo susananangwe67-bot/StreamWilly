@@ -7,7 +7,7 @@ const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
 const draftPath = path.resolve(process.cwd(), 'DRAFT_firestore.rules');
 const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
 
-test('firebase-blueprint.json covers comments, likes, subscriptions, feedback, requests', () => {
+test('firebase-blueprint.json covers comments, likes, subscriptions, feedback, requests, and live collections', () => {
   const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf8'));
   const paths = Object.keys(blueprint.firestore || {});
   assert.ok(paths.includes('/comments/{commentId}'));
@@ -15,6 +15,10 @@ test('firebase-blueprint.json covers comments, likes, subscriptions, feedback, r
   assert.ok(paths.includes('/subscriptions/{subscriptionId}'));
   assert.ok(paths.includes('/feedback/{feedbackId}'));
   assert.ok(paths.includes('/requests/{requestId}'));
+  assert.ok(paths.includes('/liveRooms/{roomId}'));
+  assert.ok(paths.includes('/liveChat/{messageId}'));
+  assert.ok(paths.includes('/liveGifts/{giftId}'));
+  assert.ok(paths.includes('/creatorFollows/{followId}'));
 });
 
 test('Firestore rules enforce default deny, verified email, size limits, and no blanket reads', () => {

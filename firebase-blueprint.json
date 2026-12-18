@@ -130,7 +130,7 @@
     },
     "MovieRequest": {
       "title": "MovieRequest",
-      "description": "Movie or Series request triggered from FunZone Trailers.",
+      "description": "Movie or Series request submitted to Admin.",
       "type": "object",
       "properties": {
         "userId": {
@@ -165,6 +165,156 @@
         }
       },
       "required": ["userId", "requesterName", "trailerId", "title", "status", "createdAt"]
+    },
+    "LiveRoom": {
+      "title": "LiveRoom",
+      "description": "FunZone live stream broadcast room hosted via Jitsi.",
+      "type": "object",
+      "properties": {
+        "roomName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "viewersCount": {
+          "type": "number"
+        },
+        "likesCount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["live", "ended"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomName", "hostId", "hostUsername", "title", "viewersCount", "likesCount", "status", "createdAt", "updatedAt"]
+    },
+    "LiveChatMessage": {
+      "title": "LiveChatMessage",
+      "description": "Floating live chat message inside a FunZone Live stream room.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "giftKey": {
+          "type": "string",
+          "enum": ["none", "rose", "lion", "crown"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "userId", "authorName", "text", "giftKey", "visibility", "createdAt"]
+    },
+    "LiveGiftTransaction": {
+      "title": "LiveGiftTransaction",
+      "description": "Gift coin transaction (Rose, Lion, Crown) sent during a FunZone Live stream.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "giftKey": {
+          "type": "string",
+          "enum": ["rose", "lion", "crown"]
+        },
+        "coins": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "senderId", "senderName", "giftKey", "coins", "createdAt"]
+    },
+    "CreatorFollow": {
+      "title": "CreatorFollow",
+      "description": "User follow relationship for Live hosts.",
+      "type": "object",
+      "properties": {
+        "followerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["followerId", "hostId", "createdAt"]
     }
   },
   "firestore": {
@@ -186,7 +336,23 @@
     },
     "/requests/{requestId}": {
       "schema": { "$ref": "#/entities/MovieRequest" },
-      "description": "Movie and series requests submitted from FunZone trailers."
+      "description": "Movie and series requests submitted to Admin."
+    },
+    "/liveRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/LiveRoom" },
+      "description": "Active and ended FunZone Live stream rooms."
+    },
+    "/liveChat/{messageId}": {
+      "schema": { "$ref": "#/entities/LiveChatMessage" },
+      "description": "Persistent live chat messages inside FunZone Live rooms."
+    },
+    "/liveGifts/{giftId}": {
+      "schema": { "$ref": "#/entities/LiveGiftTransaction" },
+      "description": "Gift coin ledger for FunZone Live streams."
+    },
+    "/creatorFollows/{followId}": {
+      "schema": { "$ref": "#/entities/CreatorFollow" },
+      "description": "Persistent creator follow relationships for Go Live eligibility."
     }
   }
 }

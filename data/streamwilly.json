@@ -689,6 +689,84 @@
       "browser": "Chrome",
       "page": "Home",
       "is_new": true
+    },
+    {
+      "id": "User #4321",
+      "visitId": "v-mxt4asfg-ivq4u",
+      "entered_at": "2026-12-18T15:02:48.314Z",
+      "left_at": "2026-12-18T15:03:35.974Z",
+      "duration_seconds": 47,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
+    },
+    {
+      "id": "User #5554",
+      "visitId": "v-mxt4b575-m4apy",
+      "entered_at": "2026-12-18T15:03:04.784Z",
+      "left_at": "2026-12-18T15:04:35.975Z",
+      "duration_seconds": 91,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "FunZone",
+      "is_new": true
+    },
+    {
+      "id": "User #4515",
+      "visitId": "v-mxt4ep06-1iish",
+      "entered_at": "2026-12-18T15:05:50.421Z",
+      "left_at": "2026-12-18T15:08:07.641Z",
+      "duration_seconds": 137,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
+    },
+    {
+      "id": "User #9277",
+      "visitId": "v-mxt4g4zu-d8t6v",
+      "entered_at": "2026-12-18T15:06:57.929Z",
+      "left_at": "2026-12-18T15:08:37.641Z",
+      "duration_seconds": 99,
+      "movie_watched": "",
+      "device": "Android",
+      "city": "Nairobi",
+      "browser": "Chrome",
+      "page": "FunZone",
+      "is_new": false
+    },
+    {
+      "id": "User #5384",
+      "visitId": "v-mxt4hfd5-2vhxx",
+      "entered_at": "2026-12-18T15:07:57.897Z",
+      "left_at": "2026-12-18T15:09:37.642Z",
+      "duration_seconds": 99,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "FunZone",
+      "is_new": true
+    },
+    {
+      "id": "User #8595",
+      "visitId": "v-mxt4jgat-s5etk",
+      "entered_at": "2026-12-18T15:09:32.391Z",
+      "left_at": null,
+      "duration_seconds": 0,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
     }
   ],
   "dailyStats": [
@@ -763,6 +841,41 @@
         0,
         0
       ]
+    },
+    {
+      "date": "2026-12-18",
+      "total_visitors": 6,
+      "new_users": 5,
+      "returning_users": 1,
+      "total_watch_seconds": 473,
+      "top_movie": "",
+      "movie_counts": {},
+      "hourly_visitors": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
     }
   ],
   "knownVisitorIds": [
@@ -778,11 +891,16 @@
     "User #9366",
     "User #6331",
     "User #1692",
-    "User #1129"
+    "User #1129",
+    "User #4321",
+    "User #5554",
+    "User #4515",
+    "User #5384",
+    "User #8595"
   ],
   "visitorAutoCleanEnabled": true,
   "visitorRetentionDays": 7,
-  "visitorLastCleanedAt": "2026-12-17T15:18:10.602Z",
+  "visitorLastCleanedAt": "2026-12-18T15:05:37.593Z",
   "visitorLastDeletedCount": 0,
   "heroBanner": {
     "items": [],
@@ -806,6 +924,191 @@
     "cloudinaryUploadPreset": "",
     "appUrl": "",
     "adminPassword": ""
+  },
+  "liveRooms": [
+    {
+      "id": "live-amina-4821",
+      "roomName": "StreamWilly-amina-4821",
+      "jitsiUrl": "https://meet.jit.si/StreamWilly-amina-4821#config.prejoinConfig.enabled=false&config.startWithAudioMuted=true&config.startWithVideoMuted=true&config.toolbarButtons=[]&interfaceConfig.SHOW_JITSI_WATERMARK=false&interfaceConfig.TOOLBAR_BUTTONS=[]",
+      "hostId": "host-amina-tz",
+      "hostUsername": "amina_tz",
+      "hostName": "Amina Vibes",
+      "hostAvatar": "/src/assets/images/live_host_amina_1797605931500.jpg",
+      "hostPosterUrl": "/src/assets/images/live_host_amina_1797605931500.jpg",
+      "title": "Bongo Cinema Talk & Late Night Chill 🔴",
+      "viewersCount": 1243,
+      "likesCount": 3822,
+      "hostFollowersCount": 149,
+      "status": "live",
+      "guests": [
+        {
+          "id": "guest-zainab-1",
+          "username": "zainab_ke",
+          "displayName": "Zainab",
+          "avatarUrl": "/src/assets/images/live_guest_zainab_1797605931231.jpg",
+          "cameraOn": true,
+          "micMuted": false
+        },
+        {
+          "id": "guest-baraka-2",
+          "username": "baraka_pro",
+          "displayName": "Baraka",
+          "avatarUrl": "/src/assets/images/live_guest_baraka_1797605930793.jpg",
+          "cameraOn": false,
+          "micMuted": false
+        },
+        {
+          "id": "guest-a85312",
+          "username": "Neema",
+          "displayName": "Neema",
+          "avatarUrl": "/src/assets/images/live_guest_zainab_1797605931231.jpg",
+          "cameraOn": false,
+          "micMuted": false
+        }
+      ],
+      "startedAt": "2026-12-18T15:02:35.619Z"
+    },
+    {
+      "id": "live-juma-7394",
+      "roomName": "StreamWilly-juma-7394",
+      "jitsiUrl": "https://meet.jit.si/StreamWilly-juma-7394#config.prejoinConfig.enabled=false&config.startWithAudioMuted=true&config.startWithVideoMuted=true&config.toolbarButtons=[]&interfaceConfig.SHOW_JITSI_WATERMARK=false&interfaceConfig.TOOLBAR_BUTTONS=[]",
+      "hostId": "host-juma-ke",
+      "hostUsername": "juma_reacts",
+      "hostName": "Juma Reacts",
+      "hostAvatar": "/src/assets/images/live_guest_baraka_1797605930793.jpg",
+      "hostPosterUrl": "/src/assets/images/live_guest_baraka_1797605930793.jpg",
+      "title": "Movie Breakdown + Listener Q&A",
+      "viewersCount": 486,
+      "likesCount": 910,
+      "hostFollowersCount": 64,
+      "status": "live",
+      "guests": [
+        {
+          "id": "guest-neema-1",
+          "username": "neema_star",
+          "displayName": "Neema",
+          "avatarUrl": "/src/assets/images/live_guest_zainab_1797605931231.jpg",
+          "cameraOn": false,
+          "micMuted": true
+        }
+      ],
+      "startedAt": "2026-12-18T15:02:35.619Z"
+    }
+  ],
+  "liveChat": [
+    {
+      "id": "lchat-seed-1",
+      "roomId": "live-amina-4821",
+      "userId": "seed-v1",
+      "authorName": "Neema TZ",
+      "text": "Karibu sana Live! Sound iko safi 🔥",
+      "createdAt": "2026-12-18T15:02:35.619Z"
+    },
+    {
+      "id": "lchat-seed-2",
+      "roomId": "live-amina-4821",
+      "userId": "seed-v2",
+      "authorName": "Musa Film",
+      "text": "Sent a Rose 🌹",
+      "giftKey": "rose",
+      "createdAt": "2026-12-18T15:02:35.619Z"
+    },
+    {
+      "id": "lchat-seed-3",
+      "roomId": "live-juma-7394",
+      "userId": "seed-v3",
+      "authorName": "Asha",
+      "text": "Love the breakdown tonight!",
+      "createdAt": "2026-12-18T15:02:35.619Z"
+    },
+    {
+      "id": "lchat-8637d8c8",
+      "roomId": "live-amina-4821",
+      "userId": "viewer-fvf8cuth-mxt4b4z7",
+      "authorName": "StreamWilly Viewer",
+      "text": "Sent Rose 🌹",
+      "giftKey": "rose",
+      "createdAt": "2026-12-18T15:03:45.519Z"
+    },
+    {
+      "id": "lchat-22d07858",
+      "roomId": "live-amina-4821",
+      "userId": "viewer-sxrx3w52-mxt4hf88",
+      "authorName": "StreamWilly Viewer",
+      "text": "Karibu sana Amina!",
+      "createdAt": "2026-12-18T15:08:20.624Z"
+    },
+    {
+      "id": "lchat-c08384d2",
+      "roomId": "live-amina-4821",
+      "userId": "viewer-2lxwcp0z-mxt4jg6r",
+      "authorName": "StreamWilly Viewer",
+      "text": "Karibu sana Amina!",
+      "createdAt": "2026-12-18T15:09:43.504Z"
+    },
+    {
+      "id": "lchat-f48d9d2d",
+      "roomId": "live-amina-4821",
+      "userId": "viewer-2lxwcp0z-mxt4jg6r",
+      "authorName": "StreamWilly Viewer",
+      "text": "Sent Lion 🦁",
+      "giftKey": "lion",
+      "createdAt": "2026-12-18T15:09:47.719Z"
+    }
+  ],
+  "liveGifts": [
+    {
+      "id": "lgift-ee5de05b",
+      "roomId": "live-amina-4821",
+      "senderId": "viewer-fvf8cuth-mxt4b4z7",
+      "senderName": "StreamWilly Viewer",
+      "giftKey": "rose",
+      "coins": 1,
+      "createdAt": "2026-12-18T15:03:45.519Z"
+    },
+    {
+      "id": "lgift-b6461062",
+      "roomId": "live-amina-4821",
+      "senderId": "viewer-2lxwcp0z-mxt4jg6r",
+      "senderName": "StreamWilly Viewer",
+      "giftKey": "lion",
+      "coins": 50,
+      "createdAt": "2026-12-18T15:09:47.719Z"
+    }
+  ],
+  "liveUserStats": {
+    "viewer-fvf8cuth-mxt4b4z7": {
+      "userId": "viewer-fvf8cuth-mxt4b4z7",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 249,
+      "followingHostIds": [
+        "host-amina-tz"
+      ]
+    },
+    "viewer-sxrx3w52-mxt4hf88": {
+      "userId": "viewer-sxrx3w52-mxt4hf88",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 250,
+      "followingHostIds": []
+    },
+    "viewer-2lxwcp0z-mxt4jg6r": {
+      "userId": "viewer-2lxwcp0z-mxt4jg6r",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 200,
+      "followingHostIds": []
+    }
   },
   "stats": {
     "baseSubscribers": 0,

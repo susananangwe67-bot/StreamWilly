@@ -242,3 +242,112 @@ export async function fetchMyFirestoreRequestsCount(): Promise<number> {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export async function syncLiveRoomToFirestore(params: {
+  roomId: string;
+  roomName: string;
+  hostUsername: string;
+  title: string;
+  viewersCount: number;
+  likesCount: number;
+  status: 'live' | 'ended';
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const docId = sanitizeId(params.roomId);
+  const path = 'liveRooms';
+  try {
+    await setDoc(doc(db, path, docId), {
+      roomName: sanitizeId(params.roomName),
+      hostId: user.uid,
+      hostUsername: params.hostUsername.trim().slice(0, 40) || 'creator',
+      title: params.title.trim().slice(0, 120) || 'Live Stream',
+      viewersCount: Math.max(0, Math.floor(params.viewersCount)),
+      likesCount: Math.max(0, Math.floor(params.likesCount)),
+      status: params.status,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${path}/${docId}`);
+  }
+}
+
+export async function syncLiveChatToFirestore(params: {
+  messageId: string;
+  roomId: string;
+  authorName: string;
+  text: string;
+  giftKey?: 'none' | 'rose' | 'lion' | 'crown';
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const docId = sanitizeId(params.messageId);
+  const path = 'liveChat';
+  try {
+    await setDoc(doc(db, path, docId), {
+      roomId: sanitizeId(params.roomId),
+      userId: user.uid,
+      authorName: params.authorName.trim().slice(0, 60) || 'Viewer',
+      text: params.text.trim().slice(0, 300),
+      giftKey: params.giftKey || 'none',
+      visibility: 'public',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${path}/${docId}`);
+  }
+}
+
+export async function syncLiveGiftToFirestore(params: {
+  giftId: string;
+  roomId: string;
+  senderName: string;
+  giftKey: 'rose' | 'lion' | 'crown';
+  coins: number;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const docId = sanitizeId(params.giftId);
+  const path = 'liveGifts';
+  try {
+    await setDoc(doc(db, path, docId), {
+      roomId: sanitizeId(params.roomId),
+      senderId: user.uid,
+      senderName: params.senderName.trim().slice(0, 60) || 'Viewer',
+      giftKey: params.giftKey,
+      coins: params.coins,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${path}/${docId}`);
+  }
+}
+
+export async function syncCreatorFollowToFirestore(params: {
+  hostId: string;
+  following: boolean;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const docId = sanitizeId(`${user.uid}_${params.hostId}`);
+  const path = 'creatorFollows';
+  try {
+    if (params.following) {
+      await setDoc(doc(db, path, docId), {
+        followerId: user.uid,
+        hostId: sanitizeId(params.hostId),
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await deleteDoc(doc(db, path, docId));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${path}/${docId}`);
+  }
+}
+
