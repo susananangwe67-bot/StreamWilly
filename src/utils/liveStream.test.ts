@@ -10,20 +10,26 @@ import {
   formatViewerCount,
 } from './liveStream';
 
-test('Kiwango Go Live gate enforces Followers 20 + Level 2 with exact Swahili prompt', () => {
-  const blockedLowFollowers = canUserGoLive({ followersCount: 7, level: 2 });
-  assert.equal(blockedLowFollowers.eligible, false);
-  assert.equal(
-    blockedLowFollowers.lockedMessage,
-    'Unahitaji Followers 20 na Level 2 kwenda Live. Una Followers 7 sasa.'
-  );
+test('Go Live is FREE for everyone right now (0 Followers + Level 1 allowed)', () => {
+  // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
+  // const blockedLowFollowers = canUserGoLive({ followersCount: 7, level: 2 });
+  // assert.equal(blockedLowFollowers.eligible, false);
+  // assert.equal(
+  //   blockedLowFollowers.lockedMessage,
+  //   'Unahitaji Followers 20 na Level 2 kwenda Live. Una Followers 7 sasa.'
+  // );
+  //
+  // const blockedLowLevel = canUserGoLive({ followersCount: 25, level: 1 });
+  // assert.equal(blockedLowLevel.eligible, false);
+  // assert.equal(
+  //   blockedLowLevel.lockedMessage,
+  //   'Unahitaji Followers 20 na Level 2 kwenda Live. Una Followers 25 sasa.'
+  // );
 
-  const blockedLowLevel = canUserGoLive({ followersCount: 25, level: 1 });
-  assert.equal(blockedLowLevel.eligible, false);
-  assert.equal(
-    blockedLowLevel.lockedMessage,
-    'Unahitaji Followers 20 na Level 2 kwenda Live. Una Followers 25 sasa.'
-  );
+  const freeUser = canUserGoLive({ followersCount: 0, level: 1 });
+  assert.equal(freeUser.eligible, true);
+  assert.equal(freeUser.missingFollowers, 0);
+  assert.equal(freeUser.missingLevel, 0);
 
   const allowed = canUserGoLive({ followersCount: 20, level: 2 });
   assert.equal(allowed.eligible, true);

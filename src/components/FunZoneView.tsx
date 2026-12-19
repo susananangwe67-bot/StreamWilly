@@ -97,10 +97,11 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   });
 
   const handleGoLivePressed = () => {
-    if (!eligibility.eligible) {
-      setShowKiwangoLock(true);
-      return;
-    }
+    // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
+    // if (!eligibility.eligible) {
+    //   setShowKiwangoLock(true);
+    //   return;
+    // }
     setLiveTitleInput(`Live with @${userStats.username}`);
     setShowGoLiveModal(true);
   };
@@ -122,11 +123,12 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
         }),
       });
       const data = await resp.json();
-      if (resp.status === 403) {
-        setShowGoLiveModal(false);
-        setShowKiwangoLock(true);
-        return;
-      }
+      // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
+      // if (resp.status === 403) {
+      //   setShowGoLiveModal(false);
+      //   setShowKiwangoLock(true);
+      //   return;
+      // }
       if (!resp.ok || !data.room) {
         onShowToast(data.error || 'Could not start Live stream.');
         return;
@@ -301,9 +303,11 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
               <p className="font-display text-base font-bold text-white">
                 No one is Live now - Be the first to Go Live!
               </p>
+              {/* TODO: Rudisha limit ya 20 Followers na Level 2 baadae
               <p className="text-xs text-neutral-400">
                 Requires {MIN_GO_LIVE_FOLLOWERS} Followers and Level {MIN_GO_LIVE_LEVEL} (Kiwango).
               </p>
+              */}
             </div>
             <button
               type="button"

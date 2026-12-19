@@ -35,10 +35,14 @@ export function canUserGoLive(params: {
 }): GoLiveEligibilityResult {
   const followersCount = Math.max(0, Math.floor(Number(params.followersCount) || 0));
   const level = Math.max(1, Math.floor(Number(params.level) || 1));
-  const missingFollowers = Math.max(0, MIN_GO_LIVE_FOLLOWERS - followersCount);
-  const missingLevel = Math.max(0, MIN_GO_LIVE_LEVEL - level);
-  const eligible =
-    followersCount >= MIN_GO_LIVE_FOLLOWERS && level >= MIN_GO_LIVE_LEVEL;
+  // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
+  // const missingFollowers = Math.max(0, MIN_GO_LIVE_FOLLOWERS - followersCount);
+  // const missingLevel = Math.max(0, MIN_GO_LIVE_LEVEL - level);
+  // const eligible =
+  //   followersCount >= MIN_GO_LIVE_FOLLOWERS && level >= MIN_GO_LIVE_LEVEL;
+  const missingFollowers = 0;
+  const missingLevel = 0;
+  const eligible = true;
 
   return {
     eligible,
@@ -46,6 +50,7 @@ export function canUserGoLive(params: {
     level,
     missingFollowers,
     missingLevel,
+    // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
     lockedMessage: `Unahitaji Followers ${MIN_GO_LIVE_FOLLOWERS} na Level ${MIN_GO_LIVE_LEVEL} kwenda Live. Una Followers ${followersCount} sasa.`,
   };
 }

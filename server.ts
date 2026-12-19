@@ -1548,19 +1548,20 @@ async function startServer() {
       `${displayName} is Live!`;
 
     const stats = getOrCreateLiveStats(userId, displayName);
-    const eligibility = canUserGoLive({
-      followersCount: stats.followersCount,
-      level: stats.level,
-    });
-
-    if (!eligibility.eligible) {
-      res.status(403).json({
-        error: eligibility.lockedMessage,
-        eligibility,
-        userStats: stats,
-      });
-      return;
-    }
+    // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
+    // const eligibility = canUserGoLive({
+    //   followersCount: stats.followersCount,
+    //   level: stats.level,
+    // });
+    //
+    // if (!eligibility.eligible) {
+    //   res.status(403).json({
+    //     error: eligibility.lockedMessage,
+    //     eligibility,
+    //     userStats: stats,
+    //   });
+    //   return;
+    // }
 
     const roomName = createJitsiRoomName(rawUsername);
     const jitsiUrl = buildJitsiEmbedUrl({

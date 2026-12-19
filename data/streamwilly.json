@@ -767,6 +767,19 @@
       "browser": "Chrome",
       "page": "Home",
       "is_new": true
+    },
+    {
+      "id": "User #7405",
+      "visitId": "v-mxu801yh-ixtop",
+      "entered_at": "2026-12-19T09:34:12.042Z",
+      "left_at": null,
+      "duration_seconds": 0,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
     }
   ],
   "dailyStats": [
@@ -876,6 +889,41 @@
         0,
         0
       ]
+    },
+    {
+      "date": "2026-12-19",
+      "total_visitors": 1,
+      "new_users": 1,
+      "returning_users": 0,
+      "total_watch_seconds": 0,
+      "top_movie": "",
+      "movie_counts": {},
+      "hourly_visitors": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
     }
   ],
   "knownVisitorIds": [
@@ -896,11 +944,12 @@
     "User #5554",
     "User #4515",
     "User #5384",
-    "User #8595"
+    "User #8595",
+    "User #7405"
   ],
   "visitorAutoCleanEnabled": true,
   "visitorRetentionDays": 7,
-  "visitorLastCleanedAt": "2026-12-18T15:05:37.593Z",
+  "visitorLastCleanedAt": "2026-12-19T09:34:02.552Z",
   "visitorLastDeletedCount": 0,
   "heroBanner": {
     "items": [],
@@ -926,6 +975,23 @@
     "adminPassword": ""
   },
   "liveRooms": [
+    {
+      "id": "live-b5e4f905",
+      "roomName": "StreamWilly-free_tester-3057",
+      "jitsiUrl": "https://meet.jit.si/StreamWilly-free_tester-3057#config.prejoinConfig.enabled=false&config.prejoinPageEnabled=false&config.startWithAudioMuted=false&config.startWithVideoMuted=false&config.disableDeepLinking=true&config.hideConferenceSubject=true&config.hideConferenceTimer=true&config.disableInviteFunctions=true&config.disableProfile=true&config.enableWelcomePage=false&config.enableLobbyChat=false&config.hideLobbyButton=true&config.requireDisplayName=false&config.toolbarButtons=[]&config.notifications=[]&interfaceConfig.SHOW_JITSI_WATERMARK=false&interfaceConfig.SHOW_WATERMARK_FOR_GUESTS=false&interfaceConfig.SHOW_BRAND_WATERMARK=false&interfaceConfig.SHOW_POWERED_BY=false&interfaceConfig.SHOW_CHROME_EXTENSION_BANNER=false&interfaceConfig.MOBILE_APP_PROMO=false&interfaceConfig.TOOLBAR_BUTTONS=[]&interfaceConfig.SETTINGS_SECTIONS=[]&interfaceConfig.HIDE_INVITE_MORE_HEADER=true&interfaceConfig.DISABLE_JOIN_LEAVE_NOTIFICATIONS=true&userInfo.displayName=\"StreamWilly%20Viewer\"",
+      "hostId": "viewer-p2f2dr4r-mxu801t3",
+      "hostUsername": "free_tester",
+      "hostName": "StreamWilly Viewer",
+      "hostAvatar": "/src/assets/images/live_host_amina_1797605931500.jpg",
+      "hostPosterUrl": "/src/assets/images/live_host_amina_1797605931500.jpg",
+      "title": "Live with @free_tester",
+      "viewersCount": 1,
+      "likesCount": 0,
+      "hostFollowersCount": 0,
+      "status": "ended",
+      "guests": [],
+      "startedAt": "2026-12-19T09:34:28.856Z"
+    },
     {
       "id": "live-amina-4821",
       "roomName": "StreamWilly-amina-4821",
@@ -1054,6 +1120,14 @@
       "text": "Sent Lion 🦁",
       "giftKey": "lion",
       "createdAt": "2026-12-18T15:09:47.719Z"
+    },
+    {
+      "id": "lchat-2b5f5237",
+      "roomId": "live-b5e4f905",
+      "userId": "system",
+      "authorName": "StreamWilly",
+      "text": "StreamWilly Viewer started a Live! Welcome!",
+      "createdAt": "2026-12-19T09:34:28.856Z"
     }
   ],
   "liveGifts": [
@@ -1107,6 +1181,16 @@
       "followersCount": 0,
       "level": 1,
       "coins": 200,
+      "followingHostIds": []
+    },
+    "viewer-p2f2dr4r-mxu801t3": {
+      "userId": "viewer-p2f2dr4r-mxu801t3",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 250,
       "followingHostIds": []
     }
   },
