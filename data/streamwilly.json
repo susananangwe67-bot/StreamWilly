@@ -793,6 +793,32 @@
       "browser": "Chrome",
       "page": "Home",
       "is_new": true
+    },
+    {
+      "id": "User #2967",
+      "visitId": "v-mxu9qic1-h9odg",
+      "entered_at": "2026-12-19T10:22:45.901Z",
+      "left_at": null,
+      "duration_seconds": 0,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
+    },
+    {
+      "id": "User #1457",
+      "visitId": "v-mxu9sczv-siz09",
+      "entered_at": "2026-12-19T10:24:12.275Z",
+      "left_at": null,
+      "duration_seconds": 0,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
     }
   ],
   "dailyStats": [
@@ -905,8 +931,8 @@
     },
     {
       "date": "2026-12-19",
-      "total_visitors": 2,
-      "new_users": 2,
+      "total_visitors": 4,
+      "new_users": 4,
       "returning_users": 0,
       "total_watch_seconds": 0,
       "top_movie": "",
@@ -922,7 +948,7 @@
         0,
         0,
         2,
-        0,
+        2,
         0,
         0,
         0,
@@ -959,11 +985,13 @@
     "User #5384",
     "User #8595",
     "User #7405",
-    "User #7682"
+    "User #7682",
+    "User #2967",
+    "User #1457"
   ],
   "visitorAutoCleanEnabled": true,
   "visitorRetentionDays": 7,
-  "visitorLastCleanedAt": "2026-12-19T09:46:12.465Z",
+  "visitorLastCleanedAt": "2026-12-19T10:24:06.377Z",
   "visitorLastDeletedCount": 0,
   "heroBanner": {
     "items": [],
@@ -1033,8 +1061,8 @@
       "hostAvatar": "/src/assets/images/live_host_amina_1797605931500.jpg",
       "hostPosterUrl": "/src/assets/images/live_host_amina_1797605931500.jpg",
       "title": "Bongo Cinema Talk & Late Night Chill 🔴",
-      "viewersCount": 1243,
-      "likesCount": 3822,
+      "viewersCount": 1245,
+      "likesCount": 3832,
       "hostFollowersCount": 149,
       "status": "live",
       "guests": [
@@ -1262,6 +1290,26 @@
     },
     "viewer-akqt9bys-mxu8fnzh": {
       "userId": "viewer-akqt9bys-mxu8fnzh",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 250,
+      "followingHostIds": []
+    },
+    "viewer-88jerf0t-mxu9qi6h": {
+      "userId": "viewer-88jerf0t-mxu9qi6h",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 250,
+      "followingHostIds": []
+    },
+    "viewer-v4h5asnu-mxu9scwq": {
+      "userId": "viewer-v4h5asnu-mxu9scwq",
       "username": "StreamWillyViewer",
       "displayName": "StreamWilly Viewer",
       "avatarUrl": "/icon-192.png",

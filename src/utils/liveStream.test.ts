@@ -58,10 +58,23 @@ test('buildJitsiEmbedUrl supports meet.jit.si with fallback domains and hidden J
   assert.ok(viewerUrl.startsWith('https://meet.jit.si/StreamWilly-amina-1234#'));
   assert.ok(viewerUrl.includes('config.startWithAudioMuted=true'));
   assert.ok(viewerUrl.includes('config.startWithVideoMuted=true'));
+  assert.ok(viewerUrl.includes('config.resolution=480'));
+  assert.ok(viewerUrl.includes('config.disableSimulcast=false'));
   assert.ok(viewerUrl.includes('interfaceConfig.SHOW_JITSI_WATERMARK=false'));
   assert.ok(viewerUrl.includes('interfaceConfig.SHOW_CHROME_EXTENSION_BANNER=false'));
   assert.ok(viewerUrl.includes('interfaceConfig.MOBILE_APP_PROMO=false'));
   assert.ok(viewerUrl.includes('config.toolbarButtons=[]'));
+
+  const hdUrl = buildJitsiEmbedUrl({
+    roomName: 'StreamWilly-amina-1234',
+    displayName: 'Host',
+    startWithAudioMuted: false,
+    startWithVideoMuted: false,
+    resolution: 720,
+    lowBandwidth: false,
+  });
+  assert.ok(hdUrl.includes('config.resolution=720'));
+  assert.ok(hdUrl.includes('config.enableLayerSuspension=false'));
 
   const riotUrl = buildJitsiEmbedUrl({
     roomName: 'StreamWilly-amina-1234',
@@ -81,10 +94,10 @@ test('buildJitsiEmbedUrl supports meet.jit.si with fallback domains and hidden J
   });
   assert.ok(eightByEightUrl.startsWith('https://8x8.vc/StreamWilly-amina-1234#'));
 
-  assert.deepEqual([...JITSI_FALLBACK_DOMAINS], ['meet.jit.si', 'jitsi.riot.im', '8x8.vc']);
-  assert.equal(getNextJitsiDomain('meet.jit.si'), 'jitsi.riot.im');
-  assert.equal(getNextJitsiDomain('jitsi.riot.im'), '8x8.vc');
-  assert.equal(getNextJitsiDomain('8x8.vc'), null);
+  assert.deepEqual([...JITSI_FALLBACK_DOMAINS], ['meet.jit.si', '8x8.vc', 'jitsi.riot.im']);
+  assert.equal(getNextJitsiDomain('meet.jit.si'), '8x8.vc');
+  assert.equal(getNextJitsiDomain('8x8.vc'), 'jitsi.riot.im');
+  assert.equal(getNextJitsiDomain('jitsi.riot.im'), null);
   assert.equal(isAllowedJitsiOrigin('https://meet.jit.si'), true);
   assert.equal(isAllowedJitsiOrigin('https://jitsi.riot.im'), true);
   assert.equal(isAllowedJitsiOrigin('https://8x8.vc'), true);

@@ -1,18 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
   Coins,
   Eye,
   Gift,
   Heart,
-  Mic,
   MicOff,
-  PhoneOff,
-  Plus,
+  Music,
   Send,
+  Settings,
+  Share2,
+  Smile,
+  Square,
   UserCheck,
-  UserPlus,
-  Video,
   VideoOff,
   X,
 } from 'lucide-react';
@@ -25,21 +24,35 @@ import {
 import type {
   LiveChatMessage,
   LiveGiftKey,
-  LiveGuestSlot,
   LiveRoomItem,
+  MovieItem,
   UserLiveStats,
 } from '../types/streamwilly';
 import { resolveLiveAssetUrl } from '../utils/liveAssets';
 import {
+  getCameraEffectFilter,
+  liveAudioEngine,
+  type CameraEffectKey,
+  type FunnySoundItem,
+  type LiveMusicTrack,
+} from '../utils/liveAudio';
+import {
   JITSI_FALLBACK_DOMAINS,
   LIVE_GIFT_CATALOG,
-  MAX_LIVE_GUESTS,
   buildJitsiEmbedUrl,
-  clampLiveGuests,
   formatViewerCount,
   getLiveGiftMeta,
   isAllowedJitsiOrigin,
 } from '../utils/liveStream';
+import { LiveSettingsSheet } from './LiveSettingsSheet';
+
+interface TapHeartBurst {
+  id: string;
+  x: number;
+  y: number;
+  drift: number;
+  color: string;
+}
 
 interface FlyingGiftBurst {
   id: string;
@@ -47,11 +60,13 @@ interface FlyingGiftBurst {
   giftKey: LiveGiftKey;
   label: string;
   emoji: string;
+  coins: number;
 }
 
-interface FloatingHeartBurst {
+interface SoundFxBurst {
   id: string;
-  offsetX: number;
+  emoji: string;
+  label: string;
 }
 
 interface FunZoneLiveRoomProps {
@@ -61,11 +76,41 @@ interface FunZoneLiveRoomProps {
   viewerName: string;
   userStats: UserLiveStats;
   initialFollowingHost: boolean;
+  movies?: MovieItem[];
   syncError?: string | null;
   onRetrySync?: () => void;
   onUserStatsChange: (next: UserLiveStats) => void;
   onExitRoom: (endedRoomId?: string) => void;
   onShowToast: (msg: string) => void;
+}
+
+const USERNAME_COLORS = ['#FACC15', '#F472B6', '#60A5FA'] as const;
+const QUICK_EMOJIS = ['🔥', '😂', '❤️', '🙌', '🎉', '👑', '💯', '😍'] as const;
+
+function getUsernameColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return USERNAME_COLORS[Math.abs(hash) % USERNAME_COLORS.length];
+}
+
+function getEmbeddableMovieUrl(movie: MovieItem): { kind: 'video' | 'iframe'; url: string } | null {
+  const mp4 = String(movie.videoUrl || '').trim();
+  if (mp4 && /\.(mp4|webm|ogg|m3u8)(\?|$)/i.test(mp4)) {
+    return { kind: 'video', url: mp4 };
+  }
+  const yt = String(movie.youtubeId || '').trim();
+  if (yt) {
+    return {
+      kind: 'iframe',
+      url: `https://www.youtube.com/embed/${encodeURIComponent(yt)}?autoplay=1&rel=0&playsinline=1`,
+    };
+  }
+  if (mp4 && /^https?:\/\//i.test(mp4)) {
+    return { kind: 'iframe', url: mp4 };
+  }
+  return null;
 }
 
 export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
@@ -75,6 +120,7 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
   viewerName,
   userStats,
   initialFollowingHost,
+  movies = [],
   syncError,
   onRetrySync,
   onUserStatsChange,
@@ -86,54 +132,81 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
   const [followingHost, setFollowingHost] = useState(initialFollowingHost);
 
   const isHost = room.hostId === viewerId;
-  const selfGuest = room.guests.find((g) => g.id === viewerId) || null;
-  const canBroadcastAv = isHost || Boolean(selfGuest);
 
-  // Viewers start with mic OFF & camera OFF; Host starts with mic/cam ON
-  const [micMuted, setMicMuted] = useState<boolean>(!isHost);
-  const [cameraOn, setCameraOn] = useState<boolean>(isHost);
-
-  const [chatText, setChatText] = useState('');
-  const [sendingChat, setSendingChat] = useState(false);
-
-  const [showGiftTray, setShowGiftTray] = useState(false);
-  const [sendingGift, setSendingGift] = useState<LiveGiftKey | null>(null);
-  const [flyingGifts, setFlyingGifts] = useState<FlyingGiftBurst[]>([]);
-  const [floatingHearts, setFloatingHearts] = useState<FloatingHeartBurst[]>([]);
-
-  const [showInviteModal, setShowInviteModal] = useState(false);
-  const [inviteGuestName, setInviteGuestName] = useState('');
-  const [busyAction, setBusyAction] = useState(false);
-
-  const [jitsiVideoActive, setJitsiVideoActive] = useState(false);
+  // Camera, mic, quality & effects
+  const [cameraOff, setCameraOff] = useState<boolean>(false);
+  const [micOff, setMicOff] = useState<boolean>(!isHost);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [resolution, setResolution] = useState<480 | 720>(480);
+  const [cameraEffect, setCameraEffect] = useState<CameraEffectKey>('normal');
   const [hostLocalStream, setHostLocalStream] = useState<MediaStream | null>(null);
+
+  // Music & Funny Sounds
+  const [activeMusic, setActiveMusic] = useState<LiveMusicTrack | null>(null);
+  const [musicVolume, setMusicVolume] = useState<number>(0.45);
+  const [soundBurst, setSoundBurst] = useState<SoundFxBurst | null>(null);
+
+  // Movie / Screen share inside Live
+  const [activeMovie, setActiveMovie] = useState<MovieItem | null>(null);
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
+
+  // Jitsi fallback & banner control (only 1 banner max, auto-hides after 3s if video works)
+  const [jitsiVideoActive, setJitsiVideoActive] = useState(false);
   const [jitsiDomainIndex, setJitsiDomainIndex] = useState(0);
   const [jitsiLoadStatus, setJitsiLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const [jitsiRetryNonce, setJitsiRetryNonce] = useState(0);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  // Comments, Emoji bar, Gifts, Hearts, Settings sheet
+  const [chatText, setChatText] = useState('');
+  const [showEmojiBar, setShowEmojiBar] = useState(false);
+  const [showGiftTray, setShowGiftTray] = useState(false);
+  const [sendingGift, setSendingGift] = useState<LiveGiftKey | null>(null);
+  const [flyingGifts, setFlyingGifts] = useState<FlyingGiftBurst[]>([]);
+  const [tapHearts, setTapHearts] = useState<TapHeartBurst[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'main' | 'music' | 'movies'>('main');
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const hostVideoRef = useRef<HTMLVideoElement>(null);
+  const screenVideoRef = useRef<HTMLVideoElement>(null);
+  const localIdsRef = useRef<Set<string>>(new Set());
+  const pendingLikeBatchRef = useRef(0);
+  const likeFlushTimerRef = useRef<number | null>(null);
 
   const currentJitsiDomain =
     JITSI_FALLBACK_DOMAINS[jitsiDomainIndex] || JITSI_FALLBACK_DOMAINS[0];
 
-  const advanceJitsiFallback = () => {
-    if (jitsiDomainIndex + 1 < JITSI_FALLBACK_DOMAINS.length) {
-      setJitsiLoadStatus('loading');
-      setJitsiDomainIndex((prev) => prev + 1);
-    } else {
-      setJitsiLoadStatus('failed');
+  const hostAvatarUrl = resolveLiveAssetUrl(room.hostAvatar);
+  const hostPosterUrl = resolveLiveAssetUrl(
+    /\/(icon-|favicon)/i.test(room.hostPosterUrl || '')
+      ? undefined
+      : room.hostPosterUrl || room.hostAvatar
+  );
+
+  // Auto-scroll comments to bottom immediately when new comments arrive
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  };
+  }, [messages.length]);
 
-  const handleRetryJitsi = () => {
-    setJitsiDomainIndex(0);
-    setJitsiLoadStatus('loading');
-    setJitsiRetryNonce((n) => n + 1);
-    if (onRetrySync) onRetrySync();
-  };
+  // Stop music & streams cleanly on unmount
+  useEffect(() => {
+    return () => {
+      liveAudioEngine.stopMusic();
+      if (likeFlushTimerRef.current !== null) {
+        window.clearTimeout(likeFlushTimerRef.current);
+      }
+      if (localVideoUrl) {
+        URL.revokeObjectURL(localVideoUrl);
+      }
+    };
+  }, [localVideoUrl]);
 
-  const chatScrollRef = useRef<HTMLDivElement>(null);
-  const hostVideoRef = useRef<HTMLVideoElement>(null);
-
-  // Automatic fallback to next Jitsi domain if iframe fails to load within 8s
+  // Automatic fallback: meet.jit.si -> 8x8.vc -> jitsi.riot.im if iframe takes > 8s to load
   useEffect(() => {
     if (jitsiLoadStatus !== 'loading') return;
     const timeoutId = window.setTimeout(() => {
@@ -146,13 +219,29 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
     return () => window.clearTimeout(timeoutId);
   }, [jitsiLoadStatus, jitsiDomainIndex, jitsiRetryNonce]);
 
-  useEffect(() => {
-    if (chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  }, [messages.length]);
+  // Hide "Check your internet" banner automatically after 3s once Live video/stage is running
+  const showSingleErrorBanner =
+    !bannerDismissed && (Boolean(syncError) || jitsiLoadStatus === 'failed');
 
-  // Listen for Jitsi postMessage notifications if an authenticated Jitsi remote video track starts
+  useEffect(() => {
+    if (!showSingleErrorBanner) return;
+    if (jitsiLoadStatus === 'loaded' || jitsiVideoActive || Boolean(hostLocalStream)) {
+      const hideTimer = window.setTimeout(() => {
+        setBannerDismissed(true);
+      }, 3000);
+      return () => window.clearTimeout(hideTimer);
+    }
+    return undefined;
+  }, [showSingleErrorBanner, jitsiLoadStatus, jitsiVideoActive, hostLocalStream]);
+
+  // Reset dismissal when a brand-new error happens
+  useEffect(() => {
+    if (jitsiLoadStatus === 'failed') {
+      setBannerDismissed(false);
+    }
+  }, [jitsiLoadStatus]);
+
+  // Listen for Jitsi postMessage video events from allowed domains
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (typeof event.origin !== 'string' || !isAllowedJitsiOrigin(event.origin)) {
@@ -165,23 +254,34 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
           setJitsiVideoActive(true);
         }
       } catch {
-        // ignore non-JSON messages from Jitsi
+        // ignore non-JSON messages
       }
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
-  // Optional local webcam preview when the host has camera ON
+  // Optional local camera preview (supports Camera Off + Flip Camera)
   useEffect(() => {
-    if (!isHost || !cameraOn || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    if (
+      !isHost ||
+      cameraOff ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
       setHostLocalStream(null);
       return;
     }
     let cancelled = false;
     let acquired: MediaStream | null = null;
     navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: 'user' }, audio: false })
+      .getUserMedia({
+        video: {
+          facingMode,
+          height: { ideal: resolution },
+        },
+        audio: false,
+      })
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -200,7 +300,7 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         acquired.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [isHost, cameraOn]);
+  }, [isHost, cameraOff, facingMode, resolution]);
 
   useEffect(() => {
     if (hostVideoRef.current && hostLocalStream) {
@@ -208,7 +308,13 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
     }
   }, [hostLocalStream]);
 
-  // Lightweight live sync for chat/viewers/guests inside room
+  useEffect(() => {
+    if (screenVideoRef.current && screenStream) {
+      screenVideoRef.current.srcObject = screenStream;
+    }
+  }, [screenStream]);
+
+  // Background poll that NEVER deletes local/unsynced comments
   useEffect(() => {
     let active = true;
     const poll = async () => {
@@ -222,10 +328,26 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         const data = await resp.json();
         if (!active) return;
         if (data.room) {
-          setRoom(data.room as LiveRoomItem);
+          setRoom((prev) => ({
+            ...data.room,
+            likesCount: Math.max(prev.likesCount, Number(data.room.likesCount) || 0),
+          }));
         }
         if (Array.isArray(data.messages)) {
-          setMessages(data.messages as LiveChatMessage[]);
+          const serverMsgs = data.messages as LiveChatMessage[];
+          setMessages((prev) => {
+            const seen = new Set(serverMsgs.map((m) => m.id));
+            const serverTextKeys = new Set(
+              serverMsgs.map((m) => `${m.userId}|${m.text}`)
+            );
+            const unsyncedLocals = prev.filter(
+              (m) =>
+                localIdsRef.current.has(m.id) &&
+                !seen.has(m.id) &&
+                !serverTextKeys.has(`${m.userId}|${m.text}`)
+            );
+            return [...serverMsgs, ...unsyncedLocals];
+          });
         }
         if (data.userStats) {
           onUserStatsChange(data.userStats as UserLiveStats);
@@ -234,11 +356,10 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
           setFollowingHost(data.isFollowingHost);
         }
       } catch {
-        // ignore transient polling failures
+        // never interrupt active Live stream on poll error
       }
     };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 4000);
+    const timer = window.setInterval(() => void poll(), 5000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -250,65 +371,245 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
       buildJitsiEmbedUrl({
         roomName: room.roomName,
         displayName: viewerName || userStats.displayName,
-        startWithAudioMuted: !canBroadcastAv || micMuted,
-        startWithVideoMuted: !canBroadcastAv || !cameraOn,
+        startWithAudioMuted: micOff,
+        startWithVideoMuted: false,
         domain: currentJitsiDomain,
+        resolution,
+        lowBandwidth: resolution === 480,
       }),
     [
       room.roomName,
       viewerName,
       userStats.displayName,
-      canBroadcastAv,
-      micMuted,
-      cameraOn,
+      micOff,
       currentJitsiDomain,
+      resolution,
       jitsiRetryNonce,
     ]
   );
 
-  const visibleGuests = useMemo(() => clampLiveGuests(room.guests || []), [room.guests]);
+  const advanceJitsiFallback = () => {
+    if (jitsiDomainIndex + 1 < JITSI_FALLBACK_DOMAINS.length) {
+      setJitsiLoadStatus('loading');
+      setJitsiDomainIndex((prev) => prev + 1);
+    } else {
+      setJitsiLoadStatus('failed');
+    }
+  };
+
+  const handleRetryQuietly = () => {
+    setBannerDismissed(true);
+    setJitsiDomainIndex(0);
+    setJitsiLoadStatus('loading');
+    setJitsiRetryNonce((n) => n + 1);
+    if (onRetrySync) onRetrySync();
+  };
+
+  // Batched background likes sync so rapid screen taps stay silky fast
+  const queueLikesSync = (delta: number) => {
+    pendingLikeBatchRef.current += delta;
+    if (likeFlushTimerRef.current !== null) return;
+    likeFlushTimerRef.current = window.setTimeout(async () => {
+      const batch = pendingLikeBatchRef.current;
+      pendingLikeBatchRef.current = 0;
+      likeFlushTimerRef.current = null;
+      if (batch <= 0) return;
+      try {
+        await fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/like`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ count: batch }),
+        });
+      } catch {
+        // keep optimistic local likes count
+      }
+    }, 650);
+  };
+
+  const spawnHeartAt = (x: number, y: number) => {
+    const id = `h-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const drift = Math.round(Math.random() * 44 - 22);
+    const color = Math.random() > 0.4 ? '#FF0033' : '#FF5C8A';
+    setTapHearts((prev) => [...prev.slice(-18), { id, x, y, drift, color }]);
+    window.setTimeout(() => {
+      setTapHearts((prev) => prev.filter((item) => item.id !== id));
+    }, 1180);
+  };
+
+  const handleStageTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (settingsOpen) return;
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = Math.max(24, Math.min(rect.width - 24, e.clientX - rect.left));
+    const y = Math.max(72, Math.min(rect.height - 160, e.clientY - rect.top));
+    spawnHeartAt(x, y);
+    setRoom((prev) => ({ ...prev, likesCount: prev.likesCount + 1 }));
+    queueLikesSync(1);
+  };
+
+  // Bottom Heart button sends 10 likes at once with floating burst below X
+  const handleSendTenLikes = () => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    const baseRight = rect ? rect.width - 42 : 300;
+    for (let i = 0; i < 6; i++) {
+      window.setTimeout(() => {
+        spawnHeartAt(
+          baseRight + (Math.random() * 28 - 18),
+          90 + i * 16
+        );
+      }, i * 55);
+    }
+    setRoom((prev) => ({ ...prev, likesCount: prev.likesCount + 10 }));
+    queueLikesSync(10);
+  };
+
+  // INSTANT Local-First Comment Send (NEVER waits for server / Firebase)
+  const handleSendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = chatText.trim();
+    if (!text) return;
+
+    const authorName = viewerName || userStats.displayName || 'Viewer';
+    const localId = `local-chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const localMsg: LiveChatMessage = {
+      id: localId,
+      roomId: room.id,
+      userId: viewerId,
+      authorName,
+      text,
+      createdAt: new Date().toISOString(),
+    };
+
+    localIdsRef.current.add(localId);
+    setMessages((prev) => [...prev, localMsg]);
+    setChatText('');
+    setShowEmojiBar(false);
+
+    // Save to backend & Firestore silently in background — never delete comment on failure
+    window.setTimeout(() => {
+      void fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: viewerId,
+          authorName,
+          text,
+        }),
+      })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data) => {
+          if (data?.message?.id) {
+            localIdsRef.current.delete(localId);
+            setMessages((prev) =>
+              prev.map((m) => (m.id === localId ? (data.message as LiveChatMessage) : m))
+            );
+            void syncLiveChatToFirestore({
+              messageId: data.message.id,
+              roomId: room.id,
+              authorName,
+              text,
+              giftKey: 'none',
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {
+          // keep local comment visible even if offline
+        });
+    }, 0);
+  };
 
   const triggerFlyingGift = (giftKey: LiveGiftKey, senderName: string) => {
     const meta = getLiveGiftMeta(giftKey);
     const id = `burst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setFlyingGifts((prev) => [
-      ...prev.slice(-4),
+      ...prev.slice(-3),
       {
         id,
         senderName,
         giftKey,
         label: meta.label,
         emoji: meta.emoji,
+        coins: meta.coins,
       },
     ]);
     window.setTimeout(() => {
       setFlyingGifts((prev) => prev.filter((item) => item.id !== id));
-    }, 3100);
+    }, 2800);
   };
 
-  const handleHeartBurst = async () => {
-    const burstId = `hrt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    const offsetX = Math.round(Math.random() * 44 - 22);
-    setFloatingHearts((prev) => [...prev.slice(-9), { id: burstId, offsetX }]);
-    window.setTimeout(() => {
-      setFloatingHearts((prev) => prev.filter((h) => h.id !== burstId));
-    }, 1400);
+  const handleSendGift = (giftKey: LiveGiftKey) => {
+    if (sendingGift) return;
+    const meta = getLiveGiftMeta(giftKey);
+    if (userStats.coins < meta.coins) {
+      onShowToast(`Need ${meta.coins} coins for ${meta.label}. Tap +100 to top up.`);
+      return;
+    }
 
-    setRoom((prev) => ({ ...prev, likesCount: prev.likesCount + 1 }));
+    const senderName = viewerName || userStats.displayName || 'Viewer';
+    // Optimistic instant feedback (flying gift + gold system message)
+    setShowGiftTray(false);
+    triggerFlyingGift(giftKey, senderName);
+    const localGiftMsgId = `local-gift-${Date.now()}`;
+    localIdsRef.current.add(localGiftMsgId);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: localGiftMsgId,
+        roomId: room.id,
+        userId: 'system-gift',
+        authorName: senderName,
+        text: `sent ${meta.coins} coins (${meta.label} ${meta.emoji})`,
+        giftKey,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    onUserStatsChange({
+      ...userStats,
+      coins: Math.max(0, userStats.coins - meta.coins),
+    });
+
+    setSendingGift(giftKey);
+    void fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/gift`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ senderId: viewerId, senderName, giftKey }),
+    })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data) => {
+        if (data?.userStats) {
+          onUserStatsChange(data.userStats as UserLiveStats);
+        }
+        if (data?.giftEvent?.id) {
+          void syncLiveGiftToFirestore({
+            giftId: data.giftEvent.id,
+            roomId: room.id,
+            senderName,
+            giftKey,
+            coins: meta.coins,
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // keep optimistic local celebration
+      })
+      .finally(() => setSendingGift(null));
+  };
+
+  const handleTopUpCoins = async () => {
+    onUserStatsChange({ ...userStats, coins: userStats.coins + 100 });
+    onShowToast('+100 coins added!');
     try {
-      const resp = await fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/like`, {
+      const resp = await fetch('/api/live/coins/topup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ count: 1 }),
+        body: JSON.stringify({ userId: viewerId, amount: 100 }),
       });
       if (resp.ok) {
         const data = await resp.json();
-        if (typeof data.likesCount === 'number') {
-          setRoom((prev) => ({ ...prev, likesCount: data.likesCount }));
-        }
+        if (data.userStats) onUserStatsChange(data.userStats as UserLiveStats);
       }
     } catch {
-      // keep optimistic count
+      // keep optimistic coins
     }
   };
 
@@ -322,7 +623,6 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         prev.hostFollowersCount + (optimistic ? 1 : -1)
       ),
     }));
-
     try {
       const resp = await fetch('/api/live/follow', {
         method: 'POST',
@@ -333,247 +633,166 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         const data = await resp.json();
         setFollowingHost(Boolean(data.following));
         if (data.userStats) onUserStatsChange(data.userStats as UserLiveStats);
-        if (typeof data.hostFollowersCount === 'number') {
-          setRoom((prev) => ({ ...prev, hostFollowersCount: data.hostFollowersCount }));
-        }
         void syncCreatorFollowToFirestore({
           hostId: room.hostId,
           following: Boolean(data.following),
         }).catch(() => {});
       }
     } catch {
-      setFollowingHost(!optimistic);
-      onShowToast('Could not update follow status.');
+      // keep optimistic state
     }
   };
 
-  const handleSendChat = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = chatText.trim();
-    if (!text || sendingChat) return;
-
-    setSendingChat(true);
-    try {
-      const resp = await fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: viewerId,
-          authorName: viewerName || userStats.displayName || 'Viewer',
-          text,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast(data.error || 'Could not send message.');
+  const handleShareLive = async () => {
+    const shareUrl = `${window.location.origin}/?live=${encodeURIComponent(room.id)}`;
+    const shareText = `Watch @${room.hostUsername} LIVE on StreamWilly FunZone!`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: room.title, text: shareText, url: shareUrl });
         return;
+      } catch {
+        // fallback to clipboard
       }
-      if (Array.isArray(data.messages)) {
-        setMessages(data.messages as LiveChatMessage[]);
-      }
-      setChatText('');
-      if (data.message?.id) {
-        void syncLiveChatToFirestore({
-          messageId: data.message.id,
-          roomId: room.id,
-          authorName: viewerName || userStats.displayName || 'Viewer',
-          text,
-          giftKey: 'none',
-        }).catch(() => {});
-      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+      onShowToast('Live link copied to share!');
     } catch {
-      onShowToast('Check your internet and try again');
-    } finally {
-      setSendingChat(false);
+      onShowToast('Ready to share Live link');
     }
   };
 
-  const handleSendGift = async (giftKey: LiveGiftKey) => {
-    if (sendingGift) return;
-    const meta = getLiveGiftMeta(giftKey);
-    if (userStats.coins < meta.coins) {
-      onShowToast(`Need ${meta.coins} coins for ${meta.label}. Tap + Coins to top up.`);
+  const handleSelectMusic = (track: LiveMusicTrack) => {
+    liveAudioEngine.setMusicVolume(musicVolume);
+    liveAudioEngine.playMusic(track);
+    setActiveMusic(track);
+  };
+
+  const handleStopMusic = () => {
+    liveAudioEngine.stopMusic();
+    setActiveMusic(null);
+  };
+
+  const handleMusicVolumeChange = (vol: number) => {
+    setMusicVolume(vol);
+    liveAudioEngine.setMusicVolume(vol);
+  };
+
+  const handlePlayFunnySound = (sound: FunnySoundItem) => {
+    liveAudioEngine.playFunnySound(sound.key);
+    const id = `fx-${Date.now()}`;
+    setSoundBurst({ id, emoji: sound.emoji, label: sound.label });
+    window.setTimeout(() => {
+      setSoundBurst((prev) => (prev?.id === id ? null : prev));
+    }, 1500);
+  };
+
+  const handleShareScreen = async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getDisplayMedia
+    ) {
+      onShowToast('Use Play Video to stream a video file on mobile.');
       return;
     }
-
-    setSendingGift(giftKey);
     try {
-      const resp = await fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/gift`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          senderId: viewerId,
-          senderName: viewerName || userStats.displayName || 'Viewer',
-          giftKey,
-        }),
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true,
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast(data.error || 'Could not send gift.');
-        return;
+      setActiveMovie(null);
+      if (localVideoUrl) {
+        URL.revokeObjectURL(localVideoUrl);
+        setLocalVideoUrl(null);
       }
-
-      if (data.userStats) onUserStatsChange(data.userStats as UserLiveStats);
-      if (Array.isArray(data.messages)) {
-        setMessages(data.messages as LiveChatMessage[]);
-      }
-      setShowGiftTray(false);
-      triggerFlyingGift(giftKey, viewerName || userStats.displayName || 'You');
-
-      if (data.giftEvent?.id) {
-        void syncLiveGiftToFirestore({
-          giftId: data.giftEvent.id,
-          roomId: room.id,
-          senderName: viewerName || userStats.displayName || 'Viewer',
-          giftKey,
-          coins: meta.coins,
-        }).catch(() => {});
-      }
-    } catch {
-      onShowToast('Check your internet and try again');
-    } finally {
-      setSendingGift(null);
-    }
-  };
-
-  const handleTopUpCoins = async () => {
-    try {
-      const resp = await fetch('/api/live/coins/topup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: viewerId, amount: 100 }),
+      setScreenStream(stream);
+      setSettingsOpen(false);
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        setScreenStream(null);
       });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.userStats) {
-          onUserStatsChange(data.userStats as UserLiveStats);
-          onShowToast('+100 StreamWilly Coins added!');
-        }
-      }
     } catch {
-      onShowToast('Could not add coins right now.');
+      onShowToast('Screen share cancelled.');
     }
   };
 
-  const handleToggleGuestCamera = async (guest: LiveGuestSlot) => {
-    try {
-      const resp = await fetch(
-        `/api/live/rooms/${encodeURIComponent(room.id)}/guests`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'toggle_camera',
-            guestId: guest.id,
-          }),
-        }
-      );
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.room) setRoom(data.room as LiveRoomItem);
-      }
-    } catch {
-      // ignore
+  const handleStopScreenShare = () => {
+    if (screenStream) {
+      screenStream.getTracks().forEach((t) => t.stop());
+      setScreenStream(null);
+    }
+    if (localVideoUrl) {
+      URL.revokeObjectURL(localVideoUrl);
+      setLocalVideoUrl(null);
     }
   };
 
-  const handleToggleMic = () => {
-    if (!canBroadcastAv) {
-      onShowToast('Viewers stay muted. Join as a guest box to speak.');
-      return;
+  const handlePickLocalVideo = (file: File) => {
+    setActiveMovie(null);
+    if (screenStream) {
+      screenStream.getTracks().forEach((t) => t.stop());
+      setScreenStream(null);
     }
-    setMicMuted((prev) => !prev);
-  };
-
-  const handleToggleCamera = () => {
-    if (!canBroadcastAv) {
-      onShowToast('Viewers watch with camera OFF. Request guest box to show video.');
-      return;
+    if (localVideoUrl) {
+      URL.revokeObjectURL(localVideoUrl);
     }
-    setCameraOn((prev) => !prev);
-  };
-
-  const handleInviteGuestSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = inviteGuestName.trim();
-    if (!clean || busyAction) return;
-    if (visibleGuests.length >= MAX_LIVE_GUESTS) {
-      onShowToast(`Max ${MAX_LIVE_GUESTS} guests allowed on screen.`);
-      return;
-    }
-
-    setBusyAction(true);
-    try {
-      const resp = await fetch(
-        `/api/live/rooms/${encodeURIComponent(room.id)}/guests`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'invite',
-            displayName: clean,
-            cameraOn: false,
-          }),
-        }
-      );
-      const data = await resp.json();
-      if (!resp.ok) {
-        onShowToast(data.error || 'Could not invite guest.');
-        return;
-      }
-      if (data.room) setRoom(data.room as LiveRoomItem);
-      setInviteGuestName('');
-      setShowInviteModal(false);
-      onShowToast(`${clean} added to Guest Box!`);
-    } catch {
-      onShowToast('Check your internet and try again');
-    } finally {
-      setBusyAction(false);
-    }
+    setLocalVideoUrl(URL.createObjectURL(file));
+    onShowToast(`Playing "${file.name}" in Live!`);
   };
 
   const handleEndOrLeaveLive = async () => {
+    liveAudioEngine.stopMusic();
+    handleStopScreenShare();
     if (isHost) {
-      try {
-        await fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/end`, {
-          method: 'POST',
-        });
-        void syncLiveRoomToFirestore({
-          roomId: room.id,
-          roomName: room.roomName,
-          hostUsername: room.hostUsername,
-          title: room.title,
-          viewersCount: room.viewersCount,
-          likesCount: room.likesCount,
-          status: 'ended',
-        }).catch(() => {});
-      } catch {
-        // ignore
-      }
-      onShowToast('Live broadcast ended.');
+      void fetch(`/api/live/rooms/${encodeURIComponent(room.id)}/end`, {
+        method: 'POST',
+      }).catch(() => {});
+      void syncLiveRoomToFirestore({
+        roomId: room.id,
+        roomName: room.roomName,
+        hostUsername: room.hostUsername,
+        title: room.title,
+        viewersCount: room.viewersCount,
+        likesCount: room.likesCount,
+        status: 'ended',
+      }).catch(() => {});
+      onShowToast('Live ended.');
       onExitRoom(room.id);
       return;
     }
     onExitRoom();
   };
 
+  const openSettingsAt = (sec: 'main' | 'music' | 'movies') => {
+    setShowGiftTray(false);
+    setShowEmojiBar(false);
+    setSettingsSection(sec);
+    setSettingsOpen(true);
+  };
+
+  const movieEmbed = activeMovie ? getEmbeddableMovieUrl(activeMovie) : null;
+  const activeFilterCss = getCameraEffectFilter(cameraEffect);
+
   return (
     <div
       data-testid="funzone-live-room-screen"
       className="fixed inset-0 z-50 bg-[#0A0A0A] flex items-center justify-center overflow-hidden select-none"
     >
-      {/* Strict 9:16 Vertical Phone Live Stage (zero Zoom grid) */}
-      <div className="relative w-full h-[100dvh] sm:h-[94dvh] sm:max-h-[880px] sm:aspect-[9/16] sm:w-auto max-w-full bg-[#0A0A0A] overflow-hidden sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
-        {/* Jitsi Meet IFrame — connects StreamWilly-[username]-[4digits] with automatic domain fallback */}
+      {/* Strict Full-Screen 9:16 TikTok+FunZone Live Stage — Zero white space */}
+      <div
+        ref={stageRef}
+        className="relative w-full h-[100dvh] sm:h-[96dvh] sm:max-h-[900px] sm:aspect-[9/16] sm:w-auto max-w-full bg-[#0A0A0A] overflow-hidden sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl"
+      >
+        {/* Jitsi Meet IFrame — 480p Low-Bandwidth default, auto-fallback meet.jit.si -> 8x8.vc -> jitsi.riot.im */}
         <div
           aria-hidden="true"
           className="absolute inset-0 z-10 overflow-hidden pointer-events-none"
         >
           <iframe
-            key={`${currentJitsiDomain}-${jitsiRetryNonce}`}
+            key={`${currentJitsiDomain}-${resolution}-${jitsiRetryNonce}`}
             src={jitsiSrc}
             title={`StreamWilly Live - ${room.hostName}`}
             data-jitsi-domain={currentJitsiDomain}
+            data-jitsi-resolution={String(resolution)}
             allow="camera; microphone"
             onLoad={() => setJitsiLoadStatus('loaded')}
             onError={() => advanceJitsiFallback()}
@@ -582,216 +801,162 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
           />
         </div>
 
-        {(syncError || jitsiLoadStatus === 'failed') && (
-          <div
-            role="alert"
-            data-testid="live-retry-banner"
-            className="absolute top-24 left-3 right-[100px] z-40 rounded-2xl bg-black/85 border border-[#E50914]/60 backdrop-blur-md px-3 py-2 flex items-center justify-between gap-2 shadow-xl"
-          >
-            <span className="text-[11px] font-semibold text-white leading-tight">
-              Check your internet and try again
-            </span>
-            <button
-              type="button"
-              onClick={handleRetryJitsi}
-              data-testid="live-retry-btn"
-              className="min-h-[30px] px-2.5 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-white text-[10px] font-extrabold tracking-wide shrink-0"
-            >
-              RETRY
-            </button>
-          </div>
-        )}
-
-        {/* Full-Screen Centered Host Video Stage — shields all Jitsi Chrome banner, SV circle & lobby UI */}
-        {(!jitsiVideoActive || Boolean(hostLocalStream)) && (
+        {/* Full-Screen Centered Video Stage (Host Camera / Movie / Screen Share / Camera Off) */}
+        {(!jitsiVideoActive ||
+          Boolean(hostLocalStream) ||
+          cameraOff ||
+          Boolean(activeMovie) ||
+          Boolean(screenStream) ||
+          Boolean(localVideoUrl)) && (
           <div
             data-testid="live-host-video-stage"
             className="pointer-events-none absolute inset-0 z-[15] bg-[#0A0A0A] overflow-hidden"
           >
-            {hostLocalStream && cameraOn ? (
+            {activeMovie && movieEmbed ? (
+              <div className="pointer-events-auto w-full h-full bg-black flex items-center justify-center">
+                {movieEmbed.kind === 'video' ? (
+                  <video
+                    src={movieEmbed.url}
+                    controls
+                    autoPlay
+                    playsInline
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : (
+                  <iframe
+                    src={movieEmbed.url}
+                    title={activeMovie.title}
+                    allow="autoplay; encrypted-media; fullscreen"
+                    className="w-full h-full border-0 bg-black"
+                  />
+                )}
+              </div>
+            ) : screenStream ? (
+              <video
+                ref={screenVideoRef}
+                autoPlay
+                playsInline
+                className="w-full h-full object-contain bg-black"
+              />
+            ) : localVideoUrl ? (
+              <video
+                src={localVideoUrl}
+                controls
+                autoPlay
+                loop
+                playsInline
+                className="pointer-events-auto w-full h-full object-contain bg-black"
+              />
+            ) : cameraOff ? (
+              <div className="w-full h-full bg-gradient-to-b from-[#171717] via-[#0A0A0A] to-[#050505] flex flex-col items-center justify-center gap-3">
+                <img
+                  src={hostAvatarUrl}
+                  alt={room.hostName}
+                  referrerPolicy="no-referrer"
+                  className="w-28 h-28 rounded-full object-cover border-2 border-[#FF0000] shadow-xl"
+                />
+                <span className="inline-flex items-center gap-1.5 text-sm font-extrabold text-white">
+                  <VideoOff className="w-4 h-4 text-[#FF0000]" />
+                  Camera Off
+                </span>
+                <span className="text-xs text-neutral-400">
+                  Audio is still live
+                </span>
+              </div>
+            ) : hostLocalStream ? (
               <video
                 ref={hostVideoRef}
                 autoPlay
                 playsInline
                 muted
-                className="w-full h-full object-cover object-center"
+                style={{ filter: activeFilterCss }}
+                className="w-full h-full object-cover object-center transition-[filter] duration-150"
               />
             ) : (
               <img
-                src={resolveLiveAssetUrl(room.hostPosterUrl || room.hostAvatar)}
+                src={hostPosterUrl}
                 alt={room.hostName}
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover object-center"
+                style={{ filter: activeFilterCss }}
+                className="w-full h-full object-cover object-center transition-[filter] duration-150"
+              />
+            )}
+
+            {/* Portrait Effect blurred edge halo leaving center face crisp */}
+            {cameraEffect === 'portrait' && !cameraOff && !activeMovie && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 pointer-events-none"
+                style={{
+                  backdropFilter: 'blur(9px)',
+                  WebkitBackdropFilter: 'blur(9px)',
+                  maskImage:
+                    'radial-gradient(ellipse 46% 52% at 50% 44%, transparent 55%, black 100%)',
+                  WebkitMaskImage:
+                    'radial-gradient(ellipse 46% 52% at 50% 44%, transparent 55%, black 100%)',
+                }}
               />
             )}
           </div>
         )}
 
-        {/* Contrast Gradient Scrims so StreamWilly UI dominates cleanly */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/80 via-black/35 to-transparent z-20" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-black/95 via-black/60 to-transparent z-20" />
+        {/* Tap Screen for Instant Floating Hearts (+1 like) — sits BELOW comments & buttons */}
+        {!activeMovie && !localVideoUrl && (
+          <div
+            data-testid="live-tap-heart-zone"
+            onClick={handleStageTap}
+            className="absolute inset-0 z-[18] cursor-pointer"
+          />
+        )}
 
-        {/* TOP LEFT: Red LIVE badge + Viewer count with Eye icon + Coins */}
-        <div className="absolute top-3 left-3 z-30 flex flex-col items-start gap-1.5">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleEndOrLeaveLive()}
-              aria-label="Leave Live stream"
-              className="w-9 h-9 rounded-full bg-black/60 hover:bg-black/80 border border-white/15 backdrop-blur-md flex items-center justify-center text-white"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-
-            <div
-              data-testid="live-top-left-badge"
-              className="inline-flex items-center rounded-full overflow-hidden border border-white/20 bg-black/60 backdrop-blur-md shadow-lg"
-            >
-              <span className="px-2.5 py-1 bg-[#E50914] text-white text-[11px] font-extrabold tracking-wider">
-                LIVE
-              </span>
-              <span className="px-2.5 py-1 text-white text-xs font-bold inline-flex items-center gap-1 tabular-nums">
-                <Eye className="w-3.5 h-3.5 text-white/90" />
-                <span>{formatViewerCount(room.viewersCount)}</span>
-              </span>
-            </div>
-          </div>
-
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 border border-white/15 backdrop-blur-md text-[11px] font-semibold text-amber-300 tabular-nums">
-            <Coins className="w-3.5 h-3.5" />
-            <span>{userStats.coins} coins</span>
-            <button
-              type="button"
-              onClick={() => void handleTopUpCoins()}
-              aria-label="Add coins"
-              className="ml-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white"
-            >
-              +100
-            </button>
-          </div>
-        </div>
-
-        {/* TOP RIGHT: Max 8 Guests stacked vertically, 80px x 100px each */}
-        <aside
-          aria-label="Live guest boxes"
-          data-testid="live-guests-rail"
-          className="absolute top-3 right-3 z-30 w-[84px] max-h-[54dvh] overflow-y-auto no-scrollbar flex flex-col items-end gap-2"
-        >
-          {visibleGuests.map((guest, idx) => (
-            <button
-              key={guest.id}
-              type="button"
-              onClick={() => void handleToggleGuestCamera(guest)}
-              aria-label={`Guest ${guest.displayName} camera ${
-                guest.cameraOn ? 'on' : 'off'
-              }`}
-              data-testid={`live-guest-box-${idx}`}
-              className="relative w-[80px] h-[100px] rounded-xl overflow-hidden bg-[#141414]/90 border border-white/20 shadow-lg shrink-0 group text-left"
-            >
-              {guest.cameraOn ? (
-                <>
-                  <img
-                    src={resolveLiveAssetUrl(guest.avatarUrl, idx + 1)}
-                    alt={guest.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                  <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-emerald-500/90 flex items-center justify-center">
-                    <Video className="w-2.5 h-2.5 text-white" />
-                  </span>
-                </>
-              ) : (
-                <div className="w-full h-full bg-[#151518] flex flex-col items-center justify-center px-1 pb-3">
-                  <img
-                    src={resolveLiveAssetUrl(guest.avatarUrl, idx + 1)}
-                    alt={guest.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-full object-cover border border-white/25"
-                  />
-                  <span className="mt-1 w-5 h-5 rounded-full bg-black/70 border border-white/15 flex items-center justify-center">
-                    {guest.micMuted ? (
-                      <MicOff className="w-3 h-3 text-[#E50914]" />
-                    ) : (
-                      <Mic className="w-3 h-3 text-white" />
-                    )}
-                  </span>
-                </div>
-              )}
-
-              {/* Name label at bottom */}
-              <div className="absolute inset-x-0 bottom-0 px-1.5 py-0.5 bg-gradient-to-t from-black/95 to-black/50 flex items-center justify-between gap-1">
-                <span className="text-[10px] font-bold text-white truncate">
-                  {guest.displayName}
-                </span>
-              </div>
-            </button>
-          ))}
-        </aside>
-
-        {/* FLYING GIFTS OVERLAY (Rose, Lion, Crown) */}
-        <div className="pointer-events-none fixed sm:absolute inset-0 z-40 overflow-hidden flex flex-col items-center justify-center gap-3">
-          {flyingGifts.map((burst) => (
-            <div
-              key={burst.id}
-              data-testid={`flying-gift-${burst.giftKey}`}
-              className="animate-bounce px-4 py-2.5 rounded-2xl bg-black/75 border border-[#E50914]/60 backdrop-blur-md shadow-2xl flex items-center gap-3"
-            >
-              <span className="text-4xl drop-shadow">{burst.emoji}</span>
-              <div>
-                <p className="text-xs font-extrabold text-[#E50914] uppercase tracking-wider">
-                  {burst.senderName}
-                </p>
-                <p className="text-sm font-bold text-white">
-                  Sent a {burst.label}!
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* FLOATING HEART LIKES ANIMATION */}
-        <div className="pointer-events-none absolute right-14 bottom-24 z-30">
-          {floatingHearts.map((h) => (
+        {/* Floating Tap Hearts Animation */}
+        <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+          {tapHearts.map((h) => (
             <span
               key={h.id}
-              style={{ transform: `translateX(${h.offsetX}px)` }}
-              className="block text-[#E50914] animate-ping"
+              style={
+                {
+                  left: `${h.x}px`,
+                  top: `${h.y}px`,
+                  '--heart-drift': `${h.drift}px`,
+                } as React.CSSProperties
+              }
+              className="absolute animate-heart-float"
             >
-              <Heart className="w-6 h-6 fill-[#E50914]" />
+              <Heart
+                className="w-7 h-7 drop-shadow-lg"
+                style={{ color: h.color, fill: h.color }}
+              />
             </span>
           ))}
         </div>
 
-        {/* BOTTOM HUD CONTAINER (Host Info + Floating Chat + Round Control Bar) */}
-        <div className="absolute inset-x-0 bottom-0 z-30 px-3 pb-3 pt-2 flex flex-col gap-2.5">
-          {/* BOTTOM LEFT: Host Info — Profile photo + @username + Red Follow Button */}
-          <div className="flex items-center justify-between gap-2">
-            <div
-              data-testid="live-host-info"
-              className="inline-flex items-center gap-2 rounded-full bg-black/60 border border-white/15 backdrop-blur-md pl-1.5 pr-1.5 py-1 max-w-full"
-            >
+        {/* Contrast Gradient Scrims so overlay text is always ultra-crisp */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/75 via-black/30 to-transparent z-[19]" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-80 bg-gradient-to-t from-black/95 via-black/55 to-transparent z-[19]" />
+
+        {/* === TOP SECTION === */}
+        <header className="absolute top-3 left-3 right-3 z-30 flex items-start justify-between gap-2 pointer-events-none">
+          {/* TOP LEFT: Profile pic + @RepWilly + Red Follow + Coins + LIVE / Eye / Likes */}
+          <div className="flex flex-col items-start gap-1.5 min-w-0 pointer-events-auto">
+            <div className="inline-flex items-center gap-2 rounded-full bg-black/45 backdrop-blur-md pl-1 pr-1.5 py-1 border border-white/15 max-w-full">
               <img
-                src={resolveLiveAssetUrl(room.hostAvatar)}
+                src={hostAvatarUrl}
                 alt={room.hostName}
                 referrerPolicy="no-referrer"
-                className="w-8 h-8 rounded-full object-cover border border-[#E50914] shrink-0"
+                className="w-8 h-8 rounded-full object-cover border border-[#FF0000] shrink-0"
               />
-              <div className="min-w-0 pr-1">
-                <p className="text-xs font-bold text-white truncate">
-                  @{room.hostUsername}
-                </p>
-                <p className="text-[10px] text-neutral-300 tabular-nums truncate">
-                  {room.hostFollowersCount} followers · {formatViewerCount(room.likesCount)} likes
-                </p>
-              </div>
+              <span className="text-xs font-extrabold text-white truncate max-w-[105px]">
+                @{room.hostUsername}
+              </span>
               <button
                 type="button"
                 onClick={() => void handleToggleFollow()}
                 data-testid="live-follow-btn"
-                className={`min-h-[30px] px-3 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors shrink-0 ${
+                className={`min-h-[26px] px-3 rounded-full text-[11px] font-extrabold transition-colors shrink-0 inline-flex items-center gap-1 ${
                   followingHost
-                    ? 'bg-white/15 text-white border border-white/20'
-                    : 'bg-[#E50914] hover:bg-[#c80812] text-white'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-[#FF0000] hover:bg-red-700 text-white'
                 }`}
               >
                 {followingHost ? (
@@ -804,58 +969,225 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
                 )}
               </button>
             </div>
-          </div>
 
-          {/* BOTTOM MIDDLE: Floating Chat Messages with Semi-Transparent Black Background */}
-          <div className="w-full max-w-[310px] space-y-1.5">
-            <div
-              ref={chatScrollRef}
-              data-testid="live-floating-chat"
-              className="max-h-36 overflow-y-auto no-scrollbar space-y-1 pr-1"
-            >
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className="inline-block max-w-full rounded-xl bg-black/55 backdrop-blur-sm border border-white/10 px-2.5 py-1.5 text-xs leading-snug"
-                >
-                  <span className="font-bold text-[#ff6b72] mr-1.5">
-                    {msg.authorName}
-                  </span>
-                  <span className="text-white break-words">{msg.text}</span>
-                </div>
-              ))}
+            {/* Coins row directly below profile */}
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/45 backdrop-blur-md text-[11px] font-extrabold text-[#FFD700] tabular-nums">
+              <Coins className="w-3.5 h-3.5 fill-[#FFD700]/25" />
+              <span data-testid="live-coins-count">{userStats.coins} coins</span>
+              <button
+                type="button"
+                onClick={() => void handleTopUpCoins()}
+                aria-label="Add 100 coins"
+                className="ml-0.5 px-1.5 py-0.2 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white"
+              >
+                +100
+              </button>
             </div>
 
-            <form onSubmit={handleSendChat} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={chatText}
-                onChange={(e) => setChatText(e.target.value)}
-                maxLength={300}
-                placeholder="Write a comment..."
-                aria-label="Live chat message"
-                className="flex-1 min-w-0 h-9 px-3 rounded-full bg-black/60 border border-white/15 focus:border-[#E50914] focus:outline-none text-xs text-white placeholder:text-neutral-400 backdrop-blur-md"
-              />
-              <button
-                type="submit"
-                disabled={sendingChat || !chatText.trim()}
-                aria-label="Send chat"
-                className="w-9 h-9 rounded-full bg-[#E50914] hover:bg-[#c80812] disabled:opacity-45 text-white flex items-center justify-center shrink-0"
+            {/* LIVE badge + Eye Viewers + Likes Counter */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div
+                data-testid="live-top-left-badge"
+                className="inline-flex items-center rounded-full overflow-hidden bg-black/50 backdrop-blur-md"
               >
-                <Send className="w-4 h-4" />
+                <span className="px-2 py-0.5 bg-[#FF0000] text-white text-[10px] font-extrabold tracking-wider">
+                  LIVE
+                </span>
+                <span className="px-2 py-0.5 text-white text-[11px] font-bold inline-flex items-center gap-1 tabular-nums">
+                  <Eye className="w-3 h-3" />
+                  <span>{formatViewerCount(room.viewersCount)}</span>
+                </span>
+              </div>
+
+              <span
+                data-testid="live-likes-count"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/45 backdrop-blur-md text-[11px] font-bold text-white tabular-nums"
+              >
+                <Heart className="w-3 h-3 text-[#FF0033] fill-[#FF0033]" />
+                <span>{formatViewerCount(room.likesCount)}</span>
+              </span>
+
+              {micOff && (
+                <span
+                  data-testid="live-mic-muted-badge"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 text-[10px] font-bold text-red-400"
+                >
+                  <MicOff className="w-3 h-3 text-[#FF0000]" />
+                  <span>Muted</span>
+                </span>
+              )}
+            </div>
+
+            {/* Active Music Chip on Top */}
+            {activeMusic && (
+              <div
+                data-testid="live-active-music-chip"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 border border-[#FFD700]/40 backdrop-blur-md text-[11px] font-bold text-white"
+              >
+                <Music className="w-3 h-3 text-[#FFD700]" />
+                <span>{activeMusic.name}</span>
+                <button
+                  type="button"
+                  onClick={handleStopMusic}
+                  aria-label="Stop music"
+                  className="ml-1 text-[#FF0000] hover:text-red-300"
+                >
+                  <Square className="w-3 h-3 fill-[#FF0000]" />
+                </button>
+              </div>
+            )}
+
+            {/* Active Movie Stop Chip */}
+            {(activeMovie || screenStream || localVideoUrl) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveMovie(null);
+                  handleStopScreenShare();
+                }}
+                data-testid="live-top-stop-movie-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FF0000] text-white text-[11px] font-extrabold shadow"
+              >
+                <Square className="w-3 h-3 fill-white" />
+                <span>Stop {activeMovie ? 'Movie' : 'Video'}</span>
               </button>
-            </form>
+            )}
+          </div>
+
+          {/* TOP RIGHT: Share + White X to Close Live */}
+          <div className="flex items-center gap-2 shrink-0 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => void handleShareLive()}
+              aria-label="Share Live"
+              data-testid="live-top-share-btn"
+              className="w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleEndOrLeaveLive()}
+              aria-label="Close Live"
+              data-testid="live-top-close-btn"
+              className="w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </header>
+
+        {/* Single Non-Blocking Retry Banner (NEVER two errors at once; auto-hides after 3s once video is ready) */}
+        {showSingleErrorBanner && (
+          <div
+            role="alert"
+            data-testid="live-retry-banner"
+            className="absolute top-[116px] left-3 right-3 z-40 rounded-2xl bg-black/80 border border-[#FF0000]/60 backdrop-blur-md px-3.5 py-2 flex items-center justify-between gap-2 shadow-xl"
+          >
+            <span className="text-[11px] font-semibold text-white">
+              Check your internet and try again
+            </span>
+            <button
+              type="button"
+              onClick={handleRetryQuietly}
+              data-testid="live-retry-btn"
+              className="min-h-[30px] px-3 rounded-full bg-[#FF0000] hover:bg-red-700 text-white text-[10px] font-extrabold tracking-wide shrink-0"
+            >
+              RETRY
+            </button>
+          </div>
+        )}
+
+        {/* Funny Sound Effect Animation Burst */}
+        {soundBurst && (
+          <div
+            key={soundBurst.id}
+            data-testid="live-sound-burst"
+            className="pointer-events-none absolute inset-x-0 top-1/3 z-30 flex justify-center"
+          >
+            <div className="animate-fx-pop px-5 py-2.5 rounded-full bg-black/75 border border-[#FFD700]/70 backdrop-blur-md flex items-center gap-2.5 shadow-2xl">
+              <span className="text-4xl">{soundBurst.emoji}</span>
+              <span className="font-display text-lg font-extrabold text-[#FFD700]">
+                {soundBurst.label}!
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Flying Gifts Overlay */}
+        <div className="pointer-events-none absolute inset-0 z-30 overflow-hidden flex flex-col items-center justify-center gap-2">
+          {flyingGifts.map((burst) => (
+            <div
+              key={burst.id}
+              data-testid={`flying-gift-${burst.giftKey}`}
+              className="animate-fx-pop px-4 py-2 rounded-2xl bg-black/80 border border-[#FFD700]/70 backdrop-blur-md shadow-2xl flex items-center gap-3"
+            >
+              <span className="text-4xl">{burst.emoji}</span>
+              <div>
+                <p className="text-xs font-extrabold text-[#FFD700]">
+                  {burst.senderName}
+                </p>
+                <p className="text-sm font-bold text-white">
+                  Sent {burst.label} ({burst.coins} coins)
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* === BOTTOM HUD: Comments + Bottom Icons Row + Input + Full-width END LIVE === */}
+        <div className="absolute inset-x-0 bottom-0 z-30 px-3 pb-3 pt-2 flex flex-col gap-2">
+          {/* Almost-Transparent Comments (40% Black BG ONLY, colored usernames) */}
+          <div
+            ref={chatScrollRef}
+            data-testid="live-floating-chat"
+            className="w-full max-w-[300px] max-h-40 overflow-y-auto no-scrollbar space-y-1 pr-1"
+          >
+            {messages.map((msg) => {
+              const isGiftMsg =
+                msg.userId === 'system-gift' ||
+                Boolean(msg.giftKey) ||
+                /sent \d+ coins/i.test(msg.text);
+              const isSystemJoin = msg.userId === 'system';
+
+              return (
+                <div
+                  key={msg.id}
+                  className="inline-block max-w-full rounded-xl bg-black/40 backdrop-blur-[2px] px-2.5 py-1 text-[12px] leading-snug"
+                >
+                  {isGiftMsg ? (
+                    <span className="font-bold text-[#FFD700] break-words">
+                      {msg.authorName} {msg.text}
+                    </span>
+                  ) : isSystemJoin ? (
+                    <span className="font-semibold text-neutral-300 break-words">
+                      {msg.authorName}: {msg.text}
+                    </span>
+                  ) : (
+                    <>
+                      <span
+                        className="font-extrabold mr-1"
+                        style={{ color: getUsernameColor(msg.authorName) }}
+                      >
+                        {msg.authorName}:
+                      </span>
+                      <span className="text-white break-words">{msg.text}</span>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {/* Gift Tray Popover (Rose, Lion, Crown) */}
           {showGiftTray && (
             <div
               data-testid="live-gift-tray"
-              className="rounded-2xl bg-[#111113]/95 border border-white/15 backdrop-blur-xl p-3 space-y-2.5 shadow-2xl"
+              className="rounded-2xl bg-[#111113]/95 border border-[#FFD700]/40 backdrop-blur-xl p-3 space-y-2.5 shadow-2xl"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-white">
-                  Send Gift ({userStats.coins} coins)
+                <span className="text-xs font-extrabold text-[#FFD700]">
+                  Send Gift · {userStats.coins} coins
                 </span>
                 <button
                   type="button"
@@ -872,15 +1204,15 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
                     key={gift.key}
                     type="button"
                     disabled={Boolean(sendingGift)}
-                    onClick={() => void handleSendGift(gift.key)}
+                    onClick={() => handleSendGift(gift.key)}
                     data-testid={`send-gift-${gift.key}`}
-                    className="rounded-xl bg-[#1A1A1E] hover:bg-[#242429] border border-white/10 p-2.5 flex flex-col items-center gap-1 transition-transform active:scale-95"
+                    className="rounded-xl bg-[#1A1A1E] hover:bg-[#25252B] border border-white/10 p-2.5 flex flex-col items-center gap-0.5 active:scale-95 transition-transform"
                   >
                     <span className="text-2xl">{gift.emoji}</span>
                     <span className="text-xs font-bold text-white">
                       {gift.label}
                     </span>
-                    <span className="text-[10px] font-semibold text-amber-300 tabular-nums">
+                    <span className="text-[10px] font-extrabold text-[#FFD700] tabular-nums">
                       {gift.coins} coins
                     </span>
                   </button>
@@ -889,137 +1221,193 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
             </div>
           )}
 
-          {/* BOTTOM CONTROL BAR: Round buttons — Mic, Camera, Gift, Heart Like, Invite Guest, End Live red */}
+          {/* Quick Emoji Strip */}
+          {showEmojiBar && (
+            <div className="flex items-center justify-between gap-1 rounded-full bg-black/75 border border-white/15 backdrop-blur-md px-2 py-1">
+              {QUICK_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => setChatText((prev) => `${prev}${emoji}`)}
+                  className="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center text-lg"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Bottom Icons Row: Music, Gift 250 coins gold, Share, Heart (+10), Settings Gear */}
           <div
-            data-testid="live-control-bar"
-            className="flex items-center justify-between gap-1.5 pt-1"
+            data-testid="live-bottom-icons-row"
+            className="flex items-center justify-between px-1 pt-0.5"
           >
             <button
               type="button"
-              onClick={handleToggleMic}
-              aria-label={micMuted ? 'Unmute mic' : 'Mute mic'}
-              className={`w-11 h-11 rounded-full border backdrop-blur-md flex items-center justify-center transition-colors ${
-                micMuted
-                  ? 'bg-black/65 border-white/20 text-neutral-300'
-                  : 'bg-white/20 border-white/35 text-white'
-              }`}
+              onClick={() => openSettingsAt('music')}
+              aria-label="Music for Live"
+              data-testid="live-music-btn"
+              className="flex flex-col items-center gap-0.5 text-white active:scale-95 transition-transform"
             >
-              {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+              <span
+                className={`w-10 h-10 rounded-full flex items-center justify-center backdrop-blur-md ${
+                  activeMusic ? 'bg-[#FF0000]' : 'bg-black/45'
+                }`}
+              >
+                <Music className="w-5 h-5" />
+              </span>
+              <span className="text-[10px] font-bold">Music</span>
             </button>
 
             <button
               type="button"
-              onClick={handleToggleCamera}
-              aria-label={cameraOn ? 'Turn camera off' : 'Turn camera on'}
-              className={`w-11 h-11 rounded-full border backdrop-blur-md flex items-center justify-center transition-colors ${
-                cameraOn
-                  ? 'bg-white/20 border-white/35 text-white'
-                  : 'bg-black/65 border-white/20 text-neutral-300'
-              }`}
-            >
-              {cameraOn ? (
-                <Video className="w-5 h-5" />
-              ) : (
-                <VideoOff className="w-5 h-5" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowGiftTray((v) => !v)}
+              onClick={() => {
+                setShowEmojiBar(false);
+                setShowGiftTray((v) => !v);
+              }}
               aria-label="Send Gift"
               data-testid="live-gift-btn"
-              className="w-11 h-11 rounded-full bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 backdrop-blur-md flex items-center justify-center text-amber-300"
+              className="flex flex-col items-center gap-0.5 active:scale-95 transition-transform"
             >
-              <Gift className="w-5 h-5" />
+              <span className="w-10 h-10 rounded-full bg-[#FFD700]/20 border border-[#FFD700]/65 backdrop-blur-md flex items-center justify-center text-[#FFD700]">
+                <Gift className="w-5 h-5" />
+              </span>
+              <span className="text-[10px] font-extrabold text-[#FFD700] tabular-nums">
+                {userStats.coins} coins
+              </span>
             </button>
 
             <button
               type="button"
-              onClick={() => void handleHeartBurst()}
-              aria-label="Heart Like"
+              onClick={() => void handleShareLive()}
+              aria-label="Share"
+              data-testid="live-share-btn"
+              className="flex flex-col items-center gap-0.5 text-white active:scale-95 transition-transform"
+            >
+              <span className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center">
+                <Share2 className="w-5 h-5" />
+              </span>
+              <span className="text-[10px] font-bold">Share</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSendTenLikes}
+              aria-label="Send 10 likes"
               data-testid="live-heart-btn"
-              className="w-11 h-11 rounded-full bg-black/65 hover:bg-[#E50914]/25 border border-white/20 backdrop-blur-md flex items-center justify-center text-[#E50914]"
+              className="flex flex-col items-center gap-0.5 text-white active:scale-95 transition-transform"
             >
-              <Heart className="w-5 h-5 fill-[#E50914]" />
+              <span className="w-10 h-10 rounded-full bg-[#FF0000]/25 border border-[#FF0000]/60 backdrop-blur-md flex items-center justify-center text-[#FF0033]">
+                <Heart className="w-5 h-5 fill-[#FF0033]" />
+              </span>
+              <span className="text-[10px] font-bold">+10</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setShowInviteModal(true)}
-              aria-label="Invite Guest"
-              data-testid="live-invite-guest-btn"
-              className="w-11 h-11 rounded-full bg-black/65 hover:bg-white/15 border border-white/20 backdrop-blur-md flex items-center justify-center text-white"
+              onClick={() => openSettingsAt('main')}
+              aria-label="Settings"
+              data-testid="live-settings-btn"
+              className="flex flex-col items-center gap-0.5 text-white active:scale-95 transition-transform"
             >
-              <UserPlus className="w-5 h-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleEndOrLeaveLive()}
-              aria-label={isHost ? 'End Live' : 'Leave Live'}
-              data-testid="live-end-btn"
-              className="w-11 h-11 rounded-full bg-[#E50914] hover:bg-[#c80812] text-white shadow-lg flex items-center justify-center"
-            >
-              <PhoneOff className="w-5 h-5" />
+              <span className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center">
+                <Settings className="w-5 h-5" />
+              </span>
+              <span className="text-[10px] font-bold">Settings</span>
             </button>
           </div>
+
+          {/* Comment Input: Round transparent black, Emoji left, Red Send right */}
+          <form onSubmit={handleSendChat} className="flex items-center gap-2">
+            <div className="flex-1 min-w-0 h-11 rounded-full bg-black/50 border border-white/20 backdrop-blur-md flex items-center pl-2 pr-1.5 gap-1.5 focus-within:border-[#FF0000]">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowGiftTray(false);
+                  setShowEmojiBar((v) => !v);
+                }}
+                aria-label="Toggle emoji picker"
+                className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-200 shrink-0"
+              >
+                <Smile className="w-5 h-5" />
+              </button>
+              <input
+                type="text"
+                value={chatText}
+                onChange={(e) => setChatText(e.target.value)}
+                maxLength={300}
+                placeholder="Write a comment..."
+                aria-label="Live chat message"
+                data-testid="live-comment-input"
+                className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-neutral-300 focus:outline-none"
+              />
+              <button
+                type="submit"
+                aria-label="Send chat"
+                data-testid="live-send-comment-btn"
+                className="w-8 h-8 rounded-full bg-[#FF0000] hover:bg-red-700 text-white flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+
+          {/* Very Bottom: Full-Width Red END LIVE Button */}
+          <button
+            type="button"
+            onClick={() => void handleEndOrLeaveLive()}
+            aria-label={isHost ? 'End Live' : 'Leave Live'}
+            data-testid="live-end-btn"
+            className="w-full h-11 rounded-full bg-[#FF0000] hover:bg-red-700 text-white font-display text-sm font-extrabold tracking-wider shadow-lg active:scale-[0.99] transition-transform"
+          >
+            {isHost ? 'END LIVE' : 'LEAVE LIVE'}
+          </button>
         </div>
 
-        {/* Invite Guest Sheet (Max 8 Guests) */}
-        {showInviteModal && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Invite Guest to Live"
-            onClick={() => setShowInviteModal(false)}
-            className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center p-3"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full rounded-2xl bg-[#141416] border border-white/15 p-4 space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-display text-sm font-bold text-white">
-                    Invite Guest ({visibleGuests.length}/{MAX_LIVE_GUESTS})
-                  </h3>
-                  <p className="text-[11px] text-neutral-400">
-                    Guests appear in small 80x100 boxes on the top right.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowInviteModal(false)}
-                  aria-label="Close invite guest"
-                  className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-neutral-300"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <form onSubmit={handleInviteGuestSubmit} className="flex gap-2">
-                <input
-                  type="text"
-                  required
-                  maxLength={28}
-                  value={inviteGuestName}
-                  onChange={(e) => setInviteGuestName(e.target.value)}
-                  placeholder="Guest username..."
-                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#E50914] focus:outline-none text-xs text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={busyAction || visibleGuests.length >= MAX_LIVE_GUESTS}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#E50914] hover:bg-[#c80812] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </form>
-            </div>
-          </div>
-        )}
+        {/* Settings Bottom Sheet Sliding Up From Bottom */}
+        <LiveSettingsSheet
+          open={settingsOpen}
+          initialSection={settingsSection}
+          hostAvatarUrl={hostAvatarUrl}
+          activeMusic={activeMusic}
+          musicVolume={musicVolume}
+          cameraEffect={cameraEffect}
+          cameraOff={cameraOff}
+          micOff={micOff}
+          facingMode={facingMode}
+          resolution={resolution}
+          movies={movies}
+          activeMovie={activeMovie}
+          hasScreenShare={Boolean(screenStream || localVideoUrl)}
+          onClose={() => setSettingsOpen(false)}
+          onSelectMusic={handleSelectMusic}
+          onStopMusic={handleStopMusic}
+          onMusicVolumeChange={handleMusicVolumeChange}
+          onPlayFunnySound={handlePlayFunnySound}
+          onSelectEffect={setCameraEffect}
+          onToggleCameraOff={() => setCameraOff((v) => !v)}
+          onToggleMicOff={() => setMicOff((v) => !v)}
+          onFlipCamera={() =>
+            setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))
+          }
+          onSelectResolution={(res) => {
+            setResolution(res);
+            onShowToast(
+              res === 480
+                ? '480p Low Bandwidth Mode ON'
+                : '720p HD Mode ON'
+            );
+          }}
+          onSelectMovie={(movie) => {
+            handleStopScreenShare();
+            setActiveMovie(movie);
+            onShowToast(`Playing "${movie.title}" in Live!`);
+          }}
+          onStopMovie={() => setActiveMovie(null)}
+          onShareScreen={() => void handleShareScreen()}
+          onPickLocalVideo={handlePickLocalVideo}
+          onStopScreenShare={handleStopScreenShare}
+        />
       </div>
     </div>
   );

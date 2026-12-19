@@ -12,6 +12,7 @@ import { syncLiveRoomToFirestore } from '../firebase';
 import type {
   LiveChatMessage,
   LiveRoomItem,
+  MovieItem,
   UserLiveStats,
 } from '../types/streamwilly';
 import {
@@ -32,12 +33,14 @@ import { FunZoneLiveRoom } from './FunZoneLiveRoom';
 interface FunZoneViewProps {
   viewerId: string;
   viewerName: string;
+  movies?: MovieItem[];
   onShowToast: (msg: string) => void;
 }
 
 export const FunZoneView: React.FC<FunZoneViewProps> = ({
   viewerId,
   viewerName,
+  movies = [],
   onShowToast,
 }) => {
   const [liveRooms, setLiveRooms] = useState<LiveRoomItem[]>([]);
@@ -667,6 +670,7 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           viewerName={viewerName}
           userStats={userStats}
           initialFollowingHost={activeRoomSession.isFollowingHost}
+          movies={movies}
           syncError={syncError}
           onRetrySync={
             pendingSaveRoom

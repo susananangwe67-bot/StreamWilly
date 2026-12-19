@@ -1971,6 +1971,7 @@ export default function App() {
               <FunZoneView
                 viewerId={viewerId}
                 viewerName={viewerName}
+                movies={mainCatalogMovies}
                 onShowToast={showToast}
               />
             </Suspense>

@@ -81,8 +81,8 @@ export function createJitsiRoomName(
 
 export const JITSI_FALLBACK_DOMAINS = [
   'meet.jit.si',
-  'jitsi.riot.im',
   '8x8.vc',
+  'jitsi.riot.im',
 ] as const;
 
 export type JitsiDomain = (typeof JITSI_FALLBACK_DOMAINS)[number];
@@ -117,8 +117,12 @@ export function buildJitsiEmbedUrl(params: {
   startWithAudioMuted: boolean;
   startWithVideoMuted: boolean;
   domain?: string;
+  resolution?: 480 | 720;
+  lowBandwidth?: boolean;
 }): string {
   const safeDomain = resolveJitsiDomain(params.domain);
+  const targetRes: 480 | 720 = params.resolution === 720 ? 720 : 480;
+  const lowBw = params.lowBandwidth !== false;
   const safeRoom = encodeURIComponent(
     String(params.roomName || '').trim() || 'StreamWilly-live-1000'
   );
@@ -127,12 +131,18 @@ export function buildJitsiEmbedUrl(params: {
   );
 
   // Hash configuration hides Jitsi branding, prejoin, toolbars, and Jitsi chat
-  // so only StreamWilly UI appears over the live video feed.
+  // and tunes quality to 480p low-bandwidth mode for fast mobile streaming.
   const hashParams = [
     'config.prejoinConfig.enabled=false',
     'config.prejoinPageEnabled=false',
     `config.startWithAudioMuted=${params.startWithAudioMuted ? 'true' : 'false'}`,
     `config.startWithVideoMuted=${params.startWithVideoMuted ? 'true' : 'false'}`,
+    `config.resolution=${targetRes}`,
+    `config.constraints.video.height.ideal=${targetRes}`,
+    `config.constraints.video.height.max=${targetRes}`,
+    `config.disableSimulcast=false`,
+    `config.enableLayerSuspension=${lowBw ? 'true' : 'false'}`,
+    `config.p2p.enabled=true`,
     'config.disableDeepLinking=true',
     'config.hideConferenceSubject=true',
     'config.hideConferenceTimer=true',
