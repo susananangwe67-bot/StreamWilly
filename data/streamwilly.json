@@ -780,6 +780,19 @@
       "browser": "Chrome",
       "page": "Home",
       "is_new": true
+    },
+    {
+      "id": "User #7682",
+      "visitId": "v-mxu8fo3p-weq49",
+      "entered_at": "2026-12-19T09:46:20.516Z",
+      "left_at": null,
+      "duration_seconds": 0,
+      "movie_watched": "",
+      "device": "Desktop",
+      "city": "Unknown",
+      "browser": "Chrome",
+      "page": "Home",
+      "is_new": true
     }
   ],
   "dailyStats": [
@@ -892,8 +905,8 @@
     },
     {
       "date": "2026-12-19",
-      "total_visitors": 1,
-      "new_users": 1,
+      "total_visitors": 2,
+      "new_users": 2,
       "returning_users": 0,
       "total_watch_seconds": 0,
       "top_movie": "",
@@ -908,7 +921,7 @@
         0,
         0,
         0,
-        1,
+        2,
         0,
         0,
         0,
@@ -945,11 +958,12 @@
     "User #4515",
     "User #5384",
     "User #8595",
-    "User #7405"
+    "User #7405",
+    "User #7682"
   ],
   "visitorAutoCleanEnabled": true,
   "visitorRetentionDays": 7,
-  "visitorLastCleanedAt": "2026-12-19T09:34:02.552Z",
+  "visitorLastCleanedAt": "2026-12-19T09:46:12.465Z",
   "visitorLastDeletedCount": 0,
   "heroBanner": {
     "items": [],
@@ -975,6 +989,23 @@
     "adminPassword": ""
   },
   "liveRooms": [
+    {
+      "id": "live-23265d92",
+      "roomName": "StreamWilly-StreamWillyViewer-8053",
+      "jitsiUrl": "https://meet.jit.si/StreamWilly-StreamWillyViewer-8053#config.prejoinConfig.enabled=false&config.prejoinPageEnabled=false&config.startWithAudioMuted=false&config.startWithVideoMuted=false&config.disableDeepLinking=true&config.hideConferenceSubject=true&config.hideConferenceTimer=true&config.disableInviteFunctions=true&config.disableProfile=true&config.enableWelcomePage=false&config.enableLobbyChat=false&config.hideLobbyButton=true&config.requireDisplayName=false&config.toolbarButtons=[]&config.notifications=[]&interfaceConfig.SHOW_JITSI_WATERMARK=false&interfaceConfig.SHOW_WATERMARK_FOR_GUESTS=false&interfaceConfig.SHOW_BRAND_WATERMARK=false&interfaceConfig.SHOW_POWERED_BY=false&interfaceConfig.SHOW_CHROME_EXTENSION_BANNER=false&interfaceConfig.MOBILE_APP_PROMO=false&interfaceConfig.TOOLBAR_BUTTONS=[]&interfaceConfig.SETTINGS_SECTIONS=[]&interfaceConfig.HIDE_INVITE_MORE_HEADER=true&interfaceConfig.DISABLE_JOIN_LEAVE_NOTIFICATIONS=true&userInfo.displayName=\"StreamWilly%20Viewer\"",
+      "hostId": "viewer-akqt9bys-mxu8fnzh",
+      "hostUsername": "StreamWillyViewer",
+      "hostName": "StreamWilly Viewer",
+      "hostAvatar": "/icon-192.png",
+      "hostPosterUrl": "/icon-192.png",
+      "title": "Live with @StreamWillyViewer",
+      "viewersCount": 1,
+      "likesCount": 0,
+      "hostFollowersCount": 0,
+      "status": "ended",
+      "guests": [],
+      "startedAt": "2026-12-19T09:46:39.445Z"
+    },
     {
       "id": "live-b5e4f905",
       "roomName": "StreamWilly-free_tester-3057",
@@ -1012,7 +1043,7 @@
           "username": "zainab_ke",
           "displayName": "Zainab",
           "avatarUrl": "/src/assets/images/live_guest_zainab_1797605931231.jpg",
-          "cameraOn": true,
+          "cameraOn": false,
           "micMuted": false
         },
         {
@@ -1128,6 +1159,23 @@
       "authorName": "StreamWilly",
       "text": "StreamWilly Viewer started a Live! Welcome!",
       "createdAt": "2026-12-19T09:34:28.856Z"
+    },
+    {
+      "id": "lchat-095ee239",
+      "roomId": "live-amina-4821",
+      "userId": "viewer-zcyw4i1j-mxblzzgy",
+      "authorName": "StreamWilly Viewer",
+      "text": "Sent Lion 🦁",
+      "giftKey": "lion",
+      "createdAt": "2026-12-19T09:46:03.104Z"
+    },
+    {
+      "id": "lchat-c1e0d355",
+      "roomId": "live-23265d92",
+      "userId": "system",
+      "authorName": "StreamWilly",
+      "text": "StreamWilly Viewer started a Live! Welcome!",
+      "createdAt": "2026-12-19T09:46:39.445Z"
     }
   ],
   "liveGifts": [
@@ -1148,6 +1196,15 @@
       "giftKey": "lion",
       "coins": 50,
       "createdAt": "2026-12-18T15:09:47.719Z"
+    },
+    {
+      "id": "lgift-f7bba6cf",
+      "roomId": "live-amina-4821",
+      "senderId": "viewer-zcyw4i1j-mxblzzgy",
+      "senderName": "StreamWilly Viewer",
+      "giftKey": "lion",
+      "coins": 50,
+      "createdAt": "2026-12-19T09:46:03.104Z"
     }
   ],
   "liveUserStats": {
@@ -1185,6 +1242,26 @@
     },
     "viewer-p2f2dr4r-mxu801t3": {
       "userId": "viewer-p2f2dr4r-mxu801t3",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 250,
+      "followingHostIds": []
+    },
+    "viewer-zcyw4i1j-mxblzzgy": {
+      "userId": "viewer-zcyw4i1j-mxblzzgy",
+      "username": "StreamWillyViewer",
+      "displayName": "StreamWilly Viewer",
+      "avatarUrl": "/icon-192.png",
+      "followersCount": 0,
+      "level": 1,
+      "coins": 200,
+      "followingHostIds": []
+    },
+    "viewer-akqt9bys-mxu8fnzh": {
+      "userId": "viewer-akqt9bys-mxu8fnzh",
       "username": "StreamWillyViewer",
       "displayName": "StreamWilly Viewer",
       "avatarUrl": "/icon-192.png",

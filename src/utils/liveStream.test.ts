@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  JITSI_FALLBACK_DOMAINS,
   LIVE_GIFT_CATALOG,
   MAX_LIVE_GUESTS,
   buildJitsiEmbedUrl,
@@ -8,6 +9,8 @@ import {
   clampLiveGuests,
   createJitsiRoomName,
   formatViewerCount,
+  getNextJitsiDomain,
+  isAllowedJitsiOrigin,
 } from './liveStream';
 
 test('Go Live is FREE for everyone right now (0 Followers + Level 1 allowed)', () => {
@@ -45,7 +48,7 @@ test('createJitsiRoomName produces StreamWilly-[username]-[4digits]', () => {
   assert.match(generated, /^StreamWilly-juma_tz-\d{4}$/);
 });
 
-test('buildJitsiEmbedUrl uses meet.jit.si with viewer mute enforcement and hidden Jitsi UI flags', () => {
+test('buildJitsiEmbedUrl supports meet.jit.si with fallback domains and hidden Jitsi UI flags', () => {
   const viewerUrl = buildJitsiEmbedUrl({
     roomName: 'StreamWilly-amina-1234',
     displayName: 'Viewer',
@@ -59,6 +62,33 @@ test('buildJitsiEmbedUrl uses meet.jit.si with viewer mute enforcement and hidde
   assert.ok(viewerUrl.includes('interfaceConfig.SHOW_CHROME_EXTENSION_BANNER=false'));
   assert.ok(viewerUrl.includes('interfaceConfig.MOBILE_APP_PROMO=false'));
   assert.ok(viewerUrl.includes('config.toolbarButtons=[]'));
+
+  const riotUrl = buildJitsiEmbedUrl({
+    roomName: 'StreamWilly-amina-1234',
+    displayName: 'Host',
+    startWithAudioMuted: false,
+    startWithVideoMuted: false,
+    domain: 'jitsi.riot.im',
+  });
+  assert.ok(riotUrl.startsWith('https://jitsi.riot.im/StreamWilly-amina-1234#'));
+
+  const eightByEightUrl = buildJitsiEmbedUrl({
+    roomName: 'StreamWilly-amina-1234',
+    displayName: 'Host',
+    startWithAudioMuted: false,
+    startWithVideoMuted: false,
+    domain: '8x8.vc',
+  });
+  assert.ok(eightByEightUrl.startsWith('https://8x8.vc/StreamWilly-amina-1234#'));
+
+  assert.deepEqual([...JITSI_FALLBACK_DOMAINS], ['meet.jit.si', 'jitsi.riot.im', '8x8.vc']);
+  assert.equal(getNextJitsiDomain('meet.jit.si'), 'jitsi.riot.im');
+  assert.equal(getNextJitsiDomain('jitsi.riot.im'), '8x8.vc');
+  assert.equal(getNextJitsiDomain('8x8.vc'), null);
+  assert.equal(isAllowedJitsiOrigin('https://meet.jit.si'), true);
+  assert.equal(isAllowedJitsiOrigin('https://jitsi.riot.im'), true);
+  assert.equal(isAllowedJitsiOrigin('https://8x8.vc'), true);
+  assert.equal(isAllowedJitsiOrigin('https://evil.example.com'), false);
 });
 
 test('formatViewerCount and guest clamping follow TikTok Live limits', () => {

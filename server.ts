@@ -1563,16 +1563,36 @@ async function startServer() {
     //   return;
     // }
 
-    const roomName = createJitsiRoomName(rawUsername);
+    const requestedId = String(req.body?.id || '').trim();
+    const safeId = /^live-[a-zA-Z0-9_-]{4,24}$/.test(requestedId)
+      ? requestedId
+      : `live-${crypto.randomUUID().slice(0, 8)}`;
+
+    const existingRoom = (store.liveRooms || []).find((r) => r.id === safeId);
+    if (existingRoom) {
+      res.status(200).json({
+        room: existingRoom,
+        jitsiUrl: existingRoom.jitsiUrl,
+        userStats: stats,
+      });
+      return;
+    }
+
+    const requestedRoomName = String(req.body?.roomName || '').trim();
+    const roomName = /^StreamWilly-[a-zA-Z0-9_-]+-\d{4}$/.test(requestedRoomName)
+      ? requestedRoomName
+      : createJitsiRoomName(rawUsername);
+    const requestedDomain = String(req.body?.domain || '').trim();
     const jitsiUrl = buildJitsiEmbedUrl({
       roomName,
       displayName,
       startWithAudioMuted: false,
       startWithVideoMuted: false,
+      domain: requestedDomain || undefined,
     });
 
     const newRoom: LiveRoomItem = {
-      id: `live-${crypto.randomUUID().slice(0, 8)}`,
+      id: safeId,
       roomName,
       jitsiUrl,
       hostId: userId,

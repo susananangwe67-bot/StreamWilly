@@ -21,7 +21,9 @@ import {
 import {
   MIN_GO_LIVE_FOLLOWERS,
   MIN_GO_LIVE_LEVEL,
+  buildJitsiEmbedUrl,
   canUserGoLive,
+  createJitsiRoomName,
   formatViewerCount,
   sanitizeLiveUsername,
 } from '../utils/liveStream';
@@ -62,6 +64,9 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
   const [liveTitleInput, setLiveTitleInput] = useState('');
   const [startingLive, setStartingLive] = useState(false);
   const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [pendingSaveRoom, setPendingSaveRoom] = useState<LiveRoomItem | null>(null);
 
   const fetchLiveRooms = useCallback(async () => {
     try {
@@ -70,7 +75,10 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           viewerId
         )}&viewerName=${encodeURIComponent(viewerName)}`
       );
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        setLoadError('Check your internet and try again');
+        return;
+      }
       const data = await resp.json();
       if (Array.isArray(data.rooms)) {
         setLiveRooms(data.rooms as LiveRoomItem[]);
@@ -78,8 +86,9 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
       if (data.userStats) {
         setUserStats(data.userStats as UserLiveStats);
       }
+      setLoadError(null);
     } catch {
-      // keep existing state on transient errors
+      setLoadError('Check your internet and try again');
     } finally {
       setLoading(false);
     }
@@ -106,57 +115,132 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
     setShowGoLiveModal(true);
   };
 
-  const handleStartLiveSubmit = async (e: React.FormEvent) => {
+  const saveLiveRoomInBackground = useCallback(
+    async (roomToSave: LiveRoomItem) => {
+      try {
+        const resp = await fetch('/api/live/go-live', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: roomToSave.id,
+            roomName: roomToSave.roomName,
+            userId: viewerId,
+            username: roomToSave.hostUsername,
+            displayName: roomToSave.hostName,
+            avatarUrl: roomToSave.hostAvatar,
+            title: roomToSave.title,
+          }),
+        });
+        const data = await resp.json().catch(() => null);
+        // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
+        // if (resp.status === 403) {
+        //   setShowGoLiveModal(false);
+        //   setShowKiwangoLock(true);
+        //   return;
+        // }
+        if (!resp.ok || !data?.room) {
+          setSyncError('Check your internet and try again');
+          setPendingSaveRoom(roomToSave);
+          return;
+        }
+
+        const savedRoom = data.room as LiveRoomItem;
+        setSyncError(null);
+        setPendingSaveRoom(null);
+        setLiveRooms((prev) =>
+          prev.some((r) => r.id === savedRoom.id)
+            ? prev.map((r) => (r.id === savedRoom.id ? savedRoom : r))
+            : [savedRoom, ...prev]
+        );
+
+        void syncLiveRoomToFirestore({
+          roomId: savedRoom.id,
+          roomName: savedRoom.roomName,
+          hostUsername: savedRoom.hostUsername,
+          title: savedRoom.title,
+          viewersCount: savedRoom.viewersCount,
+          likesCount: savedRoom.likesCount,
+          status: 'live',
+        }).catch(() => {});
+      } catch {
+        setSyncError('Check your internet and try again');
+        setPendingSaveRoom(roomToSave);
+      }
+    },
+    [viewerId]
+  );
+
+  const handleStartLiveSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (startingLive) return;
     setStartingLive(true);
-    try {
-      const resp = await fetch('/api/live/go-live', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: viewerId,
-          username: userStats.username,
-          displayName: viewerName || userStats.displayName,
-          avatarUrl: userStats.avatarUrl,
-          title: liveTitleInput.trim() || `Live with @${userStats.username}`,
-        }),
-      });
-      const data = await resp.json();
-      // TODO: Rudisha limit ya 20 Followers na Level 2 baadae
-      // if (resp.status === 403) {
-      //   setShowGoLiveModal(false);
-      //   setShowKiwangoLock(true);
-      //   return;
-      // }
-      if (!resp.ok || !data.room) {
-        onShowToast(data.error || 'Could not start Live stream.');
-        return;
-      }
+    setSyncError(null);
 
-      const createdRoom = data.room as LiveRoomItem;
-      setShowGoLiveModal(false);
-      setLiveRooms((prev) => [createdRoom, ...prev]);
-      setActiveRoomSession({
-        room: createdRoom,
-        messages: [],
-        isFollowingHost: false,
-      });
+    const displayName =
+      (viewerName || userStats.displayName || 'Creator').trim().slice(0, 40) ||
+      'Creator';
+    const cleanUsername = sanitizeLiveUsername(
+      userStats.username || displayName
+    );
+    const title =
+      liveTitleInput.trim().slice(0, 120) || `Live with @${cleanUsername}`;
+    const roomName = createJitsiRoomName(cleanUsername);
+    const jitsiUrl = buildJitsiEmbedUrl({
+      roomName,
+      displayName,
+      startWithAudioMuted: false,
+      startWithVideoMuted: false,
+    });
+    const randomSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8)
+        : Math.random().toString(36).slice(2, 10);
+    const hostAvatar = userStats.avatarUrl || DEFAULT_LIVE_HOST_AVATAR;
+    const isIconAvatar = /\/(icon-|favicon)/i.test(hostAvatar);
+    const hostPosterUrl = isIconAvatar ? DEFAULT_LIVE_HOST_AVATAR : hostAvatar;
 
-      void syncLiveRoomToFirestore({
-        roomId: createdRoom.id,
-        roomName: createdRoom.roomName,
-        hostUsername: createdRoom.hostUsername,
-        title: createdRoom.title,
-        viewersCount: createdRoom.viewersCount,
-        likesCount: createdRoom.likesCount,
-        status: 'live',
-      }).catch(() => {});
-    } catch {
-      onShowToast('Network error starting Live stream.');
-    } finally {
-      setStartingLive(false);
-    }
+    const createdRoom: LiveRoomItem = {
+      id: `live-${randomSuffix}`,
+      roomName,
+      jitsiUrl,
+      hostId: viewerId,
+      hostUsername: cleanUsername,
+      hostName: displayName,
+      hostAvatar,
+      hostPosterUrl,
+      title,
+      viewersCount: 1,
+      likesCount: 0,
+      hostFollowersCount: userStats.followersCount,
+      status: 'live',
+      guests: [],
+      startedAt: new Date().toISOString(),
+    };
+
+    const welcomeMsg: LiveChatMessage = {
+      id: `lchat-local-${randomSuffix}`,
+      roomId: createdRoom.id,
+      userId: 'system',
+      authorName: 'StreamWilly',
+      text: `${displayName} started a Live! Welcome!`,
+      createdAt: new Date().toISOString(),
+    };
+
+    // Open Jitsi Live room IMMEDIATELY without waiting for server permission or DB save
+    setShowGoLiveModal(false);
+    setStartingLive(false);
+    setLiveRooms((prev) => [createdRoom, ...prev]);
+    setActiveRoomSession({
+      room: createdRoom,
+      messages: [welcomeMsg],
+      isFollowingHost: false,
+    });
+
+    // Save to server/database in the background AFTER Jitsi has opened
+    setPendingSaveRoom(createdRoom);
+    window.setTimeout(() => {
+      void saveLiveRoomInBackground(createdRoom);
+    }, 0);
   };
 
   const handleJoinLiveRoom = async (room: LiveRoomItem) => {
@@ -276,6 +360,30 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
             <Video className="w-5 h-5" />
             <span>GO LIVE</span>
           </button>
+
+          {loadError && (
+            <div
+              role="alert"
+              data-testid="funzone-load-error"
+              className="rounded-2xl bg-[#1A1212] border border-[#E50914]/45 px-4 py-3 flex items-center justify-between gap-3"
+            >
+              <span className="text-xs font-semibold text-neutral-200">
+                {loadError}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadError(null);
+                  setLoading(true);
+                  void fetchLiveRooms();
+                }}
+                data-testid="funzone-retry-load-btn"
+                className="min-h-[34px] px-3.5 rounded-xl bg-[#E50914] hover:bg-[#c80812] text-white text-xs font-extrabold tracking-wide shrink-0"
+              >
+                RETRY
+              </button>
+            </div>
+          )}
         </section>
 
         {loading ? (
@@ -559,9 +667,20 @@ export const FunZoneView: React.FC<FunZoneViewProps> = ({
           viewerName={viewerName}
           userStats={userStats}
           initialFollowingHost={activeRoomSession.isFollowingHost}
+          syncError={syncError}
+          onRetrySync={
+            pendingSaveRoom
+              ? () => {
+                  setSyncError(null);
+                  void saveLiveRoomInBackground(pendingSaveRoom);
+                }
+              : undefined
+          }
           onUserStatsChange={setUserStats}
           onExitRoom={(endedRoomId) => {
             setActiveRoomSession(null);
+            setSyncError(null);
+            setPendingSaveRoom(null);
             if (endedRoomId) {
               setLiveRooms((prev) => prev.filter((r) => r.id !== endedRoomId));
             }

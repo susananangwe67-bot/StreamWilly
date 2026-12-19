@@ -79,12 +79,46 @@ export function createJitsiRoomName(
   return `StreamWilly-${cleanUser}-${code}`;
 }
 
+export const JITSI_FALLBACK_DOMAINS = [
+  'meet.jit.si',
+  'jitsi.riot.im',
+  '8x8.vc',
+] as const;
+
+export type JitsiDomain = (typeof JITSI_FALLBACK_DOMAINS)[number];
+
+export function resolveJitsiDomain(domain?: string): string {
+  const normalized = String(domain || '').trim().toLowerCase();
+  if ((JITSI_FALLBACK_DOMAINS as readonly string[]).includes(normalized)) {
+    return normalized;
+  }
+  return JITSI_FALLBACK_DOMAINS[0];
+}
+
+export function getNextJitsiDomain(currentDomain: string): string | null {
+  const idx = (JITSI_FALLBACK_DOMAINS as readonly string[]).indexOf(
+    resolveJitsiDomain(currentDomain)
+  );
+  if (idx < 0 || idx + 1 >= JITSI_FALLBACK_DOMAINS.length) {
+    return null;
+  }
+  return JITSI_FALLBACK_DOMAINS[idx + 1];
+}
+
+export function isAllowedJitsiOrigin(origin: string): boolean {
+  const value = String(origin || '').trim().toLowerCase();
+  if (!value) return false;
+  return JITSI_FALLBACK_DOMAINS.some((domain) => value.includes(domain));
+}
+
 export function buildJitsiEmbedUrl(params: {
   roomName: string;
   displayName?: string;
   startWithAudioMuted: boolean;
   startWithVideoMuted: boolean;
+  domain?: string;
 }): string {
+  const safeDomain = resolveJitsiDomain(params.domain);
   const safeRoom = encodeURIComponent(
     String(params.roomName || '').trim() || 'StreamWilly-live-1000'
   );
@@ -123,7 +157,7 @@ export function buildJitsiEmbedUrl(params: {
     `userInfo.displayName="${safeName}"`,
   ];
 
-  return `https://meet.jit.si/${safeRoom}#${hashParams.join('&')}`;
+  return `https://${safeDomain}/${safeRoom}#${hashParams.join('&')}`;
 }
 
 export function formatViewerCount(count: number): string {

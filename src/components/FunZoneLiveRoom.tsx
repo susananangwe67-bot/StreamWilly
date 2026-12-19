@@ -31,12 +31,14 @@ import type {
 } from '../types/streamwilly';
 import { resolveLiveAssetUrl } from '../utils/liveAssets';
 import {
+  JITSI_FALLBACK_DOMAINS,
   LIVE_GIFT_CATALOG,
   MAX_LIVE_GUESTS,
   buildJitsiEmbedUrl,
   clampLiveGuests,
   formatViewerCount,
   getLiveGiftMeta,
+  isAllowedJitsiOrigin,
 } from '../utils/liveStream';
 
 interface FlyingGiftBurst {
@@ -59,6 +61,8 @@ interface FunZoneLiveRoomProps {
   viewerName: string;
   userStats: UserLiveStats;
   initialFollowingHost: boolean;
+  syncError?: string | null;
+  onRetrySync?: () => void;
   onUserStatsChange: (next: UserLiveStats) => void;
   onExitRoom: (endedRoomId?: string) => void;
   onShowToast: (msg: string) => void;
@@ -71,6 +75,8 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
   viewerName,
   userStats,
   initialFollowingHost,
+  syncError,
+  onRetrySync,
   onUserStatsChange,
   onExitRoom,
   onShowToast,
@@ -101,9 +107,44 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
 
   const [jitsiVideoActive, setJitsiVideoActive] = useState(false);
   const [hostLocalStream, setHostLocalStream] = useState<MediaStream | null>(null);
+  const [jitsiDomainIndex, setJitsiDomainIndex] = useState(0);
+  const [jitsiLoadStatus, setJitsiLoadStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  const [jitsiRetryNonce, setJitsiRetryNonce] = useState(0);
+
+  const currentJitsiDomain =
+    JITSI_FALLBACK_DOMAINS[jitsiDomainIndex] || JITSI_FALLBACK_DOMAINS[0];
+
+  const advanceJitsiFallback = () => {
+    if (jitsiDomainIndex + 1 < JITSI_FALLBACK_DOMAINS.length) {
+      setJitsiLoadStatus('loading');
+      setJitsiDomainIndex((prev) => prev + 1);
+    } else {
+      setJitsiLoadStatus('failed');
+    }
+  };
+
+  const handleRetryJitsi = () => {
+    setJitsiDomainIndex(0);
+    setJitsiLoadStatus('loading');
+    setJitsiRetryNonce((n) => n + 1);
+    if (onRetrySync) onRetrySync();
+  };
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const hostVideoRef = useRef<HTMLVideoElement>(null);
+
+  // Automatic fallback to next Jitsi domain if iframe fails to load within 8s
+  useEffect(() => {
+    if (jitsiLoadStatus !== 'loading') return;
+    const timeoutId = window.setTimeout(() => {
+      if (jitsiDomainIndex + 1 < JITSI_FALLBACK_DOMAINS.length) {
+        setJitsiDomainIndex((prev) => prev + 1);
+      } else {
+        setJitsiLoadStatus('failed');
+      }
+    }, 8000);
+    return () => window.clearTimeout(timeoutId);
+  }, [jitsiLoadStatus, jitsiDomainIndex, jitsiRetryNonce]);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -114,7 +155,7 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
   // Listen for Jitsi postMessage notifications if an authenticated Jitsi remote video track starts
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (typeof event.origin !== 'string' || !event.origin.includes('meet.jit.si')) {
+      if (typeof event.origin !== 'string' || !isAllowedJitsiOrigin(event.origin)) {
         return;
       }
       try {
@@ -211,8 +252,18 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         displayName: viewerName || userStats.displayName,
         startWithAudioMuted: !canBroadcastAv || micMuted,
         startWithVideoMuted: !canBroadcastAv || !cameraOn,
+        domain: currentJitsiDomain,
       }),
-    [room.roomName, viewerName, userStats.displayName, canBroadcastAv, micMuted, cameraOn]
+    [
+      room.roomName,
+      viewerName,
+      userStats.displayName,
+      canBroadcastAv,
+      micMuted,
+      cameraOn,
+      currentJitsiDomain,
+      jitsiRetryNonce,
+    ]
   );
 
   const visibleGuests = useMemo(() => clampLiveGuests(room.guests || []), [room.guests]);
@@ -331,7 +382,7 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         }).catch(() => {});
       }
     } catch {
-      onShowToast('Network error sending live message.');
+      onShowToast('Check your internet and try again');
     } finally {
       setSendingChat(false);
     }
@@ -379,7 +430,7 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
         }).catch(() => {});
       }
     } catch {
-      onShowToast('Network error sending gift.');
+      onShowToast('Check your internet and try again');
     } finally {
       setSendingGift(null);
     }
@@ -475,7 +526,7 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
       setShowInviteModal(false);
       onShowToast(`${clean} added to Guest Box!`);
     } catch {
-      onShowToast('Network error inviting guest.');
+      onShowToast('Check your internet and try again');
     } finally {
       setBusyAction(false);
     }
@@ -513,19 +564,43 @@ export const FunZoneLiveRoom: React.FC<FunZoneLiveRoomProps> = ({
     >
       {/* Strict 9:16 Vertical Phone Live Stage (zero Zoom grid) */}
       <div className="relative w-full h-[100dvh] sm:h-[94dvh] sm:max-h-[880px] sm:aspect-[9/16] sm:w-auto max-w-full bg-[#0A0A0A] overflow-hidden sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
-        {/* Jitsi Meet IFrame — connects StreamWilly-[username]-[4digits] room via meet.jit.si */}
+        {/* Jitsi Meet IFrame — connects StreamWilly-[username]-[4digits] with automatic domain fallback */}
         <div
           aria-hidden="true"
           className="absolute inset-0 z-10 overflow-hidden pointer-events-none"
         >
           <iframe
+            key={`${currentJitsiDomain}-${jitsiRetryNonce}`}
             src={jitsiSrc}
             title={`StreamWilly Live - ${room.hostName}`}
+            data-jitsi-domain={currentJitsiDomain}
             allow="camera; microphone"
+            onLoad={() => setJitsiLoadStatus('loaded')}
+            onError={() => advanceJitsiFallback()}
             style={{ width: '100%', height: '100%', border: 0 }}
             className="w-full h-full border-0 pointer-events-none"
           />
         </div>
+
+        {(syncError || jitsiLoadStatus === 'failed') && (
+          <div
+            role="alert"
+            data-testid="live-retry-banner"
+            className="absolute top-24 left-3 right-[100px] z-40 rounded-2xl bg-black/85 border border-[#E50914]/60 backdrop-blur-md px-3 py-2 flex items-center justify-between gap-2 shadow-xl"
+          >
+            <span className="text-[11px] font-semibold text-white leading-tight">
+              Check your internet and try again
+            </span>
+            <button
+              type="button"
+              onClick={handleRetryJitsi}
+              data-testid="live-retry-btn"
+              className="min-h-[30px] px-2.5 rounded-lg bg-[#E50914] hover:bg-[#c80812] text-white text-[10px] font-extrabold tracking-wide shrink-0"
+            >
+              RETRY
+            </button>
+          </div>
+        )}
 
         {/* Full-Screen Centered Host Video Stage — shields all Jitsi Chrome banner, SV circle & lobby UI */}
         {(!jitsiVideoActive || Boolean(hostLocalStream)) && (
